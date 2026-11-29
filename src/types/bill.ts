@@ -9,6 +9,8 @@ export interface Member {
   id: string;
   name: string;
   email?: string;
+  /** Verified FairShare account ID; separate from the stable bill member ID. */
+  userId?: string;
   avatarColor: string; // Tailwind color class or hex
   bankInfo?: string;   // Tương thích với MemberManager và DebtSettlementFlow
   bank_name?: string;
@@ -29,6 +31,7 @@ export interface ExpenseItem {
   price: number;
   quantity: number;
   assignedMemberIds: string[]; // IDs of members sharing this specific item
+  category?: string;
 }
 
 export interface BillExpense {
@@ -41,6 +44,7 @@ export interface BillExpense {
   taxPercent: number;
   tipPercent: number;
   notes?: string;
+  category?: string;
 }
 
 export interface BillSession {
@@ -87,11 +91,12 @@ export interface SettlementTransaction {
 export interface MemberGroup {
   id: string;
   name: string;
+  avatar_url?: string; // Public Supabase Storage URL for the group's chosen avatar
   members: Omit<Member, 'id'>[]; // Lưu name, avatarColor, avatar_url, và toàn bộ thông tin thanh toán
   createdAt: string;
 }
 
-export type BillCategory = 'dining' | 'shopping' | 'transport' | 'entertainment' | 'travel' | 'other';
+export type BillCategory = 'dining' | 'shopping' | 'transport' | 'entertainment' | 'travel' | 'other' | 'groceries' | 'accommodation' | 'health' | 'education' | 'subscriptions' | 'gifts' | (string & {});
 
 export interface BillSession {
   id: string;

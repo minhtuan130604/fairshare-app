@@ -1,0 +1,5 @@
+.fs-brand-mark{display:inline-flex;position:relative;align-items:center;justify-content:center;flex:none;overflow:hidden;border-radius:22%;}
+.fs-brand-mark img{width:100%;height:100%;display:block;object-fit:contain;position:absolute;inset:0;}
+.fs-brand-mark .fs-brand-mark-dark{display:none;}
+.dark .fs-brand-mark .fs-brand-mark-light{display:none;}
+.dark .fs-brand-mark .fs-brand-mark-dark{display:block;}

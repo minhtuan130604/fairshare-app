@@ -1,11 +1,13 @@
 import { create } from 'zustand';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useAuthStore } from './useAuthStore';
-import { useBillStore } from './useBillStore';
+import { useBillStore, captureGroupsRevision, hydrateGroups } from './useBillStore';
+import { bounded } from './saveQueue';
 
 export interface UserProfile {
   id: string;
   display_name: string;
+  username?: string | null;
   bank_name: string;
   account_number: string;
   account_holder: string;
@@ -19,6 +21,7 @@ export interface UserProfile {
 }
 
 interface ProfileState {
+  saveMode: 'local' | 'cloud' | null;
   profile: UserProfile | null;
   isLoading: boolean;
   error: string | null;
@@ -27,12 +30,26 @@ interface ProfileState {
   clearProfile: () => void;
 }
 
+const profileRecovery = new Map<string, UserProfile>();
+const usernameClaimAttempted = new Set<string>();
 const LOCAL_PROFILE_KEY = 'fairshare_local_profile';
 
 const PROFILE_FETCH_COOLDOWN_MS = 60 * 1000;
 let lastFetchProfileTime = 0;
 let isFetchingProfile = false;
 let lastLocalMutationTime = 0;
+let profileSaveGeneration = 0;
+let profileSession = 0;
+let profileDirty = false;
+let profileFetchGeneration = 0;
+const pendingProfile = new Set<() => void>();
+async function profileRequest<T>(request: PromiseLike<T>): Promise<T | undefined> {
+  let cancel!: () => void;
+  const cancelled = new Promise<undefined>(resolve => { cancel = () => resolve(undefined); });
+  pendingProfile.add(cancel);
+  try { return await bounded(Promise.race([Promise.resolve(request), cancelled])); }
+  finally { pendingProfile.delete(cancel); }
+}
 
 const stripBase64ProfileImages = (profile: UserProfile): UserProfile => ({
   ...profile,
@@ -61,17 +78,26 @@ const getInitialProfile = (): UserProfile | null => {
 };
 
 export const useProfileStore = create<ProfileState>((set, get) => ({
+  saveMode: null,
   profile: getInitialProfile(),
   isLoading: false,
   error: null,
 
   fetchProfile: async () => {
     const authUser = useAuthStore.getState().user;
+    if (!authUser) return;
+    const session = profileSession;
+    const mutation = profileSaveGeneration;
+    const dirtyAtStart = profileDirty;
+    const groupsRevision = captureGroupsRevision();
+    const validOwner = () => session === profileSession && useAuthStore.getState().user?.id === authUser?.id;
     const now = Date.now();
     if (isFetchingProfile || (now - lastFetchProfileTime < PROFILE_FETCH_COOLDOWN_MS && get().profile !== null)) return;
 
+    const generation = ++profileFetchGeneration;
+    const valid = () => validOwner() && generation === profileFetchGeneration;
     isFetchingProfile = true;
-    set({ isLoading: true, error: null });
+    if (!profileDirty) set({ isLoading: true, error: null });
     try {
       // Không bao giờ hydrate profile của user khác (hoặc profile local không có owner).
       const localRaw = localStorage.getItem(LOCAL_PROFILE_KEY);
@@ -81,9 +107,12 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
           const parsed = JSON.parse(localRaw) as UserProfile;
           if (authUser?.id && parsed.id === authUser.id) {
             localProfile = stripBase64ProfileImages(parsed);
-            set({ profile: localProfile });
+            if (!profileDirty) set({ profile: localProfile });
           } else {
-            localStorage.removeItem(LOCAL_PROFILE_KEY);
+            if (parsed.id) {
+              profileRecovery.set(parsed.id, parsed);
+              localStorage.setItem('fairshare_profile_recovery:' + parsed.id, JSON.stringify(parsed));
+            }
             set({ profile: null });
           }
         } catch (e) {
@@ -94,37 +123,61 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
 
       // 2. Tải từ Supabase nếu có kết nối
       if (authUser && isSupabaseConfigured && supabase) {
-        const { data, error } = await supabase
+        const response = await profileRequest(supabase
           .from('profiles')
-          .select('id, display_name, avatar_url, bank_name, account_number, account_holder, phone_number, russia_bank, russia_account_holder, russia_qr_url, custom_qr_url, member_groups, updated_at')
+          .select('id, display_name, username, avatar_url, bank_name, account_number, account_holder, phone_number, russia_bank, russia_account_holder, russia_qr_url, custom_qr_url, member_groups, updated_at')
           .eq('id', authUser.id)
-          .maybeSingle();
+          .maybeSingle());
+        if (!valid()) return;
+        if (mutation !== profileSaveGeneration || profileDirty || dirtyAtStart) {
+          if (mutation === profileSaveGeneration && profileDirty) set({ error: 'Cloud profile conflicts with unsaved local values; local values retained.', isLoading: false });
+          return;
+        }
+        if (!response) return;
+        const { data, error } = response;
 
         if (error) {
           console.warn('Lỗi khi tải profile từ Supabase:', error.message);
         }
 
         if (data) {
+          // Username was requested during email signup but could not be claimed before
+          // verification: claim it once upon the first authenticated profile fetch.
+          // No lookup of other profiles and no repeat writes on regular sign-ins.
+          const desiredUsername = authUser.user_metadata?.fairshare_username;
+          if (!data.username && typeof desiredUsername === 'string' &&
+              /^[a-z][a-z0-9_]{2,23}$/.test(desiredUsername) &&
+              !usernameClaimAttempted.has(authUser.id)) {
+            usernameClaimAttempted.add(authUser.id);
+            const claim = await profileRequest(supabase.rpc('fairshare_set_username', { p_username: desiredUsername }));
+            if (!valid()) return;
+            if (claim && !claim.error && typeof claim.data === 'string') {
+              data.username = claim.data;
+            }
+            // Username can be taken between signup and verification.
+            // Profile editor lets the user choose another one without losing signup.
+          }
           // TUYỆT ĐỐI KHÔNG FALLBACK russia_account_holder sang account_holder (VietQR)
           const profile: UserProfile = stripBase64ProfileImages({
             id: data.id,
-            display_name: data.display_name || localProfile?.display_name || '',
-            bank_name: data.bank_name || localProfile?.bank_name || '',
-            account_number: data.account_number || localProfile?.account_number || '',
-            account_holder: data.account_holder || localProfile?.account_holder || '',
+            display_name: data.display_name ?? '',
+            username: data.username ?? null,
+            bank_name: data.bank_name ?? '',
+            account_number: data.account_number ?? '',
+            account_holder: data.account_holder ?? '',
             russia_account_holder:
               data.russia_account_holder !== undefined && data.russia_account_holder !== null
                 ? data.russia_account_holder
-                : localProfile?.russia_account_holder || '',
-            phone_number: data.phone_number || localProfile?.phone_number || '',
-            russia_bank: data.russia_bank || localProfile?.russia_bank || '',
-            custom_qr_url: data.custom_qr_url || localProfile?.custom_qr_url || '',
-            russia_qr_url: data.russia_qr_url || localProfile?.russia_qr_url || '',
-            avatar_url: data.avatar_url || localProfile?.avatar_url || '',
+                : '',
+            phone_number: data.phone_number ?? '',
+            russia_bank: data.russia_bank ?? '',
+            custom_qr_url: data.custom_qr_url ?? '',
+            russia_qr_url: data.russia_qr_url ?? '',
+            avatar_url: data.avatar_url ?? '',
             updated_at: data.updated_at,
           });
           if (Array.isArray(data.member_groups)) {
-            useBillStore.setState({ savedGroups: data.member_groups });
+            hydrateGroups(data.member_groups, groupsRevision);
           }
 
           set({ profile, isLoading: false });
@@ -132,6 +185,8 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
           return;
         }
       }
+
+      if (!valid() || mutation !== profileSaveGeneration || profileDirty) return;
 
       // 3. Nếu Supabase chưa có data, giữ nguyên localProfile
       if (localProfile) {
@@ -161,47 +216,33 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
       set({ isLoading: false });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Không thể tải hồ sơ cá nhân';
-      set({ error: msg, isLoading: false });
+      if (valid() && mutation === profileSaveGeneration) set({ error: msg, isLoading: false });
     } finally {
-      lastFetchProfileTime = Date.now();
-      isFetchingProfile = false;
+      if (valid()) { lastFetchProfileTime = Date.now(); isFetchingProfile = false; }
     }
   },
 
   saveProfile: async (data: Omit<UserProfile, 'id'>) => {
-    set({ isLoading: true, error: null });
-    try {
-      const authUser = useAuthStore.getState().user;
-      const targetId = authUser?.id || get().profile?.id || 'local_user_me';
-      const currentProfile = get().profile;
-      const profileFields = [
-        'display_name',
-        'bank_name',
-        'account_number',
-        'account_holder',
-        'phone_number',
-        'russia_bank',
-        'custom_qr_url',
-        'russia_account_holder',
-        'russia_qr_url',
-        'avatar_url',
-      ] as const;
-      const isIdenticalProfile = currentProfile?.id === targetId && profileFields.every((field) => (currentProfile[field] || '') === (data[field] || ''));
-      if (isIdenticalProfile) {
-        set({ isLoading: false, error: null });
-        return true;
-      }
+    const generation = ++profileSaveGeneration;
+    const session = profileSession;
+    profileDirty = true;
+    const authUser = useAuthStore.getState().user;
+    const isCurrent = () => generation === profileSaveGeneration && session === profileSession && useAuthStore.getState().user?.id === authUser?.id;
+    set({ isLoading: true, error: null, saveMode: null });
 
+    try {
+      const targetId = authUser?.id || get().profile?.id || 'local_user_me';
       lastLocalMutationTime = Date.now();
       const updatedProfile: UserProfile = {
         id: targetId,
+        username: get().profile?.username ?? null,
         ...data,
         updated_at: new Date().toISOString(),
       };
 
       // 1. Lưu ngay vào LocalStorage và State
       localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(updatedProfile));
-      set({ profile: updatedProfile, isLoading: false });
+      set({ profile: updatedProfile });
 
       // 2. Đồng bộ tức thì vào mảng Member của Hóa đơn hiện tại
       useBillStore.getState().syncProfileToMember();
@@ -229,22 +270,38 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
           payload.russia_qr_url = data.russia_qr_url;
         }
 
-        const { error } = await supabase.from('profiles').upsert(payload);
+        const response = await profileRequest(supabase.from('profiles').upsert(payload));
+        if (!isCurrent() || !response) return false;
+        const { error } = response;
         if (error) {
-          console.warn('Lỗi lưu Supabase profiles:', error.message);
+          if (isCurrent()) set({ error: error.message, isLoading: false });
+          return false;
         }
       }
 
+      if (!isCurrent()) return false;
+      profileDirty = false;
+      set({ isLoading: false, saveMode: authUser && isSupabaseConfigured && supabase ? 'cloud' : 'local' });
       return true;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Không thể lưu hồ sơ';
-      set({ error: msg, isLoading: false });
+      if (isCurrent()) set({ error: msg, isLoading: false });
       return false;
     }
   },
 
   clearProfile: () => {
-    localStorage.removeItem(LOCAL_PROFILE_KEY);
-    set({ profile: null, error: null, isLoading: false });
+    const profile = get().profile;
+    if (profile) {
+      try { localStorage.setItem('fairshare_profile_recovery:' + profile.id, JSON.stringify(profile)); }
+      catch { console.warn('Profile recovery storage unavailable; retaining in memory.'); }
+      profileRecovery.set(profile.id, profile);
+    }
+    profileSession++; profileSaveGeneration++; profileFetchGeneration++;
+    for (const cancel of pendingProfile) cancel();
+    profileDirty = false; lastFetchProfileTime = 0; isFetchingProfile = false;
+    try { localStorage.removeItem(LOCAL_PROFILE_KEY); }
+    catch { /* Session guards still invalidate every pending response. */ }
+    set({ profile: null, error: null, isLoading: false, saveMode: null });
   },
 }));

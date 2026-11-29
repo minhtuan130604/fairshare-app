@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./styles/tokens.css";
 
 /* Tailwind v4: bật dark mode theo class `.dark` trên <html> */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -22,46 +23,43 @@
   --color-warn-soft: var(--warn-soft);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
+
+  --color-elevated: var(--fs-elevated);
+  --color-selected: var(--fs-selected);
+  --color-primary: var(--fs-primary);
+  --color-primary-hover: var(--fs-primary-hover);
+  --color-on-primary: var(--fs-on-primary);
+  --color-text-primary: var(--fs-text-primary);
+  --color-text-secondary: var(--fs-text-secondary);
+  --color-border: var(--fs-border);
+  --color-success: var(--fs-success-text);
+  --color-error: var(--fs-error);
+  --color-disabled: var(--fs-disabled);
+  --color-disabled-text: var(--fs-disabled-text);
+  --color-pending-background: var(--fs-pending-background);
+  --color-pending-text: var(--fs-pending-text);
+  --color-reported-background: var(--fs-reported-background);
+  --color-confirmed-background: var(--fs-confirmed-background);
+  --color-error-background: var(--fs-error-background);
 }
 
-/* ---------- Bảng màu: giao diện sáng (mặc định) ---------- */
+/* Warning colors retain their existing meaning for assignment warnings. */
 :root {
-  color-scheme: light;
-  --canvas: #eef1f0;
-  --surface: #ffffff;
-  --surface-2: #f3f5f4;
-  --line: #dde3e0;
-  --ink: #15201d;
-  --ink-2: #51605b;
-  --ink-3: #7d8a85;
-  --accent: #0f7b66;
-  --accent-strong: #0b6453;
-  --accent-ink: #ffffff;
-  --accent-soft: #e0f1ec;
-  --warn: #a15c07;
-  --warn-soft: #fbf0dc;
-  --danger: #b3372f;
-  --danger-soft: #fbe8e6;
+  --ink-3: #667085;
+  --warn: #9a6700;
+  --warn-soft: #fff7e8;
+  --shadow-sm: 0 1px 2px rgb(21 35 29 / 0.04);
+  --shadow-card: 0 8px 24px rgb(21 35 29 / 0.06);
+  --shadow-overlay: 0 18px 48px rgb(21 35 29 / 0.12);
 }
 
-/* ---------- Bảng màu: giao diện tối ---------- */
 .dark {
-  color-scheme: dark;
-  --canvas: #0e1513;
-  --surface: #151e1b;
-  --surface-2: #1c2723;
-  --line: #28352f;
-  --ink: #e8efec;
-  --ink-2: #a3b1ab;
-  --ink-3: #74837c;
-  --accent: #48c7a3;
-  --accent-strong: #62d6b4;
-  --accent-ink: #072119;
-  --accent-soft: #17332b;
-  --warn: #e3ac5a;
-  --warn-soft: #33281a;
-  --danger: #f08a82;
-  --danger-soft: #3a1f1d;
+  --ink-3: #98a2b3;
+  --warn: #f8d377;
+  --warn-soft: #483515;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.16);
+  --shadow-card: 0 8px 24px rgb(0 0 0 / 0.2);
+  --shadow-overlay: 0 18px 48px rgb(0 0 0 / 0.3);
 }
 
 /* Tờ hóa đơn luôn là giấy trắng, kể cả khi dùng giao diện tối */
@@ -71,9 +69,11 @@
   --line: #d6dcd9;
   --ink: #15201d;
   --ink-2: #51605b;
-  --ink-3: #7d8a85;
-  --accent: #0f7b66;
-  --accent-soft: #e0f1ec;
+  --ink-3: #667085;
+  --accent: #155eef;
+  --accent-strong: #1249c2;
+  --accent-ink: #ffffff;
+  --accent-soft: #eff4ff;
   --warn: #a15c07;
   --warn-soft: #fbf0dc;
   color-scheme: light;
@@ -116,16 +116,17 @@
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 1rem;
+    box-shadow: var(--shadow-card);
   }
   .field {
     width: 100%;
     background: var(--surface);
     color: var(--ink);
     border: 1px solid var(--line);
-    border-radius: 0.75rem;
+    border-radius: 0.625rem;
     padding: 0.625rem 0.875rem;
     font-size: 0.9375rem;
-    transition: border-color 0.15s, box-shadow 0.15s;
+    transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
   }
   .field::placeholder {
     color: var(--ink-3);
@@ -140,7 +141,7 @@
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
-    border-radius: 0.75rem;
+    border-radius: 0.625rem;
     padding: 0.625rem 1rem;
     font-size: 0.9375rem;
     font-weight: 600;
@@ -155,6 +156,7 @@
   .btn-primary {
     background: var(--accent);
     color: var(--accent-ink);
+    box-shadow: var(--shadow-sm);
   }
   .btn-primary:hover:not(:disabled) {
     background: var(--accent-strong);
@@ -174,6 +176,10 @@
     background: var(--surface-2);
     color: var(--ink);
   }
+  .btn:active:not(:disabled),
+  .icon-btn:active {
+    transform: translateY(1px);
+  }
   .icon-btn {
     display: inline-flex;
     align-items: center;
@@ -182,7 +188,7 @@
     height: 2.25rem;
     border-radius: 0.625rem;
     color: var(--ink-2);
-    transition: background-color 0.15s, color 0.15s;
+    transition: background-color 0.15s, color 0.15s, transform 0.15s;
     cursor: pointer;
   }
   .icon-btn:hover {

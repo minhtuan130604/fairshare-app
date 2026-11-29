@@ -1,0 +1,377 @@
+﻿/* P10 вЂ” Home Dashboard Neo Blue 2.1; mobile and desktop share one semantic design. */
+.neo-home-v2 { width: min(100%, 1190px); margin: 0 auto; padding: 30px 32px 68px; color: var(--fs-text-primary); min-width: 0; }
+.neo-home-v2-heading { margin-bottom: 24px; }
+.neo-home-v2-eyebrow { color: var(--fs-primary); font-size: 11px; font-weight: 800; letter-spacing: .03em; margin-bottom: 9px; }
+.neo-home-v2-heading h1 { font-weight: 800; font-size: clamp(26px, 2.5vw, 32px); line-height: 1.2; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.neo-home-v2-heading > p:last-child { color: var(--fs-text-secondary); font-size: 13px; margin-top: 9px; }
+.neo-home-v2-panel { background: var(--fs-surface); border: 1px solid var(--fs-border); border-radius: 16px; }
+.neo-home-v2-hero { position: relative; isolation: isolate; overflow: hidden; display: flex; gap: 20px; align-items: flex-end; justify-content: space-between; min-height: 214px; padding: 28px; border-radius: 19px; background: linear-gradient(115deg,#155eef,#2869ec); color: #fff; }
+.neo-home-v2-hero::before,.neo-home-v2-hero::after { content: ''; position: absolute; z-index: -1; border-radius: 50%; background: rgb(255 255 255 / .11); }
+.neo-home-v2-hero::before { width: 175px; height: 175px; right: 32px; top: -18px; }
+.neo-home-v2-hero::after { width: 105px; height: 105px; right: 3px; bottom: -43px; }
+.neo-home-v2-hero-copy { min-width: 0; }
+.neo-home-v2-hero-label { display: block; font-size: 11px; font-weight: 800; color: #d9e7ff; letter-spacing: .035em; }
+.neo-home-v2-hero-copy strong { display: block; margin-top: 18px; font-size: clamp(28px,3.3vw,42px); letter-spacing: -.04em; line-height: 1.1; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.neo-home-v2-hero-copy p { font-size: 14px; margin-top: 12px; overflow-wrap: anywhere; }
+.neo-home-v2-hero-copy small { display: block; margin-top: 5px; font-size: 11px; color: #d9e7ff; }
+.neo-home-v2-hero-action { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 44px; padding: 0 16px; border-radius: 10px; background: #fff; color: #155eef; font-size: 13px; font-weight: 750; flex-shrink: 0; }
+.neo-home-v2-dashboard { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr); gap: 25px; margin-top: 28px; align-items: start; }
+.neo-home-v2-actions-section { grid-column: 2; grid-row: 1; }
+.neo-home-v2-groups-section { grid-column: 1; grid-row: 1; }
+.neo-home-v2-overview-section { grid-column: 2; grid-row: 2; }
+.neo-home-v2-recent-section { grid-column: 1; grid-row: 2; }
+.neo-home-v2-label { font-size: 11px; font-weight: 800; color: var(--fs-text-secondary); letter-spacing: .045em; }
+.neo-home-v2-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.neo-home-v2-section-heading button { color: var(--fs-primary); font-size: 12px; font-weight: 650; }
+.neo-home-v2-actions-section > .neo-home-v2-label { margin-bottom: 12px; }
+.neo-home-v2-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 11px; }
+.neo-home-v2-action { display: flex; align-items: flex-start; flex-direction: column; justify-content: center; gap: 12px; min-width: 0; min-height: 100px; border: 1px solid var(--fs-border); border-radius: 15px; padding: 17px; background: var(--fs-surface); text-align: left; color: var(--fs-primary); }
+.neo-home-v2-action span { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.neo-home-v2-action strong { color: var(--fs-text-primary); font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
+.neo-home-v2-action small { color: var(--fs-text-secondary); font-size: 11px; line-height: 1.4; }
+.neo-home-v2-action--primary { border-color: transparent; background: #155eef; color: #fff; }
+.neo-home-v2-action--primary strong { color: #fff; }
+.neo-home-v2-action--primary small { color: #e4eeff; }
+.neo-home-v2-groups { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.neo-home-v2-group, .neo-home-v2-no-groups { display: flex; align-items: center; gap: 12px; min-width: 0; width: 100%; padding: 14px 12px; text-align: left; }
+.neo-home-v2-group-avatar { display: grid; place-items: center; flex: 0 0 42px; height: 42px; min-width: 42px; border-radius: 11px; background: var(--fs-selected); color: var(--fs-primary); font-size: 13px; font-weight: 800; }
+.neo-home-v2-group-info { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 5px; }
+.neo-home-v2-group-info strong { font-size: 13px; overflow-wrap: anywhere; }
+.neo-home-v2-group-info small { color: var(--fs-text-secondary); font-size: 11px; line-height: 1.4; }
+.neo-home-v2-group-info em { font-style: normal; color: var(--fs-primary); font-size: 12px; font-weight: 700; }
+.neo-home-v2-group > svg, .neo-home-v2-no-groups > svg { flex-shrink: 0; color: var(--fs-primary); }
+.neo-home-v2-overview { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 11px; }
+.neo-home-v2-overview-stat { display: flex; flex-direction: column; align-items: flex-start; gap: 11px; padding: 15px; }
+.neo-home-v2-overview-stat svg { color: var(--fs-primary); }
+.neo-home-v2-overview-stat strong { font-size: 25px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.neo-home-v2-overview-stat small { color: var(--fs-text-secondary); font-size: 11px; }
+.neo-home-v2-recent-list { padding: 0 15px; }
+.neo-home-v2-recent-row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; min-height: 70px; text-align: left; border-bottom: 1px solid var(--fs-border); }
+.neo-home-v2-recent-row:last-child { border-bottom: 0; }
+.neo-home-v2-recent-icon { display: grid; flex: 0 0 40px; width: 40px; height: 40px; place-items: center; background: var(--fs-selected); color: var(--fs-primary); border-radius: 10px; }
+.neo-home-v2-recent-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; }
+.neo-home-v2-recent-copy strong { font-size: 13px; overflow-wrap: anywhere; }
+.neo-home-v2-recent-copy small { color: var(--fs-text-secondary); font-size: 11px; }
+.neo-home-v2-recent-amount { color: var(--fs-text-primary); font-size: 12px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.neo-home-v2-recent-row > svg { flex-shrink: 0; color: var(--fs-text-secondary); }
+.neo-home-v2-no-activity { display: flex; align-items: center; gap: 12px; min-height: 76px; padding: 16px; color: var(--fs-text-secondary); font-size: 12px; }
+.neo-home-v2-no-activity svg { color: var(--fs-primary); }
+.neo-home-v2-reports-shortcut { display: inline-flex; gap: 8px; align-items: center; justify-self: end; color: var(--fs-primary); font-size: 12px; font-weight: 700; }
+.neo-home-v2-reports-shortcut svg:last-child { margin-left: 6px; }
+.neo-home-v2-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 270px; padding: 24px; text-align: center; }
+.neo-home-v2-empty-icon { display: grid; place-items: center; width: 100px; height: 100px; border-radius: 24px; margin-bottom: 17px; background: var(--fs-selected); color: var(--fs-primary); }
+.neo-home-v2-empty strong { font-size: 20px; font-weight: 800; }
+.neo-home-v2-empty p { color: var(--fs-text-secondary); font-size: 13px; max-width: 360px; margin-top: 12px; }
+.neo-home-v2 button { transition: background-color .15s ease, box-shadow .15s ease; }
+.neo-home-v2 button:focus-visible { outline: 2px solid var(--fs-primary); outline-offset: 3px; }
+.neo-home-v2 .neo-home-v2-panel:is(button):hover, .neo-home-v2-recent-row:hover { background: var(--fs-elevated); }
+.dark .neo-home-v2-hero { background: linear-gradient(115deg,#315bdd,#2550c6); }
+.dark .neo-home-v2-action--primary { background: #315bdd; }
+@media (max-width: 1023px) {
+  .neo-home-v2 { padding: 24px 24px 92px; }
+  .neo-home-v2-heading { margin-bottom: 22px; }
+  .neo-home-v2-heading h1 { font-size: 26px; }
+  .neo-home-v2-hero { flex-direction: column; align-items: stretch; min-height: 180px; padding: 20px; gap: 18px; }
+  .neo-home-v2-hero-copy strong { font-size: 34px; margin-top: 16px; }
+  .neo-home-v2-hero-action { width: 100%; }
+  .neo-home-v2-dashboard { display: flex; flex-direction: column; gap: 22px; margin-top: 24px; }
+  .neo-home-v2-dashboard > section { width: 100%; }
+  .neo-home-v2-actions { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .neo-home-v2-action { min-height: 100px; }
+  .neo-home-v2-reports-shortcut { align-self: flex-end; }
+}
+@media (max-width: 560px) {
+  .neo-home-v2 { padding: 21px 16px 96px; }
+  .neo-home-v2-heading h1 { font-size: 24px; }
+  .neo-home-v2-hero-copy strong { font-size: clamp(27px,8vw,34px); }
+  .neo-home-v2-groups { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .neo-home-v2-group { padding: 11px 9px; gap: 7px; }
+  .neo-home-v2-group-avatar { flex-basis: 34px; min-width: 34px; height: 34px; font-size: 11px; }
+  .neo-home-v2-group-info strong { font-size: 12px; }
+  .neo-home-v2-group > svg { display: none; }
+  .neo-home-v2-recent-amount { max-width: 33%; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 355px) {
+  .neo-home-v2-action { padding: 12px; }
+  .neo-home-v2-action strong { font-size: 12px; }
+  .neo-home-v2-group { flex-wrap: wrap; }
+  .neo-home-v2-recent-row { gap: 8px; }
+  .neo-home-v2-recent-icon { flex-basis: 32px; width: 32px; height: 32px; }
+}
+/* Desktop composition follows the two-column Home frame. */
+@media (min-width: 1024px) {
+  .neo-home-v2 { width: min(100%, 1280px); display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr); gap: 25px; align-content: start; }
+  .neo-home-v2-heading { grid-column: 1 / -1; grid-row: 1; margin-bottom: 0; }
+  .neo-home-v2-hero, .neo-home-v2-empty { grid-column: 1; grid-row: 2; }
+  .neo-home-v2-dashboard { display: contents; }
+  .neo-home-v2-actions-section { grid-column: 2; grid-row: 2; }
+  .neo-home-v2-groups-section { grid-column: 1; grid-row: 3; }
+  .neo-home-v2-overview-section { grid-column: 2; grid-row: 3; }
+  .neo-home-v2-recent-section { grid-column: 1; grid-row: 4; }
+  .neo-home-v2-reports-shortcut { grid-column: 2; grid-row: 4; align-self: start; }
+  .neo-home-v2-actions { grid-template-columns: 1fr; }
+  .neo-home-v2-action { flex-direction: row; align-items: center; min-height: 73px; }
+}
+
+
+/* Home Visual Polish вЂ” expressive but restrained Neo Blue visual hierarchy.
+   Uses existing app tokens; shared across mobile, tablet and desktop. */
+.neo-home-v2-heading {
+  position: relative;
+}
+.neo-home-v2-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  letter-spacing: .085em;
+}
+.neo-home-v2-eyebrow::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2563eb;
+  box-shadow: 0 0 0 4px rgb(37 99 235 / .10);
+}
+.neo-home-v2-heading h1 { letter-spacing: -.045em; }
+.neo-home-v2-panel { border-color: var(--fs-border); }
+.neo-home-v2-hero {
+  background:
+    radial-gradient(circle at 82% 25%, rgb(130 176 255 / .27), transparent 33%),
+    linear-gradient(125deg, #1747ca 0%, #175fee 54%, #387afa 100%);
+  box-shadow: 0 18px 34px -24px rgb(18 70 188 / .58);
+}
+.neo-home-v2-hero::before {
+  width: 215px; height: 215px; right: -36px; top: -76px;
+  border: 1px solid rgb(255 255 255 / .21);
+  background: rgb(255 255 255 / .035);
+}
+.neo-home-v2-hero::after {
+  width: 160px; height: 160px; right: 78px; bottom: -124px;
+  border: 1px solid rgb(255 255 255 / .2);
+  background: transparent;
+}
+.neo-home-v2-hero-copy { position: relative; z-index: 1; }
+.neo-home-v2-hero-copy strong {
+  text-shadow: 0 2px 12px rgb(0 0 0 / .08);
+  letter-spacing: -.055em;
+}
+.neo-home-v2-hero-copy p { font-weight: 650; }
+.neo-home-v2-hero-copy small { opacity: .9; }
+.neo-home-v2-hero-action {
+  position: relative; z-index: 1;
+  box-shadow: 0 8px 20px rgb(9 44 125 / .15);
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.neo-home-v2-hero-action:hover { transform: translateY(-2px); box-shadow: 0 12px 24px rgb(9 44 125 / .22); }
+.neo-home-v2-label { letter-spacing: .075em; }
+.neo-home-v2-section-heading button,
+.neo-home-v2-reports-shortcut { transition: color .15s ease, transform .15s ease; }
+.neo-home-v2-section-heading button:hover,
+.neo-home-v2-reports-shortcut:hover { transform: translateX(2px); }
+.neo-home-v2-action {
+  position: relative;
+  overflow: hidden;
+  border-radius: 17px;
+  transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease, background-color .18s ease !important;
+}
+.neo-home-v2-action:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 24px -18px rgb(13 57 132 / .5);
+  border-color: var(--fs-primary);
+}
+.neo-home-v2-action--primary {
+  background: linear-gradient(135deg, #155eef, #2753d9);
+  box-shadow: 0 12px 22px -19px #155eef;
+}
+.neo-home-v2-action--primary::after {
+  content: '';
+  position: absolute; height: 105px; width: 105px;
+  top: -56px; right: -52px; border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / .2);
+  background: rgb(255 255 255 / .08);
+  pointer-events: none;
+}
+.neo-home-v2-action > svg { flex-shrink: 0; }
+.neo-home-v2-action:not(.neo-home-v2-action--primary) > svg {
+  padding: 6px;
+  box-sizing: content-box;
+  background: var(--fs-selected);
+  border-radius: 11px;
+}
+.neo-home-v2-groups { gap: 13px; }
+.neo-home-v2-group {
+  position: relative;
+  min-height: 86px;
+  border-radius: 17px;
+  transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease !important;
+}
+.neo-home-v2-group:hover { transform: translateY(-2px); border-color: var(--fs-primary); box-shadow: 0 10px 25px -20px #155eef; }
+.neo-home-v2-group-avatar {
+  background: linear-gradient(140deg, #e6edff, #eef6ff);
+  color: #245fda;
+  border-radius: 13px;
+}
+.neo-home-v2-group:nth-child(even) .neo-home-v2-group-avatar {
+  background: linear-gradient(140deg, #e3f8ef, #edf9f4);
+  color: #087955;
+}
+.neo-home-v2-overview-stat {
+  min-height: 124px; border-radius: 17px; gap: 9px;
+  background: linear-gradient(145deg, var(--fs-surface) 70%, var(--fs-selected));
+  transition: transform .18s ease;
+}
+.neo-home-v2-overview-stat svg {
+  box-sizing: content-box; padding: 8px;
+  background: var(--fs-selected); border-radius: 11px;
+}
+.neo-home-v2-overview-stat strong { font-size: 31px; letter-spacing: -.045em; }
+.neo-home-v2-overview-stat:nth-child(2) svg { color: var(--fs-success-text); }
+.neo-home-v2-recent-list { border-radius: 18px; }
+.neo-home-v2-recent-row { min-height: 83px; transition: background-color .15s ease; }
+.neo-home-v2-recent-icon { background: linear-gradient(140deg, #e9f2ff, #f1f5ff); color: #155eef; }
+.neo-home-v2-recent-copy strong { font-weight: 700; }
+.neo-home-v2-recent-amount { font-size: 13px; }
+.neo-home-v2-reports-shortcut { min-height: 42px; }
+.neo-home-v2-empty {
+  background: radial-gradient(ellipse at top, var(--fs-selected), var(--fs-surface) 68%);
+  border-style: solid;
+}
+.neo-home-v2-empty-icon {
+  border-radius: 28px; transform: rotate(-5deg);
+  background: var(--fs-selected);
+  box-shadow: 0 16px 24px -20px rgb(21 94 239 / .6);
+}
+.dark .neo-home-v2-hero {
+  background:
+    radial-gradient(circle at 80% 20%, rgb(132 173 255 / .18), transparent 33%),
+    linear-gradient(125deg, #2445a8, #315bdd 65%, #3969d5);
+}
+.dark .neo-home-v2-action--primary { background: linear-gradient(135deg, #2859d3, #345fca); }
+.dark .neo-home-v2-group-avatar { background: #1c355b; color: #8fb5ff; }
+.dark .neo-home-v2-group:nth-child(even) .neo-home-v2-group-avatar { background: #143d39; color: #7ce0c2; }
+.dark .neo-home-v2-recent-icon { background: #1b3156; color: #8fb5ff; }
+@media (max-width: 1023px) {
+  .neo-home-v2-hero { box-shadow: 0 14px 32px -25px rgb(18 70 188 / .7); }
+  .neo-home-v2-overview-stat { min-height: 120px; }
+}
+@media (max-width: 560px) {
+  .neo-home-v2-heading { margin-bottom: 24px; }
+  .neo-home-v2-hero { border-radius: 22px; padding: 23px 21px; }
+  .neo-home-v2-hero::before { right: -69px; top: -55px; }
+  .neo-home-v2-hero::after { right: 54px; bottom: -121px; }
+  .neo-home-v2-dashboard { gap: 27px; }
+  .neo-home-v2-action { min-height: 120px; }
+  .neo-home-v2-group { min-height: 83px; }
+  .neo-home-v2-overview-stat { min-height: 132px; }
+  .neo-home-v2-recent-row { gap: 9px; }
+  .neo-home-v2-recent-amount { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .neo-home-v2 button, .neo-home-v2-action, .neo-home-v2-hero-action,
+  .neo-home-v2-group, .neo-home-v2-section-heading button,
+  .neo-home-v2-reports-shortcut { transition: none !important; }
+  .neo-home-v2-action:hover, .neo-home-v2-group:hover,
+  .neo-home-v2-hero-action:hover { transform: none; }
+}
+
+
+/* V2.3 B вЂ” branded Home with real-data group balance estimates. */
+.neo-home-v2-heading .neo-home-v2-eyebrow { display: inline-flex; align-items: center; gap: 8px; }
+.neo-home-v23-slogan { font-weight: 750; font-size: clamp(15px, 1.6vw, 18px) !important; color: var(--fs-text-primary) !important; letter-spacing: -.02em; margin-top: 13px !important; }
+.neo-home-v23-slogan-hint { margin-top: 5px !important; font-size: 12px !important; color: var(--fs-text-secondary) !important; line-height: 1.55; }
+.neo-home-v23-group { flex-direction: column; align-items: stretch; gap: 13px; padding: 17px; min-height: 136px; }
+.neo-home-v23-group-top { display: flex; align-items: center; gap: 11px; min-width: 0; width: 100%; }
+.neo-home-v23-group-top > svg { flex-shrink: 0; color: var(--fs-text-secondary); }
+.neo-home-v23-group-balances { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.neo-home-v23-balance { display: inline-flex; flex: 1 1 115px; align-items: flex-start; gap: 8px; padding: 10px; border-radius: 11px; text-align: left; min-width: 0; }
+.neo-home-v23-balance > svg { flex: 0 0 auto; margin-top: 2px; }
+.neo-home-v23-balance > span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.neo-home-v23-balance small { font-size: 10px; line-height: 1.4; font-weight: 650; }
+.neo-home-v23-balance strong { font-size: 15px; font-variant-numeric: tabular-nums; line-height: 1.3; overflow-wrap: anywhere; }
+.neo-home-v23-balance.is-positive { background: var(--fs-confirmed-background); color: var(--fs-success-text); }
+.neo-home-v23-balance.is-negative { background: #fff4e7; color: #a64b08; }
+.neo-home-v23-balance.is-zero { background: var(--fs-elevated); color: var(--fs-text-secondary); }
+.dark .neo-home-v23-balance.is-negative { background: #402b1b; color: #ffba70; }
+.neo-home-v23-unverified { display: inline-flex; align-items: center; gap: 7px; color: var(--fs-text-secondary); font-size: 11px; line-height: 1.4; }
+.neo-home-v23-balance-note { margin-top: 11px; font-size: 10px; line-height: 1.55; color: var(--fs-text-secondary); }
+.neo-home-v23-attention > .neo-home-v2-label { margin-bottom: 12px; }
+.neo-home-v23-attention-card { display: flex; align-items: flex-start; gap: 14px; width: 100%; text-align: left; border: 1px solid #f7ddab; border-radius: 16px; padding: 16px; background: #fff9ed; color: #7a430b; }
+.neo-home-v23-attention-icon { flex: 0 0 40px; display: grid; place-items: center; height: 40px; border-radius: 12px; background: #ffecd0; }
+.neo-home-v23-attention-card > span:last-child { display: flex; flex-direction: column; gap: 5px; }
+.neo-home-v23-attention-card strong { font-size: 13px; }
+.neo-home-v23-attention-card small { font-size: 11px; line-height: 1.55; }
+.neo-home-v23-attention-card em { display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; font-style: normal; font-size: 12px; font-weight: 750; }
+.dark .neo-home-v23-attention-card { background: #33291d; border-color: #70512c; color: #ffd08c; }
+.dark .neo-home-v23-attention-icon { background: #513820; }
+@media (min-width: 1024px) {
+  .neo-home-v23-attention { grid-column: 2; grid-row: 4; }
+  .neo-home-v2:has(.neo-home-v23-attention) .neo-home-v2-reports-shortcut { grid-row: 5; }
+}
+@media (max-width: 560px) {
+  .neo-home-v23-group { gap: 12px; padding: 13px 11px; min-height: 145px; }
+  .neo-home-v23-group-top { gap: 8px; }
+  .neo-home-v23-group-top > svg { display: none; }
+  .neo-home-v23-balance { flex-basis: 100%; padding: 8px; }
+  .neo-home-v23-balance strong { font-size: 13px; }
+  .neo-home-v23-slogan { font-size: 15px !important; }
+}
+
+/* P2.5.2 Pip on populated Home: visual accent; never overlays amounts or CTA */
+.fs-p252-home-hero { padding-right: clamp(110px, 19%, 180px); }
+.fs-p252-home-pip { position:absolute; top:14px; right:22px; pointer-events:none; z-index:0; width:104px; height:104px; display:grid; place-items:center; opacity:.95; filter: drop-shadow(0 6px 12px rgb(0 0 0 / .15)); }
+.fs-p252-home-pip .fs-pip-artwork, .fs-p252-home-pip .fs-pip-artwork img { width:104px; height:104px; }
+@media (max-width:767px) { .fs-p252-home-hero {padding-right:20px; padding-top:96px;} .fs-p252-home-pip {top:8px; right:13px; width:78px; height:78px;} .fs-p252-home-pip .fs-pip-artwork, .fs-p252-home-pip .fs-pip-artwork img {width:78px;height:78px;} }
+
+/* P2.5.3b compact populated Home hero вЂ” retain readability and existing Pip asset. */
+.fs-p252-home-hero { min-height: 0; padding-block: 20px; }
+.fs-p252-home-pip { width: 70px; height: 70px; right: 12px; top: 10px; }
+.fs-p252-home-pip .fs-pip-artwork,
+.fs-p252-home-pip .fs-pip-artwork img { width: 70px; height: 70px; }
+@media (max-width: 1023px) {
+  .neo-home-v2-hero.fs-p252-home-hero { min-height: 0; gap: 14px; padding: 18px 17px; padding-right: 17px; }
+  .neo-home-v2-hero.fs-p252-home-hero .neo-home-v2-hero-copy { padding-right: 74px; }
+  .neo-home-v2-hero.fs-p252-home-hero .neo-home-v2-hero-copy strong { margin-top: 10px; }
+  .neo-home-v2-hero.fs-p252-home-hero .neo-home-v2-hero-action { margin-top: 0; }
+}
+@media (max-width: 560px) {
+  .neo-home-v2-hero.fs-p252-home-hero { padding: 16px; gap: 12px; }
+  .neo-home-v2-hero.fs-p252-home-hero .neo-home-v2-hero-copy { padding-right: 67px; }
+  .fs-p252-home-pip { width: 64px; height: 64px; top: 9px; right: 10px; }
+  .fs-p252-home-pip .fs-pip-artwork,
+  .fs-p252-home-pip .fs-pip-artwork img { width: 64px; height: 64px; }
+}
+
+/* P2.5.8: a quiet approved Pip welcome sticker on populated Home.
+   The existing Pip on the bill hero remains; this adds no blank card or height. */
+.neo-home-v2-heading.fs-p258-home-heading { position: relative; padding-right: clamp(60px, 8vw, 88px); min-height: 74px; }
+.fs-p258-greeting-pip { position: absolute; right: 2px; top: 5px; width: 70px; height: 70px; display: grid; place-items: center; pointer-events: none; }
+.fs-p258-greeting-pip .fs-pip-artwork,
+.fs-p258-greeting-pip .fs-pip-artwork img { width: 70px; height: 70px; }
+@media (max-width: 560px) {
+  .neo-home-v2-heading.fs-p258-home-heading { padding-right: 64px; }
+  .fs-p258-greeting-pip { width: 54px; height: 54px; right: 1px; top: 12px; }
+  .fs-p258-greeting-pip .fs-pip-artwork,
+  .fs-p258-greeting-pip .fs-pip-artwork img { width: 54px; height: 54px; }
+}
+@media (max-width: 350px) {
+  .neo-home-v2-heading.fs-p258-home-heading { padding-right: 50px; }
+  .fs-p258-greeting-pip { width: 44px; height: 44px; }
+  .fs-p258-greeting-pip .fs-pip-artwork,
+  .fs-p258-greeting-pip .fs-pip-artwork img { width: 44px; height: 44px; }
+}
+
+/* P2.5.9 Compact Home cards: preserve content, remove forced empty vertical space. */
+.neo-home-v2-groups .neo-home-v2-group.neo-home-v23-group { min-height: 0; gap: 9px; padding: 12px; align-self: stretch; }
+.neo-home-v2-group.neo-home-v23-group .neo-home-v23-group-balances { gap: 6px; }
+.neo-home-v2-group.neo-home-v23-group .neo-home-v23-unverified { line-height: 1.35; }
+.neo-home-v2-overview .neo-home-v2-overview-stat { min-height: 0; gap: 7px; padding: 12px 14px; }
+.neo-home-v2-overview .neo-home-v2-overview-stat strong { line-height: 1.1; }
+@media (max-width:560px) {
+  .neo-home-v2-groups .neo-home-v2-group.neo-home-v23-group { padding: 12px 10px; }
+  .neo-home-v2-overview .neo-home-v2-overview-stat { padding: 12px; }
+}
+
+
+

@@ -1,0 +1,110 @@
+/* FairShare Landing Desktop — Neo Blue alignment.
+ * Desktop only: preserve the approved mobile landing and existing auth/navigation logic.
+ */
+@media (min-width: 1024px) {
+  .fs-p262-landing .fs-p262-legacy-hero {
+    background: radial-gradient(ellipse at 77% 34%, rgba(32, 99, 174, 0.22) 0%, transparent 52%),
+                linear-gradient(118deg, #0b1425 0%, #0c1a28 58%, #0b2028 100%) !important;
+    padding-top: clamp(3.75rem, 5vw, 5.5rem);
+    padding-bottom: clamp(3rem, 4vw, 4.25rem);
+  }
+  .fs-p262-landing .fs-p262-legacy-hero > .grid {
+    grid-template-columns: minmax(0, 1.06fr) minmax(0, .94fr);
+    column-gap: clamp(2.5rem, 4vw, 4.75rem);
+    align-items: center;
+  }
+  .fs-p262-landing .fs-p262-legacy-hero > .grid > :first-child {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+  .fs-p262-landing .fs-p262-legacy-hero h1 {
+    max-width: 46rem;
+    font-size: clamp(2.7rem, 3.45vw, 3.55rem);
+    line-height: 1.12;
+    letter-spacing: -0.042em;
+    text-wrap: balance;
+  }
+  .fs-p262-landing .fs-p262-legacy-hero h1 .text-accent {
+    color: #91b3ff;
+  }
+  .fs-p262-landing .fs-p262-legacy-hero h1 svg {
+    color: #64d5b3;
+  }
+  .fs-p262-landing .fs-p262-legacy-hero > .grid > :first-child > p {
+    max-width: 35rem;
+    line-height: 1.75;
+  }
+  .fs-p262-landing .fs-p262-legacy-hero .btn-primary {
+    box-shadow: 0 12px 26px -13px rgba(104, 151, 255, .75);
+  }
+  .fs-p262-landing .fairshare-hero-demo {
+    max-width: 32rem;
+  }
+  .fs-p262-landing .fs-p262-legacy-hero > .mx-auto.mt-8 {
+    margin-top: 2rem;
+  }
+  .fs-p262-landing .landing-final-cta {
+    padding-block: 3.5rem;
+  }
+  .fs-p262-landing .landing-final-panel,
+  .dark .fs-p262-landing .landing-final-panel {
+    min-height: 14.5rem;
+    gap: clamp(2rem, 5vw, 5rem);
+    padding: clamp(2.25rem, 3.5vw, 3.25rem);
+    border-color: #395a91;
+    background: linear-gradient(110deg, #172b4d 0%, #163a5a 65%, #175b58 100%);
+    box-shadow: 0 20px 46px -30px rgba(18, 60, 110, .65);
+  }
+  .fs-p262-landing .landing-final-mark,
+  .fs-p262-landing .landing-final-copy p {
+    color: #d3e2ff;
+  }
+  .fs-p262-landing .landing-final-copy h2 {
+    max-width: 24ch;
+    font-size: clamp(2rem, 2.85vw, 2.65rem);
+  }
+  .fs-p262-landing .landing-final-button {
+    background: #96b5ff;
+    color: #101f3a;
+    box-shadow: 0 8px 26px -15px rgba(146, 181, 255, .65);
+  }
+  .fs-p262-landing .landing-final-button:hover {
+    background: #b7ceff;
+  }
+  .fs-p262-landing .landing-footer > .mx-auto {
+    max-width: 80rem;
+  }
+  .fs-p262-landing .landing-footer > .mx-auto > .grid {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, .9fr);
+    column-gap: clamp(2rem, 5vw, 6rem);
+  }
+  .fs-p262-landing .landing-footer > .mx-auto > .grid > * {
+    grid-column: auto;
+  }
+  .fs-p262-landing .landing-footer-navigation {
+    column-gap: 2rem;
+    row-gap: .15rem;
+  }
+  .fs-p262-landing .landing-footer-email {
+    padding: .8rem 1rem;
+  }
+}
+
+/* The layout should still breathe on laptop-sized desktop viewports. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .fs-p262-landing .fs-p262-legacy-hero > .grid {
+    column-gap: 2rem;
+  }
+  .fs-p262-landing .fs-p262-legacy-hero h1 {
+    font-size: clamp(2.3rem, 3.55vw, 2.9rem);
+  }
+  .fs-p262-landing .landing-footer > .mx-auto > .grid {
+    column-gap: 2rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fs-p262-landing .landing-final-button {
+    transition: none;
+  }
+}

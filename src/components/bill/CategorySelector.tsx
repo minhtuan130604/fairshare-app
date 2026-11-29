@@ -97,7 +97,7 @@ export function CategorySelector({
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+      <div className="workspace-category-scroll flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
         {CATEGORIES.map((cat) => {
           const Icon = cat.icon;
           const isSelected = activeKey === cat.key;

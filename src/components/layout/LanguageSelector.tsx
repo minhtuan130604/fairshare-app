@@ -44,7 +44,7 @@ export function LanguageSelector() {
         <span className="text-xs font-semibold">{locale.toUpperCase()}</span>
       </button>
       {open && (
-        <ul role="menu" aria-label={t('chooseLanguage', locale)} className="absolute right-0 mt-2 w-44 py-1 bg-surface border border-line rounded-xl shadow-lg z-50">
+        <ul role="menu" aria-label={t('chooseLanguage', locale)} className="app-header__dropdown app-header__dropdown--language py-1">
           {LANGS.map((language) => (
             <li key={language.code} role="none">
               <button

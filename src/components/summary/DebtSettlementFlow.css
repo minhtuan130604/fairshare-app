@@ -1,0 +1,151 @@
+/* P10.1 — Settlement surface refinement. Purely presentational:
+   confirmation state, payout routing and calculation functions are untouched. */
+.settlement-neo {
+  min-width: 0;
+  border: 1px solid var(--fs-border, var(--color-line, #dce3ef));
+  border-radius: 20px;
+  background: var(--fs-surface, #fff);
+  color: var(--fs-text-primary, inherit);
+  box-shadow: 0 12px 32px -29px rgb(19 59 121 / .34);
+}
+.settlement-neo > .flex:first-child h2 {
+  font-size: clamp(17px, 1.6vw, 21px);
+  font-weight: 760;
+  letter-spacing: -.03em;
+}
+.settlement-neo > .flex:first-child p { margin-top: 4px; }
+.settlement-neo button { transition: transform .17s ease, border-color .17s ease, background-color .17s ease; }
+.settlement-neo button:focus-visible { outline: 2px solid var(--fs-primary, #2563eb); outline-offset: 3px; }
+.settlement-neo-progress { height: 5px; margin-top: -4px; }
+.settlement-neo-progress > div { background: linear-gradient(90deg, #2563eb, #3d8eff); }
+.settlement-neo-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; }
+.settlement-neo-transfer {
+  min-width: 0;
+  background: var(--fs-surface, #fff);
+  border: 1px solid var(--fs-border, #dce3ef);
+  border-radius: 15px;
+  padding: 15px;
+  box-shadow: 0 3px 14px -12px rgb(15 23 42 / .3);
+}
+.settlement-neo-transfer--pending { border-inline-start: 3px solid #86abff; }
+.settlement-neo-transfer--reported { border-inline-start: 3px solid #e4a24b; }
+.settlement-neo-transfer--confirmed { border-inline-start: 3px solid #11a37b; opacity: 1 !important; background: var(--fs-confirmed-background, #ecfdf5); }
+.settlement-neo-transfer .settlement-people-line { row-gap: 9px; }
+.settlement-neo-transfer .settlement-amount > span {
+  font-size: 13px;
+  font-weight: 780;
+  letter-spacing: -.02em;
+}
+.settlement-neo-transfer .settlement-from,
+.settlement-neo-transfer .settlement-to { gap: 8px; }
+.settlement-neo-transfer .settlement-from > span,
+.settlement-neo-transfer .settlement-to > span { font-weight: 670; }
+.settlement-neo-transfer button { border-radius: 9px; }
+.settlement-neo-transfer .btn-primary { box-shadow: 0 4px 10px -7px rgb(37 99 235 / .55); }
+.settlement-neo-qr-dialog { border-radius: 21px; }
+.settlement-neo-qr-dialog > h4 { font-size: 18px; }
+@media (min-width: 1024px) {
+  .settlement-neo { padding: 22px; }
+  .settlement-neo-list { grid-template-columns: minmax(0, 1fr); }
+  .settlement-neo-transfer { height: 100%; }
+}
+@media (max-width: 640px) {
+  .settlement-neo { padding: 16px; border-radius: 17px; }
+  .settlement-neo-list { display: flex; flex-direction: column; }
+  .settlement-neo-transfer { width: 100%; padding: 13px; }
+  .settlement-neo-transfer .settlement-people-line { flex-wrap: wrap; }
+}
+.dark .settlement-neo { box-shadow: none; }
+.dark .settlement-neo-transfer { background: var(--fs-surface, #121e30); }
+.dark .settlement-neo-transfer--confirmed { background: var(--fs-confirmed-background, #123c32); }
+@media (prefers-reduced-motion: reduce) {
+  .settlement-neo button { transition: none; }
+}
+
+
+.settlement-viewer-summary {
+  padding: 16px 18px;
+  border: 1px solid var(--fs-border, var(--color-line, #dce3ef));
+  border-radius: 18px;
+  background: var(--fs-surface, #fff);
+  box-shadow: 0 10px 24px -24px rgb(15 23 42 / .24);
+}
+.settlement-viewer-summary__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.settlement-viewer-summary__title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fs-text-secondary, #516072);
+}
+.settlement-viewer-summary__badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--fs-selected, #eff5ff);
+  color: var(--fs-primary, #2563eb);
+}
+.settlement-viewer-summary__amount {
+  font-size: clamp(26px, 5vw, 44px);
+  line-height: 1.1;
+  font-weight: 800;
+  letter-spacing: -.045em;
+}
+.settlement-viewer-summary__hint {
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--fs-text-secondary, #5b6778);
+}
+.settlement-viewer-summary--receive .settlement-viewer-summary__amount {
+  color: #2f7d4f;
+}
+.settlement-viewer-summary--pay .settlement-viewer-summary__amount {
+  color: var(--fs-primary, #2563eb);
+}
+.settlement-viewer-summary--even .settlement-viewer-summary__amount {
+  color: var(--fs-text-primary, #111827);
+}
+.dark .settlement-viewer-summary {
+  background: var(--fs-surface, #121e30);
+}
+.dark .settlement-viewer-summary--receive .settlement-viewer-summary__amount {
+  color: #65d39a;
+}
+@media (max-width: 640px) {
+  .settlement-viewer-summary {
+    padding: 14px 15px;
+    border-radius: 16px;
+  }
+  .settlement-viewer-summary__head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .settlement-viewer-summary__badge {
+    min-height: 24px;
+  }
+  .settlement-viewer-summary__amount {
+    font-size: clamp(24px, 9vw, 38px);
+  }
+}
+
+/* P2.5.8 local-mode completion: explicit app-marked, never bank-verified. */
+.settlement-p258-complete { display:flex; align-items:center; gap:14px; padding:13px 15px; border:1px solid var(--fs-border); border-radius:17px; background:var(--fs-confirmed-background, #ecfdf5); }
+.settlement-p258-complete__art { position:relative; flex:0 0 96px; height:96px; display:grid; place-items:center; color:#128b56; }
+.settlement-p258-complete__art img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
+.settlement-p258-complete__dark { display:none; }
+.dark .settlement-p258-complete__light { display:none; }
+.dark .settlement-p258-complete__dark { display:block; }
+.settlement-p258-complete__copy { display:grid; min-width:0; gap:7px; }
+.settlement-p258-complete__copy strong { font-size:15px; line-height:1.3; color:var(--fs-text-primary); }
+.settlement-p258-complete__copy small { font-size:12px; line-height:1.55; color:var(--fs-text-secondary); }
+@media (max-width:380px) { .settlement-p258-complete__art { flex-basis:72px; height:72px; } .settlement-p258-complete { gap:9px; padding:12px; } }

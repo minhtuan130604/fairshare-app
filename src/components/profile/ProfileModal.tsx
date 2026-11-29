@@ -89,7 +89,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
     });
 
     if (success) {
-      setSuccessMessage('Lưu thông tin hồ sơ và thanh toán thành công!');
+      setSuccessMessage(useProfileStore.getState().saveMode === 'local' ? t('savedLocally', locale) : 'Lưu thông tin hồ sơ và thanh toán thành công!');
       setTimeout(() => {
         setSuccessMessage(null);
         onClose();

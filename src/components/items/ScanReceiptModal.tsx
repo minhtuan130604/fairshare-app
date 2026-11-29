@@ -5,15 +5,15 @@ import {
   Trash2,
   AlertCircle,
   RotateCcw,
-  Utensils,
-  ShoppingBag,
-  Car,
-  Film,
-  Compass,
-  HelpCircle,
   Tag,
+  Pencil,
+  Plus,
+  Sparkles,
+  CheckCircle2,
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
+import { CategoryPickerTrigger } from '../bill/CategoryPickerSheet';
+import { CATEGORY_OPTIONS } from '../bill/categoryCatalog';
 import { useBillStore } from '../../store/useBillStore';
 import { formatCurrency } from '../../utils/formatters';
 import { recognizeReceipt } from '../../utils/ocr';
@@ -25,6 +25,7 @@ import {
 } from '../../utils/ocrLanguages';
 import { useLocale, t } from '../../hooks/useLocale';
 import type { CurrencyCode, BillCategory } from '../../types/bill';
+import './ScanReceiptFigma.css';
 
 interface ScanReceiptModalProps {
   isOpen: boolean;
@@ -34,19 +35,24 @@ interface ScanReceiptModalProps {
 
 type Stage = 'pick' | 'scanning' | 'review' | 'error';
 
+// Keep the raw upload bounded before OCR's image compression begins.
+const MAX_RECEIPT_IMAGE_BYTES = 12 * 1024 * 1024;
+const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const SUPPORTED_IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp']);
+
+const SCAN_COPY = {
+  vi: { oversize: 'Ảnh vượt quá 12 MB. Hãy chọn ảnh nhỏ hơn.', busy: 'Đang đọc hóa đơn. Vui lòng không chọn lại ảnh.', privacy: 'Ảnh chỉ được dùng để phân tích hóa đơn. Kiểm tra các món trước khi thêm.', pickTitle: 'Chọn ảnh hóa đơn', pickHint: 'Đặt hóa đơn rõ nét vào khung hình hoặc chọn ảnh có sẵn.', category: 'Danh mục hóa đơn', categoryHint: 'AI gợi ý tự động · Bạn có thể đổi ngay tại đây hoặc sau khi thêm', processing: 'Đang nhận diện hóa đơn. Vui lòng giữ cửa sổ này mở.', errorTitle: 'Không thể đọc hóa đơn này', errorBody: 'Ảnh hoặc kết nối mạng có thể gây ra lỗi. Ảnh gốc của bạn chưa bị thay đổi.', errorActions: 'BẠN CÓ THỂ LÀM GÌ', errorRetry: 'Thử quét lại', errorChoose: 'Chọn ảnh khác', errorNote: 'Chưa có món nào được thêm vào hóa đơn.' },
+  en: { oversize: 'Image exceeds 12 MB. Please choose a smaller image.', busy: 'Receipt scan in progress. Please avoid selecting another image.', privacy: 'Your image is used to analyze the receipt. Review items before adding.', pickTitle: 'Choose a receipt photo', pickHint: 'Take a clear photo or choose one from your gallery.', category: 'Receipt category', categoryHint: 'Suggested by AI · Change it now or later on your bill', processing: 'Reading your receipt. Please keep this window open.', errorTitle: "We couldn't read this receipt", errorBody: "The image or network may have caused a problem. Your original photo hasn't been changed.", errorActions: 'WHAT YOU CAN DO', errorRetry: 'Try scanning again', errorChoose: 'Choose another photo', errorNote: 'No items have been added to your bill.' },
+  ru: { oversize: 'Изображение больше 12 МБ. Выберите файл меньшего размера.', busy: 'Чек обрабатывается. Не выбирайте другое изображение.', privacy: 'Фото используется для распознавания чека. Проверьте позиции перед добавлением.', pickTitle: 'Выберите фото чека', pickHint: 'Сделайте чёткое фото или выберите изображение из галереи.', category: 'Категория чека', categoryHint: 'Предложено ИИ · Можно изменить сейчас или позже', processing: 'Распознаём чек. Не закрывайте это окно.', errorTitle: 'Не удалось прочитать чек', errorBody: 'Причиной могла стать фотография или сеть. Исходное фото не изменено.', errorActions: 'ЧТО МОЖНО СДЕЛАТЬ', errorRetry: 'Повторить сканирование', errorChoose: 'Выбрать другое фото', errorNote: 'Позиции ещё не добавлены в счёт.' },
+  zh: { oversize: '图片超过 12 MB，请选择较小的图片。', busy: '正在识别收据，请勿重复选择图片。', privacy: '图片仅用于分析收据。添加前请核对商品。', pickTitle: '选择收据照片', pickHint: '拍摄清晰照片或从相册中选择。', category: '收据分类', categoryHint: 'AI 推荐 · 现在或添加后都可修改', processing: '正在识别收据，请保持窗口打开。', errorTitle: '无法读取这张收据', errorBody: '可能是图片或网络问题。原始照片未被修改。', errorActions: '你可以这样做', errorRetry: '重新扫描', errorChoose: '选择其他照片', errorNote: '尚未向账单添加任何项目。' },
+} as const;
+
+
 interface DraftItem extends ScannedItem {
   key: number;
   include: boolean;
 }
 
-const CATEGORIES: { key: BillCategory; icon: any; label: { vi: string; en: string; ru: string; zh: string } }[] = [
-  { key: 'dining', icon: Utensils, label: { vi: 'Ăn uống', en: 'Dining', ru: 'Еда', zh: '餐饮' } },
-  { key: 'shopping', icon: ShoppingBag, label: { vi: 'Mua sắm', en: 'Shopping', ru: 'Покупки', zh: '购物' } },
-  { key: 'transport', icon: Car, label: { vi: 'Di chuyển', en: 'Transport', ru: 'Транспорт', zh: '交通' } },
-  { key: 'entertainment', icon: Film, label: { vi: 'Giải trí', en: 'Entertainment', ru: 'Отдых', zh: '娱乐' } },
-  { key: 'travel', icon: Compass, label: { vi: 'Du lịch', en: 'Travel', ru: 'Поездки', zh: '旅行' } },
-  { key: 'other', icon: HelpCircle, label: { vi: 'Khác', en: 'Other', ru: 'Другое', zh: '其他' } },
-];
 
 const LANG_OPTIONS: { id: ReceiptLangId; label: string; hintKey?: string }[] = [
   { id: 'auto', label: 'Auto', hintKey: 'autoHint' },
@@ -124,8 +130,13 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   const [langId, setLangId] = useState<ReceiptLangId>('auto');
   const [usedLang, setUsedLang] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [editingKey, setEditingKey] = useState<number | null>(null);
+  const [feesExpanded, setFeesExpanded] = useState(false);
 
   const lastFileRef = useRef<File | null>(null);
+  const scanRequestId = useRef(0);
+  const scanningRef = useRef(false);
+  const copy = SCAN_COPY[locale as keyof typeof SCAN_COPY] ?? SCAN_COPY.en;
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
 
@@ -146,10 +157,21 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     return label;
   };
 
+  // Invalidate in-flight OCR responses when the modal is dismissed.
+  // The network request may finish, but stale results must never change this form.
+  useEffect(() => {
+    if (!isOpen) {
+      scanRequestId.current += 1;
+      scanningRef.current = false;
+    }
+  }, [isOpen]);
+
   useEffect(() => {
     if (!isOpen) return;
     const preferredLanguage = 'auto';
     setStage('pick');
+    setEditingKey(null);
+    setFeesExpanded(false);
     setDrafts([]);
     setDetectedTotal(null);
     setDetectedVatRate(null);
@@ -171,13 +193,26 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   if (!currentBill) return null;
 
   const handleSelectFile = (file: File | undefined) => {
-    console.log('[ScanReceipt] Selected file:', file?.name, file?.type, file?.size);
-    if (!file) return;
+    if (!file || scanningRef.current) return;
 
     const fileExtension = file.name.split('.').pop()?.toLowerCase();
-    const hasSupportedExtension = ['jpg', 'jpeg', 'png', 'webp'].includes(fileExtension ?? '');
-    if (!file.type.startsWith('image/') && !hasSupportedExtension) {
+    const hasSupportedExtension = SUPPORTED_IMAGE_EXTENSIONS.has(fileExtension ?? '');
+    const hasSupportedType = !file.type || SUPPORTED_IMAGE_TYPES.has(file.type);
+    if (!hasSupportedExtension && !SUPPORTED_IMAGE_TYPES.has(file.type)) {
+      lastFileRef.current = null;
       setError(t('invalidImage', locale));
+      setStage('error');
+      return;
+    }
+    if (!hasSupportedType || file.size === 0) {
+      lastFileRef.current = null;
+      setError(t('invalidImage', locale));
+      setStage('error');
+      return;
+    }
+    if (file.size > MAX_RECEIPT_IMAGE_BYTES) {
+      lastFileRef.current = null;
+      setError(copy.oversize);
       setStage('error');
       return;
     }
@@ -185,6 +220,9 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   };
 
   const handleScanFile = async (fileToScan: File) => {
+    if (scanningRef.current) return;
+    scanningRef.current = true;
+    const requestId = ++scanRequestId.current;
     lastFileRef.current = fileToScan;
     if (preview) URL.revokeObjectURL(preview);
     setPreview(URL.createObjectURL(fileToScan));
@@ -198,7 +236,11 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       const { result, lang } = await recognizeReceipt(
         fileToScan,
         langs,
-        (label, value) => setProgress({ label, value }),
+        (label, value) => {
+          if (scanRequestId.current === requestId) {
+            setProgress({ label, value: Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)) });
+          }
+        },
         (recognition, language) =>
           (recognition.items?.length ??
             parseReceipt(
@@ -211,6 +253,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
             ).items.length) * 10 + recognition.confidence / 10,
       );
 
+      if (scanRequestId.current !== requestId) return;
       setUsedLang(lang.label);
       const parsed: ParsedReceipt = result.items
         ? {
@@ -230,11 +273,10 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       }
 
       // Nhận diện danh mục gợi ý ban đầu
-      if (result.category && ['dining', 'shopping', 'transport', 'entertainment', 'travel', 'other'].includes(result.category)) {
-        setDetectedCategory(result.category as BillCategory);
-      } else {
-        setDetectedCategory('dining');
-      }
+      const recognizedCategory = typeof result.category === 'string'
+        ? result.category.toLowerCase().trim() : '';
+      setDetectedCategory(CATEGORY_OPTIONS.some(option => option.key === recognizedCategory)
+        ? (recognizedCategory as BillCategory) : 'dining');
 
       if (result.title) {
         setDetectedTitle(result.title);
@@ -260,7 +302,9 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       setDetectedVatRate(result.vatRate ?? null);
       setDetectedServiceRate(result.serviceRate ?? null);
       setStage('review');
+      setEditingKey(null);
     } catch (err) {
+      if (scanRequestId.current !== requestId) return;
       console.error('[ScanReceipt] Error caught:', err);
       const errorMessage = err instanceof Error ? err.message : String(err);
       if (errorMessage.includes('DAILY_LIMIT_EXCEEDED')) {
@@ -274,6 +318,8 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
         setError(t('readFailed', locale));
       }
       setStage('error');
+    } finally {
+      if (scanRequestId.current === requestId) scanningRef.current = false;
     }
   };
 
@@ -289,6 +335,12 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     (sum, draft) => sum + draft.price * draft.quantity,
     0,
   );
+  // Same subtotal-only VAT + service convention as calculateBillTotals (P1.2).
+  // Rates not recognized by OCR are treated as zero for the scan preview.
+  const selectedTotalWithFees = selectedTotal * (
+    1 + Math.max(0, detectedVatRate ?? 0) / 100
+      + Math.max(0, detectedServiceRate ?? 0) / 100
+  );
   const hasTaxOrService =
     (detectedVatRate !== null && detectedVatRate > 0) ||
     (detectedServiceRate !== null && detectedServiceRate > 0);
@@ -299,29 +351,27 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       updateCurrency(detectedCurrency);
     }
 
-    // 2. Gán danh mục đã chọn (nếu chọn 'other' và có tên tùy chỉnh thì lưu tên tùy chỉnh)
-    if (updateBillCategory) {
-      const finalCategory = (detectedCategory === 'other' && customCategoryName.trim()) 
-        ? (customCategoryName.trim() as BillCategory)
-        : detectedCategory;
-      updateBillCategory(finalCategory);
-    }
+    // 2. Use exactly the same category catalog as the bill screen.
+    // Timeline scans update the specific expense, not the overall bill category.
+    const finalCategory = (detectedCategory === 'other' && customCategoryName.trim())
+      ? customCategoryName.trim().slice(0, 80) as BillCategory : detectedCategory;
 
     // 3. Tự cập nhật tiêu đề nếu bill hiện tại chưa có
     if (detectedTitle && !currentBill.title && updateBillTitle) {
       updateBillTitle(detectedTitle);
     }
 
-    // 4. Áp dụng VAT/phí dịch vụ được nhận diện, chỉ khi OCR trả về giá trị dương.
+    // 4. Apply recognized VAT/service without zeroing manually configured rates.
     const rateUpdates: Record<string, number> = {};
     if (detectedVatRate !== null && detectedVatRate > 0) rateUpdates.taxPercent = detectedVatRate;
     if (detectedServiceRate !== null && detectedServiceRate > 0) rateUpdates.tipPercent = detectedServiceRate;
-    if (Object.keys(rateUpdates).length > 0) {
-      if (expenseId) updateExpense(expenseId, rateUpdates);
-      else {
-        if (rateUpdates.taxPercent !== undefined) updateTax(rateUpdates.taxPercent);
-        if (rateUpdates.tipPercent !== undefined) updateTip(rateUpdates.tipPercent);
-      }
+    if (expenseId) {
+      // One expense update for category + fees; avoids modifying other legs.
+      updateExpense(expenseId, { ...rateUpdates, category: finalCategory });
+    } else {
+      if (updateBillCategory) updateBillCategory(finalCategory);
+      if (rateUpdates.taxPercent !== undefined) updateTax(rateUpdates.taxPercent);
+      if (rateUpdates.tipPercent !== undefined) updateTip(rateUpdates.tipPercent);
     }
 
     // 5. Thêm các món vào hóa đơn
@@ -359,12 +409,20 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     </div>
   );
 
+  const ui = ({
+    vi: { eyebrow: 'Từ hóa đơn đến chia tiền.', subtitle: 'Quét một lần. Kiểm tra từng món.', detected: 'Đã nhận diện hóa đơn', items: 'món được nhận diện', select: 'Chọn các món muốn thêm', retake: 'Quét lại', add: 'Thêm món còn thiếu', fees: 'Thuế & phí dịch vụ', confirm: 'Xác nhận món và phí', total: 'Tổng sẽ thêm', scanning: 'Đang phân tích hóa đơn bằng AI', read: 'Đang đọc hóa đơn của bạn', analyzing: 'Đang nhận diện món, số lượng và giá', working: 'Đang xử lý…', progress: 'ĐANG PHÂN TÍCH', keep: 'Hãy giữ màn hình mở', duration: 'OCR có thể mất đến 40 giây. Có thể thử lại khi quá thời gian.', detectedReceipt: 'Hóa đơn đã nhận diện' },
+    en: { eyebrow: 'From receipt to split.', subtitle: 'Scan once. Review every item.', detected: 'Receipt detected', items: 'items recognized', select: 'Select items to include', retake: 'Retake', add: 'Add missing item', fees: 'Tax & service fees', confirm: 'Confirm items & fees', total: 'Total to apply', scanning: 'Analyzing receipt with AI', read: 'Reading your receipt', analyzing: 'Identifying items, quantities and prices', working: 'Working…', progress: 'ANALYSIS IN PROGRESS', keep: 'Keep this screen open', duration: 'OCR can take up to 40 seconds. Retry if it times out.', detectedReceipt: 'Receipt detected' },
+    ru: { eyebrow: 'От чека к разделению счёта.', subtitle: 'Сканируйте и проверьте каждую позицию.', detected: 'Чек распознан', items: 'позиций распознано', select: 'Выберите нужные позиции', retake: 'Сканировать снова', add: 'Добавить позицию', fees: 'Налоги и сервисный сбор', confirm: 'Подтвердить позиции и сборы', total: 'Итого к добавлению', scanning: 'Анализ чека с ИИ', read: 'Читаем ваш чек', analyzing: 'Определяем позиции, количество и цены', working: 'Обработка…', progress: 'ИДЁТ АНАЛИЗ', keep: 'Не закрывайте экран', duration: 'Распознавание может занять до 40 секунд.', detectedReceipt: 'Чек распознан' },
+    zh: { eyebrow: '从收据到分账。', subtitle: '扫描一次，逐项核对。', detected: '收据已识别', items: '项已识别', select: '选择要添加的项目', retake: '重新扫描', add: '添加遗漏项目', fees: '税费和服务费', confirm: '确认项目和费用', total: '将添加总额', scanning: 'AI 正在分析收据', read: '正在读取收据', analyzing: '正在识别项目、数量和价格', working: '处理中…', progress: '正在分析', keep: '请保持此页面打开', duration: 'OCR 最多可能需要 40 秒。', detectedReceipt: '收据已识别' },
+  } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? {
+    eyebrow: 'From receipt to split.', subtitle: 'Scan once. Review every item.', detected: 'Receipt detected', items: 'items recognized', select: 'Select items to include', retake: 'Retake', add: 'Add missing item', fees: 'Tax & service fees', confirm: 'Confirm items & fees', total: 'Total to apply', scanning: 'Analyzing receipt with AI', read: 'Reading your receipt', analyzing: 'Identifying items, quantities and prices', working: 'Working…', progress: 'ANALYSIS IN PROGRESS', keep: 'Keep this screen open', duration: 'OCR can take up to 40 seconds.', detectedReceipt: 'Receipt detected' };
+
   const pickButtons = (
-    <div className="grid sm:grid-cols-2 gap-3">
+    <div className="scan-figma-source-switch">
       <button
         type="button"
         onClick={() => cameraRef.current?.click()}
-        className="btn btn-primary cursor-pointer"
+        className="scan-figma-source-button"
       >
         <Camera className="w-4 h-4" />
         {t('takePhoto', locale)}
@@ -372,7 +430,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       <button
         type="button"
         onClick={() => galleryRef.current?.click()}
-        className="btn btn-secondary cursor-pointer"
+        className="scan-figma-source-button"
       >
         <ImagePlus className="w-4 h-4" />
         {t('chooseImage', locale)}
@@ -380,60 +438,20 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     </div>
   );
 
-  const footer =
-    stage === 'review' ? (
-      <div className="space-y-3">
-        <div className="flex items-baseline justify-between text-sm">
-          <span className="text-ink-2">
-            {t('scanSelectedCount', locale, { count: selected.length })}
-          </span>
-          <span className="font-semibold num">
-            {formatCurrency(selectedTotal, detectedCurrency)}
-          </span>
-        </div>
-        {detectedTotal !== null && (
-          <p
-            className={`text-xs ${
-              Math.abs(detectedTotal - selectedTotal) < 1
-                ? 'text-accent'
-                : hasTaxOrService
-                  ? 'text-blue-400'
-                  : 'text-warn'
-            }`}
-          >
-            {Math.abs(detectedTotal - selectedTotal) < 1
-              ? `${t('receiptPrintedTotal', locale, {
-                  amount: formatCurrency(detectedTotal, detectedCurrency),
-                })}${t('totalMatches', locale)}`
-              : hasTaxOrService
-                ? t('receiptIncludesTaxFees', locale, {
-                    total: formatCurrency(detectedTotal, detectedCurrency),
-                    rates: formatRecognizedRates(locale, detectedVatRate, detectedServiceRate),
-                  })
-                : `${t('receiptPrintedTotal', locale, {
-                    amount: formatCurrency(detectedTotal, detectedCurrency),
-                  })} ${t('totalMayIncludeExtras', locale)} ${t('reviewItemsWarning', locale)}`}
-          </p>
-        )}
-        <div className="flex gap-3">
-          <button
-            type="button"
-            onClick={() => setStage('pick')}
-            className="btn btn-secondary flex-1 cursor-pointer"
-          >
-            {t('scanAnother', locale)}
-          </button>
-          <button
-            type="button"
-            onClick={confirm}
-            disabled={selected.length === 0}
-            className="btn btn-primary flex-1 cursor-pointer"
-          >
-            {t('addCount', locale, { count: selected.length })}
-          </button>
-        </div>
-      </div>
-    ) : undefined;
+  const footer = stage === 'review' ? (
+    <div className="scan-figma-footer">
+      <div className="scan-figma-total"><span>{ui.total}</span><strong>{formatCurrency(selectedTotalWithFees, detectedCurrency)}</strong></div>
+      {detectedTotal !== null && Math.abs(detectedTotal - selectedTotalWithFees) > 1 && (
+        <p className="scan-figma-total-note">{hasTaxOrService
+          ? t('receiptIncludesTaxFees', locale, { total: formatCurrency(detectedTotal, detectedCurrency), rates: formatRecognizedRates(locale, detectedVatRate, detectedServiceRate) })
+          : `${t('receiptPrintedTotal', locale, { amount: formatCurrency(detectedTotal, detectedCurrency) })} · ${t('reviewItemsWarning', locale)}`}
+        </p>
+      )}
+      <button type="button" className="scan-figma-confirm" onClick={confirm} disabled={selected.length === 0}>
+        <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> {ui.confirm}
+      </button>
+    </div>
+  ) : undefined;
 
   return (
     <Modal
@@ -441,7 +459,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       onClose={onClose}
       title={t('scanTitle', locale)}
       footer={footer}
-      maxWidth="max-w-xl"
+      maxWidth="scan-figma-modal max-w-xl"
     >
       <input
         ref={cameraRef}
@@ -465,223 +483,193 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
         }}
       />
 
+      <div className="scan-figma-intro">
+        <div className="scan-figma-intro-top"><h2>{ui.eyebrow}</h2><span className="scan-figma-ocr-badge">OCR</span></div>
+        <p>{ui.subtitle}</p>
+      </div>
+
       {/* STAGE 1: Chọn ảnh */}
       {stage === 'pick' && (
-        <div className="space-y-4">
-          <p className="text-sm text-ink-2">{t('scanIntro', locale)}</p>
-          {languagePicker}
-          {pickButtons}
-          <ul className="text-xs text-ink-3 space-y-1 list-disc pl-4">
-            <li>{t('scanTipPhoto', locale)}</li>
-            <li>{t('scanTipPrivacy', locale)}</li>
-            <li>{t('scanTipFirstLoad', locale)}</li>
-            <li>{t('scanTipAuto', locale)}</li>
-          </ul>
+        <div className="scan-figma-pick">
+          <div className="scan-figma-pick-center">
+            <span className="scan-figma-pick-symbol" aria-hidden="true"><Camera className="h-7 w-7" /></span>
+            <strong>{copy.pickTitle}</strong>
+            <p>{copy.pickHint}</p>
+            {pickButtons}
+            <div className="scan-figma-pick-language">{languagePicker}</div>
+          </div>
+          <p className="scan-figma-pick-privacy">{copy.privacy}</p>
+          <details className="scan-figma-pick-tips"><summary>{t('scanTipPhoto', locale)}</summary>
+            <p>{t('scanTipPrivacy', locale)}</p>
+          </details>
         </div>
       )}
 
-      {/* STAGE 2: Đang quét */}
+      {/* Scanning screen — Figma Neo Blue 2.1 / Receipt Scan / Progress. */}
       {stage === 'scanning' && (
-        <div className="space-y-4">
-          {preview && (
-            <img
-              src={preview}
-              alt={t('scanTitle', locale)}
-              className="max-h-56 mx-auto rounded-lg border border-line object-contain"
-            />
-          )}
-          <div>
-            <div className="flex justify-between text-sm mb-2">
-              <span className="text-ink-2">{formatProgressLabel(progress.label)}</span>
-              <span className="num text-ink-3">{Math.round(progress.value * 100)}%</span>
-            </div>
-            <div className="h-1.5 bg-surface-2 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-accent rounded-full transition-[width] duration-300"
-                style={{ width: `${Math.round(progress.value * 100)}%` }}
-              />
-            </div>
+        <div className="scan-figma-scanning" role="status" aria-live="polite" aria-busy="true">
+          <div className="scan-figma-receipt-stage">
+            {preview ? <img src={preview} alt={t('scanTitle', locale)} className="scan-figma-receipt-image" />
+              : <div className="scan-figma-receipt-placeholder"><Camera className="h-10 w-10" /></div>}
+            <picture className="scan-figma-pip scan-figma-pip-scanning" aria-hidden="true">
+              <img className="scan-figma-pip-light" src="/mascots/pip-scanning-light.png" alt="" decoding="async" />
+              <img className="scan-figma-pip-dark" src="/mascots/pip-scanning-dark.png" alt="" decoding="async" />
+            </picture>
+            <div className="scan-figma-scanline" aria-hidden="true" />
           </div>
+          <div className="scan-figma-reading">
+            <Sparkles className="h-5 w-5 shrink-0" aria-hidden="true" />
+            <div><strong>{ui.read}</strong><p>{ui.analyzing}</p></div>
+          </div>
+          <div className="scan-figma-progress-block">
+            <span className="scan-figma-overline">{ui.progress}</span>
+            <div className="scan-figma-progress-title"><strong>{ui.scanning}</strong><small>{ui.working}</small></div>
+            <div className="scan-figma-progress-track" role="progressbar" aria-label={t('scanningReceipt', locale)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress.value * 100)}>
+              <div style={{ width: `${Math.round(progress.value * 100)}%` }} />
+            </div>
+            <p className="scan-figma-progress-detail">{formatProgressLabel(progress.label)}</p>
+            <p className="scan-figma-steps">Image upload → Recognition → Review</p>
+          </div>
+          <div className="scan-figma-keep"><strong>{ui.keep}</strong><p>{ui.duration}</p></div>
         </div>
       )}
 
-      {/* STAGE 4: Báo lỗi */}
+      {/* Figma Neo Blue 2.1 / OCR Error & Retry (590:1642 / 590:1770). */}
       {stage === 'error' && (
-        <div className="space-y-4">
-          <div className="flex gap-3 bg-danger-soft text-danger rounded-xl p-4 text-sm">
-            <AlertCircle className="w-5 h-5 shrink-0" />
-            <p>{error}</p>
-          </div>
-          {languagePicker}
-          {pickButtons}
-          {lastFileRef.current && (
-            <button
-              type="button"
-              onClick={() => lastFileRef.current && void handleScanFile(lastFileRef.current)}
-              className="btn btn-secondary w-full cursor-pointer inline-flex items-center justify-center gap-2"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>{t('retryScan', locale)}</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* STAGE 5: Đánh giá món & Chọn danh mục */}
-      {stage === 'review' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-sm text-ink-2">
-              {t('readRows', locale, { count: drafts.length })}
-              {usedLang ? ` (${t('usedLanguage', locale, { language: usedLang })})` : ''}.{' '}
-              {t('reviewPrompt', locale)}
-            </p>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
-              {t('currencyLabel', locale)}: {detectedCurrency}
-            </span>
-          </div>
-
-          {/* Chọn danh mục: Chủ động chọn + Nhập text tự do khi chọn 'Khác' */}
-          <div className="p-3 rounded-xl bg-surface-2/60 border border-line space-y-2.5">
-            <div className="flex items-center justify-between text-xs font-semibold text-ink-2">
-              <span className="flex items-center gap-1.5">
-                <Tag className="w-3.5 h-3.5 text-accent" />
-                <span>
-                  {locale === 'vi' ? 'Danh mục chi tiêu:' : 
-                   locale === 'ru' ? 'Категория расхода:' : 
-                   locale === 'zh' ? '支出分类:' : 
-                   'Expense Category:'}
-                </span>
-              </span>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {CATEGORIES.map((cat) => {
-                const Icon = cat.icon;
-                const isSelected = detectedCategory === cat.key;
-                const label = cat.label[locale as 'vi' | 'en' | 'ru' | 'zh'] || cat.label.en;
-                return (
-                  <button
-                    key={cat.key}
-                    type="button"
-                    onClick={() => setDetectedCategory(cat.key)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer transition ${
-                      isSelected
-                        ? 'bg-accent text-white shadow-sm ring-1 ring-accent'
-                        : 'bg-surface text-ink-3 hover:text-ink hover:bg-surface-3 border border-line/60'
-                    }`}
-                  >
-                    <Icon className="w-3 h-3" />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Ô nhập tùy chỉnh khi bấm 'Khác' */}
-            {detectedCategory === 'other' && (
-              <div className="pt-1.5 border-t border-line/40 animate-fadeIn">
-                <input
-                  type="text"
-                  placeholder={
-                    locale === 'vi' ? 'Nhập tên danh mục tùy chỉnh (vd: Tiền nhà, Mua đồ decor, Sửa xe...)' :
-                    locale === 'ru' ? 'Введите название категории (напр.: Аренда, Ремонт, Декор...)' :
-                    'Enter custom category name (e.g., Rent, Repair, Decor...)'
-                  }
-                  value={customCategoryName}
-                  onChange={(e) => setCustomCategoryName(e.target.value)}
-                  className="field py-1.5 text-xs w-full"
-                  autoFocus
-                />
+        <section className="scan-figma-error" aria-labelledby="scan-error-heading">
+          <div className="scan-figma-error-photo">
+            {preview && lastFileRef.current ? (
+              <img src={preview} alt={t('scanTitle', locale)} className="scan-figma-error-preview" />
+            ) : (
+              <div className="scan-figma-error-sample" aria-hidden="true">
+                <div className="scan-figma-error-sample-paper">
+                  <strong>RECEIPT</strong><small>EXAMPLE</small>
+                  <div className="scan-figma-error-sample-rule" />
+                  <span>Item <b>48.00</b></span><span>Item <b>18.00</b></span>
+                  <span>Item <b>10.00</b></span><span>Item <b>10.00</b></span>
+                  <div className="scan-figma-error-sample-rule" /><strong>TOTAL 86.00</strong>
+                </div>
               </div>
             )}
+            <picture className="scan-figma-pip scan-figma-pip-error" aria-hidden="true">
+              <img className="scan-figma-pip-light" src="/mascots/pip-ocr-error-light.png" alt="" decoding="async" />
+              <img className="scan-figma-pip-dark" src="/mascots/pip-ocr-error-dark.png" alt="" decoding="async" />
+            </picture>
           </div>
+          <div className="scan-figma-error-alert" role="alert">
+            <div className="scan-figma-error-alert-top">
+              <span className="scan-figma-error-alert-icon"><AlertCircle size={21} aria-hidden="true" /></span>
+              <h3 id="scan-error-heading">{copy.errorTitle}</h3>
+            </div>
+            <p>{copy.errorBody}</p>
+            {error && <p className="scan-figma-error-specific">{error}</p>}
+          </div>
+          <span className="scan-figma-error-actions-heading">{copy.errorActions}</span>
+          <button type="button" className="scan-figma-error-retry"
+            disabled={!lastFileRef.current || scanningRef.current}
+            onClick={() => { const f = lastFileRef.current; if (f) void handleScanFile(f); }}>
+            <RotateCcw size={18} aria-hidden="true" /> {copy.errorRetry}
+          </button>
+          <button type="button" className="scan-figma-error-another"
+            onClick={() => {
+              if (scanningRef.current) return;
+              setError('');
+              setDrafts([]);
+              galleryRef.current?.click();
+            }}>
+            <Camera size={18} aria-hidden="true" /> {copy.errorChoose}
+          </button>
+          <p className="scan-figma-error-note">{copy.errorNote}</p>
+        </section>
+      )}
 
-          {drafts.length > 0 ? (
-            <ul className="space-y-2 max-h-[40vh] overflow-y-auto pr-1">
-              {drafts.map((draft) => (
-                <li
-                  key={draft.key}
-                  className={`rounded-xl border border-line p-3 space-y-2 ${
-                    draft.include ? 'bg-surface-2/60' : 'opacity-50'
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={draft.include}
-                      onChange={(event) => patch(draft.key, { include: event.target.checked })}
-                      className="w-4 h-4 accent-[var(--accent)] cursor-pointer"
-                      aria-label={t('selectedItem', locale, { name: draft.name })}
-                    />
-                    <input
-                      type="text"
-                      value={draft.name}
-                      onChange={(event) => patch(draft.key, { name: event.target.value })}
-                      className="field py-1.5 flex-1 min-w-0"
-                      aria-label={t('itemName', locale)}
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDrafts((previous) => previous.filter((item) => item.key !== draft.key))
-                      }
-                      className="icon-btn hover:text-danger shrink-0 cursor-pointer"
-                      aria-label={t('removeLine', locale)}
-                      title={t('removeLine', locale)}
-                    >
-                      <Trash2 className="w-4 h-4" />
+      {/* Receipt review — Figma Pilot / Scan Receipt / Light & Dark. */}
+      {stage === 'review' && (
+        <div className="scan-figma-review">
+          {pickButtons}
+          <section className="scan-figma-detected">
+            <div className="scan-figma-merchant-mark" aria-hidden="true">{preview
+              ? <img src={preview} alt="" className="scan-figma-merchant-thumbnail" />
+              : (detectedTitle || 'OCR').slice(0, 12).toUpperCase()}</div>
+            <div className="scan-figma-detected-copy">
+              <span>{ui.detected}</span>
+              <strong>{detectedTitle || ui.detectedReceipt}</strong>
+              <small>{drafts.length} {ui.items} · {formatCurrency(detectedTotal ?? selectedTotal, detectedCurrency)}</small>
+              <button type="button" onClick={() => setStage('pick')}>{ui.retake}</button>
+            </div>
+          </section>
+          <div className="scan-figma-list-heading">
+            <strong>{drafts.length} {ui.items}</strong>
+            <span>{ui.select}</span>
+          </div>
+          <ul className="scan-figma-items">
+            {drafts.map((draft) => (
+              <li key={draft.key} className={`scan-figma-item ${draft.include ? '' : 'is-excluded'}`}>
+                <div className="scan-figma-item-main">
+                  <input type="checkbox" checked={draft.include} onChange={(event) => patch(draft.key, { include: event.target.checked })}
+                    aria-label={t('selectedItem', locale, { name: draft.name })} />
+                  <div className="scan-figma-item-copy">
+                    <strong>{draft.name || t('itemName', locale)}</strong>
+                    <small>{t('quantity', locale)} {draft.quantity} · {formatCurrency(draft.price, detectedCurrency)} / {t('unitPrice', locale)}</small>
+                  </div>
+                  <strong className="scan-figma-item-price">{formatCurrency(draft.price * draft.quantity, detectedCurrency)}</strong>
+                  <button type="button" className="scan-figma-edit-button" aria-label={t('itemName', locale)}
+                    aria-expanded={editingKey === draft.key} onClick={() => setEditingKey(editingKey === draft.key ? null : draft.key)}>
+                    <Pencil className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+                {editingKey === draft.key && (
+                  <div className="scan-figma-edit-fields">
+                    <label>{t('itemName', locale)}<input type="text" value={draft.name} onChange={(event) => patch(draft.key, { name: event.target.value })} /></label>
+                    <label>{t('unitPrice', locale)}<input type="number" min="0" step="any" value={draft.price} onChange={(event) => patch(draft.key, { price: Number(event.target.value) })} /></label>
+                    <label>{t('quantity', locale)}<input type="number" min="0.01" step="any" value={draft.quantity} onChange={(event) => patch(draft.key, { quantity: Number(event.target.value) })} /></label>
+                    <button type="button" className="scan-figma-delete-line" onClick={() => setDrafts(previous => previous.filter(item => item.key !== draft.key))}>
+                      <Trash2 className="h-4 w-4" /> {t('removeLine', locale)}
                     </button>
                   </div>
-                  <div className="grid grid-cols-[1fr_5rem_auto] gap-2 items-center pl-6">
-                    <input
-                      type="number"
-                      value={draft.price}
-                      min="0"
-                      step="any"
-                      onChange={(event) => patch(draft.key, { price: Number(event.target.value) })}
-                      className="field num py-1.5"
-                      aria-label={t('unitPrice', locale)}
-                    />
-                    <input
-                      type="number"
-                      value={draft.quantity}
-                      min="0.01"
-                      step="any"
-                      onChange={(event) =>
-                        patch(draft.key, { quantity: Number(event.target.value) })
-                      }
-                      className="field num py-1.5"
-                      aria-label={t('quantity', locale)}
-                    />
-                    <span className="text-xs text-ink-3 num w-24 text-right">
-                      {formatCurrency(draft.price * draft.quantity, detectedCurrency)}
-                    </span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-ink-3 rounded-lg border border-line p-3">
-              {t('emptyBillsHistory', locale)}
-            </p>
-          )}
-
-          {drafts.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setDrafts([]);
-                setDetectedTotal(null);
+                )}
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="scan-figma-add-missing" onClick={() => {
+            const key = Math.max(0, ...drafts.map(d => d.key)) + 1;
+            setDrafts(previous => [...previous, { key, name: '', price: 0, quantity: 1, confidence: 100, include: true }]);
+            setEditingKey(key);
+          }}><Plus className="h-4 w-4" /> {ui.add}</button>
+          <section className="scan-figma-category-box" aria-label={copy.category}>
+            <div className="scan-figma-category-details">
+              <div className="scan-figma-category-title"><Tag className="h-4 w-4" aria-hidden="true" /><strong>{copy.category}</strong></div>
+              <p>{copy.categoryHint}</p>
+            </div>
+            <CategoryPickerTrigger
+              value={detectedCategory === 'other' && customCategoryName.trim() ? customCategoryName.trim() : detectedCategory}
+              onChange={(category) => {
+                if (CATEGORY_OPTIONS.some(option => option.key === category)) {
+                  setDetectedCategory(category as BillCategory);
+                  setCustomCategoryName('');
+                } else {
+                  setDetectedCategory('other');
+                  setCustomCategoryName(category);
+                }
               }}
-              className="btn btn-secondary w-full justify-center gap-2 cursor-pointer"
-              aria-label={t('deleteBill', locale)}
-              title={t('deleteBill', locale)}
-            >
-              <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{t('deleteBill', locale)} ({drafts.length})</span>
-            </button>
-          )}
+            />
+          </section>
+          <section className="scan-figma-fees">
+            <div className="scan-figma-fees-top"><strong>{ui.fees}</strong><button type="button" onClick={() => setFeesExpanded(!feesExpanded)} aria-expanded={feesExpanded}>{locale === 'vi' ? 'Sửa' : locale === 'ru' ? 'Изменить' : locale === 'zh' ? '编辑' : 'Edit'} ›</button></div>
+            <p>VAT / Tax {detectedVatRate ?? 0}% · Tip / Service {detectedServiceRate ?? 0}%</p>
+            {feesExpanded && (
+              <div className="scan-figma-fee-fields">
+                <label>VAT / Tax %<input type="number" min="0" max="100" value={detectedVatRate ?? 0} onChange={event => setDetectedVatRate(Number(event.target.value))} /></label>
+                <label>Tip / Service %<input type="number" min="0" max="100" value={detectedServiceRate ?? 0} onChange={event => setDetectedServiceRate(Number(event.target.value))} /></label>
+              </div>
+            )}
+            <p className="scan-figma-fees-hint">{copy.privacy}</p>
+          </section>
+          <details className="scan-figma-advanced"><summary>{t('currencyLabel', locale)} · {detectedCurrency} · {t('receiptLanguage', locale)}</summary>
+            <div className="scan-figma-advanced-content">{languagePicker}
+              {usedLang && <p>{t('usedLanguage', locale, { language: usedLang })}</p>}
+            </div>
+          </details>
         </div>
       )}
     </Modal>

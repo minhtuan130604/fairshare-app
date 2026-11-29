@@ -1,0 +1,11 @@
+/* Scoped P2.5 Pip artwork. Visual source: approved Figma node pairs. */
+.fs-pip-artwork { display:inline-grid; position:relative; place-items:center; width: min(100%, 178px); height: 178px; max-width:100%; overflow:visible; }
+.fs-pip-artwork img { width:100%; height:100%; object-fit:contain; }
+.fs-pip-artwork__dark { display:none !important; }
+.dark .fs-pip-artwork__light { display:block; }
+.dark .fs-pip-artwork__dark { display:block !important; position:absolute; inset:0; }
+.fs-pip-artwork--home { width:166px; height:166px; }
+.fs-pip-artwork--notifications { width:180px; height:180px; }
+.neo-home-v2-empty-icon:has(.fs-pip-artwork), .groups-neo__empty-icon:has(.fs-pip-artwork), .fs-history__empty-art:has(.fs-pip-artwork) { width:auto; height:auto; min-width:0; border-radius:0; background:transparent; color:inherit; }
+.fs-history__empty-art:has(.fs-pip-artwork)::before, .fs-history__empty-art:has(.fs-pip-artwork) > span:not(.fs-pip-artwork) { display:none; }
+.fs-history__empty-art:has(.fs-pip-artwork) { transform:none; }

@@ -1,31 +1,69 @@
 import { useEffect } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
-import { useBillStore } from '../store/useBillStore';
+import { applyInactiveOwnedBillRealtime, captureBillSession, isBillSessionCurrent, useBillStore } from '../store/useBillStore';
 import { useLocale } from './useLocale';
+import { isRedundantBillUpdate } from '../utils/realtimeBillSnapshot';
 
 export function useRealtimeBills() {
-  const user = useAuthStore((state) => state.user);
+  // Depend on identity, not an auth user object that may be replaced on refresh.
+  const userId = useAuthStore((state) => state.user?.id);
   const fetchUserBills = useBillStore((state) => state.fetchUserBills);
   const { locale } = useLocale();
 
   useEffect(() => {
-    if (!user || !supabase) return;
+    if (!userId || !supabase) return;
+
+    let active = true;
+    const session = captureBillSession();
+    const valid = () => active && isBillSessionCurrent(session, userId);
+    // A single action can emit several table events. Coalesce the resulting
+    // full-history refresh without delaying individual realtime notifications.
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let refreshInFlight = false;
+    let refreshAgain = false;
+    let lastRefreshStartedAt = 0;
+    // Pace full bill list reads; first event still refreshes after 500 ms.
+    const EVENT_COALESCE_MS = 500;
+    const MIN_REFRESH_SPACING_MS = 2_500;
+    const queueRefresh = () => {
+      if (!valid()) return;
+      refreshAgain = true;
+      if (refreshTimer || refreshInFlight) return;
+      const elapsed = Date.now() - lastRefreshStartedAt;
+      const delay = lastRefreshStartedAt === 0
+        ? EVENT_COALESCE_MS
+        : Math.max(EVENT_COALESCE_MS, MIN_REFRESH_SPACING_MS - elapsed);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
+        if (!valid() || !refreshAgain) return;
+        refreshAgain = false;
+        refreshInFlight = true;
+        lastRefreshStartedAt = Date.now();
+        void fetchUserBills(true).finally(() => {
+          refreshInFlight = false;
+          if (refreshAgain && valid()) queueRefresh();
+        });
+      }, delay);
+    };
+
 
     // Lắng nghe cả share mới/xóa và thay đổi xác nhận chuyển khoản của các bill.
     const channel = supabase
-      .channel(`realtime-bills-${user.id}`)
+      .channel(`realtime-bills-${userId}`)
       .on(
         'postgres_changes',
         {
           event: 'INSERT',
           schema: 'public',
           table: 'bill_shares',
-          filter: `receiver_id=eq.${user.id}`,
+          filter: `receiver_id=eq.${userId}`,
         },
         async () => {
           // Tự động tải lại danh sách hóa đơn
-          await fetchUserBills();
+          if (!valid()) return;
+          queueRefresh();
+          if (!valid()) return;
 
           const message =
             locale === 'en'
@@ -50,10 +88,10 @@ export function useRealtimeBills() {
           event: 'DELETE',
           schema: 'public',
           table: 'bill_shares',
-          filter: `receiver_id=eq.${user.id}`,
+          filter: `receiver_id=eq.${userId}`,
         },
         () => {
-          void fetchUserBills();
+          if (valid()) queueRefresh();
         }
       )
       .on(
@@ -62,10 +100,10 @@ export function useRealtimeBills() {
           event: 'UPDATE',
           schema: 'public',
           table: 'bill_shares',
-          filter: `sender_id=eq.${user.id}`,
+          filter: `sender_id=eq.${userId}`,
         },
         () => {
-          void fetchUserBills();
+          if (valid()) queueRefresh();
         }
       )
       .on(
@@ -74,16 +112,29 @@ export function useRealtimeBills() {
           event: 'UPDATE',
           schema: 'public',
           table: 'bills',
-          filter: `user_id=eq.${user.id}`,
+          filter: `user_id=eq.${userId}`,
         },
-        () => {
-          void fetchUserBills();
+        (payload) => {
+          if (!valid()) return;
+          // This owner-bill UPDATE is already represented byte-for-byte (as
+          // structured JSON) in our local store. Fetching all owned/shared
+          // bills again would be redundant. Any missing/mismatched field,
+          // including an unobserved payment confirmation, falls back to the
+          // existing full refresh, preserving cross-device correctness.
+          if (isRedundantBillUpdate(payload, useBillStore.getState(), userId)) return;
+          // A complete update for an inactive, clean owned bill can be applied
+          // directly to History. Active/dirty/partial payloads stay on the
+          // existing safe full-refresh path.
+          if (applyInactiveOwnedBillRealtime(payload, userId)) return;
+          queueRefresh();
         }
       )
       .subscribe();
 
     return () => {
+      active = false;
+      if (refreshTimer) clearTimeout(refreshTimer);
       void supabase?.removeChannel(channel);
     };
-  }, [user, fetchUserBills, locale]);
+  }, [userId, fetchUserBills, locale]);
 }

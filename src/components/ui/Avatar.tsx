@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import { usePrivateBillAvatar } from './usePrivateBillAvatar';
+import { useLinkedAccountAvatar } from './useLinkedAccountAvatar';
+import { UserRound } from 'lucide-react';
 import type { Member } from '../../types/bill';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
@@ -77,21 +80,34 @@ export function Avatar({
     user && (memberIdentity?.id === user.id || memberIdentity?.userId === user.id || memberIdentity?.user_id === user.id ||
       (memberIdentity?.email && memberIdentity.email.toLowerCase().trim() === user.email?.toLowerCase().trim())),
   );
-  const resolvedAvatarUrl = avatarUrl?.trim() || member?.avatar_url?.trim() ||
-    (isCurrentUser && profile?.id === user?.id ? profile?.avatar_url?.trim() || '' : '');
+  // A bill member's local id is NOT proof of account identity. Only a verified
+  // linked userId/user_id may resolve a remote profile, never a matching name.
+  const linkedId = memberIdentity?.userId || memberIdentity?.user_id || '';
+  const linkedAccountAvatar = useLinkedAccountAvatar(
+    user?.id ?? '', !isCurrentUser && linkedId && linkedId !== user?.id ? linkedId : '',
+  );
+  const ownProfileAvatar = isCurrentUser && profile?.id === user?.id ? profile?.avatar_url?.trim() : undefined;
+  const rawMetadataAvatar = isCurrentUser ? (user?.user_metadata?.avatar_url || user?.user_metadata?.picture) : undefined;
+  const ownMetadataAvatar = typeof rawMetadataAvatar === 'string' ? rawMetadataAvatar.trim() : undefined;
+  const savedAvatar = avatarUrl?.trim() || member?.avatar_url?.trim() || '';
+  // Current account profile is authoritative over any snapshot in a bill.
+  // Linked accounts use the latest profile when RLS allows it; otherwise show
+  // the saved avatar as fallback. Unlinked guests retain their original image.
+  const resolvedAvatarUrl = isCurrentUser
+    ? (ownProfileAvatar || ownMetadataAvatar || savedAvatar)
+    : (linkedAccountAvatar || savedAvatar);
+  const privateAvatar = usePrivateBillAvatar(resolvedAvatarUrl, member);
+  const displayAvatarUrl = resolvedAvatarUrl.startsWith('bill-avatar:') ? privateAvatar.url : resolvedAvatarUrl;
   const resolvedName = name || member?.name || '';
-  const initial = resolvedName.trim() ? resolvedName.trim().charAt(0).toUpperCase() : '?';
-  const [imageError, setImageError] = useState(false);
+  const initial = resolvedName.trim() ? resolvedName.trim().charAt(0).toUpperCase() : ''; 
+  const [failedUrl, setFailedUrl] = useState('');
 
-  if (resolvedAvatarUrl && !imageError) {
+  if (displayAvatarUrl && failedUrl !== displayAvatarUrl) {
     return (
       <img
-        src={resolvedAvatarUrl}
+        src={displayAvatarUrl}
         alt={resolvedName || 'Avatar'}
-        onError={(e) => {
-          (e.target as HTMLElement).style.display = 'none';
-          setImageError(true);
-        }}
+        onError={() => { privateAvatar.invalidate(); setFailedUrl(displayAvatarUrl); }}
         className={`${currentSize} rounded-full object-cover border border-line shrink-0 ${className}`}
       />
     );
@@ -101,9 +117,9 @@ export function Avatar({
 
   return (
     <div
-      className={`${currentSize} rounded-full flex items-center justify-center font-semibold text-emerald-400 shrink-0 ${bgClass} ${className}`}
+      className={`${currentSize} rounded-full flex items-center justify-center font-semibold text-slate-950 shrink-0 ${bgClass} ${className}`}
     >
-      {initial}
+      {initial || <UserRound size={size === 'sm' ? 13 : size === 'md' ? 17 : 20} aria-hidden="true" />}
     </div>
   );
 }

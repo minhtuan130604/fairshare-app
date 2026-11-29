@@ -1,8 +1,11 @@
 
 import { useState, type FormEvent } from 'react';
-import { Lock, Loader2, AlertCircle, KeyRound } from 'lucide-react';
+import { Lock, Loader2, AlertCircle } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useLocale } from '../../hooks/useLocale';
+import { PipCoverageArt } from '../ui/PipCoverageArt';
+import { FairShareBrandMark } from '../ui/FairShareBrandMark';
+import './AuthFigma.css';
 
 const RESET_COPY = {
   vi: {
@@ -108,8 +111,10 @@ export function ResetPasswordPage({
 
   if (!isPasswordRecovery) {
     return (
-      <div className="min-h-screen bg-canvas text-ink flex items-center justify-center p-4">
-        <div className="card w-full max-w-md p-6 sm:p-8 space-y-4 text-center">
+      <div className="fs-reset-page min-h-screen bg-canvas text-ink flex items-center justify-center p-4">
+        <div className="fs-reset-brand"><FairShareBrandMark size={36} decorative/> FairShare</div>
+        <div className="fs-reset-card card w-full max-w-md p-6 sm:p-8 space-y-4 text-center">
+          <div className="fs-reset-hero"><PipCoverageArt scene="recovery" /></div>
           <AlertCircle className="w-10 h-10 text-red-500 mx-auto" />
           <h1 className="text-xl font-bold">{copy.title}</h1>
           <p className="text-sm text-ink-2">{copy.invalid}</p>
@@ -126,11 +131,13 @@ export function ResetPasswordPage({
   }
 
   return (
-    <div className="min-h-screen bg-canvas text-ink flex items-center justify-center p-4">
-      <div className="card w-full max-w-md p-6 sm:p-8 space-y-5">
-        <div className="w-12 h-12 rounded-xl bg-accent/15 text-accent flex items-center justify-center">
-          <KeyRound className="w-6 h-6" />
+    <div className="fs-reset-page min-h-screen bg-canvas text-ink flex items-center justify-center p-4">
+        <div className="fs-reset-brand"><FairShareBrandMark size={36} decorative/> FairShare</div>
+      <div className="fs-reset-card card w-full max-w-md p-6 sm:p-8 space-y-5">
+        <div className="fs-reset-hero" aria-hidden="true">
+          <PipCoverageArt scene="recovery" />
         </div>
+
 
         <div className="space-y-2">
           <h1 className="text-2xl font-bold">{copy.title}</h1>

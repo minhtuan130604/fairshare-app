@@ -1,423 +1,233 @@
+import { PipEmptyArtwork } from '../components/mascot/PipEmptyArtwork';
+import { useMemo, useState } from 'react';
 import {
-  Cloud,
-  FileText,
-  History,
-  Plus,
-  Trash2,
-  UserRound,
-  Users,
-  CheckCircle2,
-  Clock,
-  Loader2,
-  Search,
-  X,
-  ArrowUpDown,
-  ChevronRight,
+  ArrowLeft, ArrowUpDown, BarChart3, CheckCircle2, ChevronRight,
+  Clock3, Cloud, Loader2, Plus, ReceiptText, Search,
+  Trash2, Users, X, LockKeyhole,
 } from 'lucide-react';
-import { useState, useMemo } from 'react';
 import { useBillStore } from '../store/useBillStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { useLocale, t } from '../hooks/useLocale';
-import { calculateBillTotals, calculateMemberBreakdowns, calculateSettlements } from '../utils/calculations';
+import { calculateBillTotals, calculateMemberBreakdowns, calculateTimelineBreakdowns, calculateSettlements } from '../utils/calculations';
 import { formatCurrency } from '../utils/formatters';
-
 import type { BillSession } from '../types/bill';
+import './HistoryPage.css';
 
 interface HistoryPageProps {
   onBack: () => void;
   onOpenBill: () => void;
+  onReports?: () => void;
 }
-
-type TypeFilter = 'ALL' | 'SINGLE' | 'TIMELINE';
+type HistoryFilter = 'ALL' | 'SINGLE' | 'TIMELINE' | 'RECEIVED' | 'PAID';
 type SortOrder = 'NEWEST' | 'OLDEST' | 'AMOUNT_DESC' | 'AMOUNT_ASC';
+type HistoryEntry = { bill: BillSession; received: boolean; rowKey: string };
 
-const isTimelineBill = (bill: BillSession) => bill.mode === 'TIMELINE';
+const LABELS = {
+  vi: { subtitle: 'Những khoảnh khắc chung, đã được ghi lại.', search: 'Tìm hóa đơn, người hoặc nhóm', all: 'Tất cả', single: 'Hóa đơn lẻ', group: 'Nhóm hóa đơn', received: 'Được chia sẻ', paid: 'Đã trả', month: 'TỔNG GIÁ TRỊ ĐÃ GHI NHẬN', activities: 'hoạt động', pending: 'Chưa thanh toán', confirmed: 'Đã trả', toPay: 'Cần thanh toán', unknown: 'Chưa xác nhận', readonly: 'Chỉ xem', emptyTitle: 'Chưa có hóa đơn trong lịch sử', emptyText: 'Hóa đơn đã lưu và được chia sẻ sẽ xuất hiện tại đây sau lần chia đầu tiên.', makeFirst: 'BẮT ĐẦU CHIA TIỀN', start: 'Tạo hóa đơn mới', noMatch: 'Không tìm thấy hóa đơn phù hợp.', shared: 'Được chia sẻ bởi', noCurrencySum: 'Nhiều đơn vị tiền tệ', sort: 'Sắp xếp', newer: 'Mới nhất', older: 'Cũ nhất', high: 'Số tiền giảm dần', low: 'Số tiền tăng dần', remove: 'Xóa hóa đơn', sync: 'Đồng bộ', accounts: 'Hóa đơn nhận được chỉ có quyền xem', noTransfers: 'Chưa có chuyển khoản' },
+  en: { subtitle: 'Good times, all accounted for.', search: 'Search bills, people or groups', all: 'All', single: 'Single', group: 'Group', received: 'Received', paid: 'Paid', month: 'TOTAL RECORDED VALUE', activities: 'recorded activities', pending: 'Pending', confirmed: 'Paid', toPay: 'To pay', unknown: 'Unconfirmed', readonly: 'View only', emptyTitle: 'No bills in your history yet', emptyText: 'Your saved and received bills will appear after your first split.', makeFirst: 'MAKE YOUR FIRST SPLIT', start: 'Create a bill', noMatch: 'No matching bills found.', shared: 'Shared by', noCurrencySum: 'Multiple currencies', sort: 'Sort', newer: 'Newest', older: 'Oldest', high: 'Amount: high to low', low: 'Amount: low to high', remove: 'Delete bill', sync: 'Sync', accounts: 'Received bills are view-only', noTransfers: 'No transfers yet' },
+  ru: { subtitle: 'Все общие расходы — в одном месте.', search: 'Поиск счетов, людей или групп', all: 'Все', single: 'Одиночные', group: 'Групповые', received: 'Полученные', paid: 'Оплаченные', month: 'ОБЩАЯ СУММА В ИСТОРИИ', activities: 'записей', pending: 'Ожидается', confirmed: 'Оплачено', toPay: 'К оплате', unknown: 'Не подтверждено', readonly: 'Только просмотр', emptyTitle: 'История пока пуста', emptyText: 'Сохранённые и полученные счета появятся после первого разделения.', makeFirst: 'РАЗДЕЛИТЕ ПЕРВЫЙ СЧЁТ', start: 'Создать счёт', noMatch: 'Счета не найдены.', shared: 'Поделился', noCurrencySum: 'Разные валюты', sort: 'Сортировка', newer: 'Сначала новые', older: 'Сначала старые', high: 'Сначала дорогие', low: 'Сначала дешёвые', remove: 'Удалить счёт', sync: 'Синхронизация', accounts: 'Полученные счета доступны только для просмотра', noTransfers: 'Переводов пока нет' },
+  zh: { subtitle: '每一笔共享消费，都有记录。', search: '搜索账单、朋友或群组', all: '全部', single: '单笔', group: '群组', received: '收到的', paid: '已支付', month: '已记录总金额', activities: '条记录', pending: '待处理', confirmed: '已支付', toPay: '待支付', unknown: '未确认', readonly: '仅可查看', emptyTitle: '暂无历史账单', emptyText: '首次分账后，保存和收到的账单会显示在这里。', makeFirst: '开始第一次分账', start: '创建账单', noMatch: '未找到匹配的账单。', shared: '分享者', noCurrencySum: '多种货币', sort: '排序', newer: '最新', older: '最旧', high: '金额从高到低', low: '金额从低到高', remove: '删除账单', sync: '同步', accounts: '收到的账单只能查看', noTransfers: '暂无转账' },
+} as const;
 
-const matchesTypeFilter = (bill: BillSession, filter: TypeFilter) =>
-  filter === 'ALL' || (filter === 'TIMELINE' ? isTimelineBill(bill) : !isTimelineBill(bill));
-
-function normalizeText(str: string): string {
-  return (str || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'd')
-    .toLowerCase()
-    .trim();
+function normalize(value: string) {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase().trim();
+}
+function billBreakdowns(bill: BillSession) {
+  return bill.mode === 'TIMELINE' ? calculateTimelineBreakdowns(bill) : calculateMemberBreakdowns(bill);
+}
+function statusFor(bill: BillSession, received: boolean): 'PAID' | 'PENDING' | 'RECEIVED' | 'NONE' {
+  if (received) return 'RECEIVED';
+  const transfers = calculateSettlements(billBreakdowns(bill));
+  if (!transfers.length) return 'NONE';
+  const confirmed = Array.isArray(bill.settled_transfers) ? bill.settled_transfers : [];
+  const complete = transfers.every(s => confirmed.includes(`${s.fromMemberId}>${s.toMemberId}:${Math.round(s.amount)}`));
+  return complete ? 'PAID' : 'PENDING';
+}
+function dateStamp(bill: BillSession) {
+  const d = new Date(bill.date || '');
+  return Number.isFinite(d.getTime()) ? d.getTime() : 0;
 }
 
-/**
- * Tính tổng chi tiêu chuẩn xác cho cả chế độ Hóa đơn lẻ và Tour du lịch
- */
-const calculateBillTotal = (bill: BillSession): number => calculateBillTotals(bill).total;
-
-export function HistoryPage({ onBack, onOpenBill }: HistoryPageProps) {
-  const store = useBillStore() as any;
-  const {
-    currentBill,
-    history,
-    sharedBills,
-    loadBillFromHistory,
-    deleteBillFromHistory,
-    deleteSharedBill,
-    initializeNewBill,
-    fetchUserBills,
-    isSyncing,
-  } = store;
-
+export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps) {
+  const store = useBillStore();
+  const { history, sharedBills, loadBillFromHistory, deleteBillFromHistory, deleteSharedBill, initializeNewBill, syncHistory, isSyncing, syncError } = store;
   const { user } = useAuthStore();
   const { locale } = useLocale();
-  const [historyTab, setHistoryTab] = useState<'my' | 'shared'>('my');
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortOrder, setSortOrder] = useState<SortOrder>('NEWEST');
-  const [isManualSyncing, setIsManualSyncing] = useState(false);
-
-  const bills: BillSession[] = historyTab === 'my' ? history : sharedBills;
-  const myBillsCount = useMemo(() => {
-    const uniqueBills = history.filter((bill: BillSession, index: number, self: BillSession[]) =>
-      Boolean(bill?.id) && index === self.findIndex((candidate) => candidate?.id === bill.id),
-    );
-    return uniqueBills.filter((bill: BillSession) => Boolean(bill.title?.trim()) || calculateBillTotal(bill) > 0).length;
-  }, [history]);
-  const getSafeMembers = (bill: BillSession) =>
-    (Array.isArray(bill.members) ? bill.members : []).filter(
-      (member): member is NonNullable<typeof member> => Boolean(member && member.id)
-    );
-
-  // 1. Lọc theo danh mục và từ khóa tìm kiếm
-  const filteredBills = useMemo(() => {
-    const query = normalizeText(searchQuery);
-    return bills.filter((bill) => (bill.items && bill.items.length > 0) || (bill.expenses && bill.expenses.length > 0) || calculateBillTotal(bill) > 0).filter((bill) => {
-      const matchType = matchesTypeFilter(bill, typeFilter);
-      if (!matchType) return false;
-      if (!query) return true;
-      const titleNorm = normalizeText(bill.title || t('unnamedBill', locale));
-      return titleNorm.includes(query);
-    });
-  }, [bills, typeFilter, searchQuery, locale]);
-
-  // 2. Sắp xếp danh sách
-  const sortedBills = useMemo(() => {
-    return [...filteredBills].sort((a, b) => {
-      const timeA = new Date(a.date || 0).getTime();
-      const timeB = new Date(b.date || 0).getTime();
-
-      if (sortOrder === 'NEWEST') return timeB - timeA;
-      if (sortOrder === 'OLDEST') return timeA - timeB;
-
-      const totalA = calculateBillTotal(a);
-      const totalB = calculateBillTotal(b);
-
-      if (sortOrder === 'AMOUNT_DESC') return totalB - totalA;
-      if (sortOrder === 'AMOUNT_ASC') return totalA - totalB;
-      return 0;
-    });
-  }, [filteredBills, sortOrder]);
-
-  // 3. Gom nhóm theo ngày và duy trì thứ tự thời gian chuẩn xác
-  const groups = useMemo(() => {
-    const result: Record<string, BillSession[]> = {};
-    for (const bill of sortedBills) {
-      const dateObj = new Date(bill.date || Date.now());
-      const key = dateObj.toLocaleDateString(locale);
-      (result[key] ??= []).push(bill);
-    }
-    return result;
-  }, [sortedBills, locale]);
-
-  const open = (id: string) => {
-    loadBillFromHistory(id);
-    onOpenBill();
-  };
-
-  /**
-   * Xử lý bấm nút Đồng bộ: đẩy bill hiện tại lên cloud trước rồi nạp lại lịch sử
-   */
-  const handleSync = async () => {
-    if (!user || isSyncing || isManualSyncing) return;
-    setIsManualSyncing(true);
+  const copy = LABELS[locale];
+  const [filter, setFilter] = useState<HistoryFilter>('ALL');
+  const [query, setQuery] = useState('');
+  const [order, setOrder] = useState<SortOrder>('NEWEST');
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [billToDelete, setBillToDelete] = useState<HistoryEntry | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const confirmation = {
+    vi: { title: 'Xóa hóa đơn?', received: 'Gỡ hóa đơn được chia sẻ khỏi lịch sử của bạn?', warning: 'Hành động này không thể hoàn tác.', cancel: 'Hủy', delete: 'Xóa hóa đơn', wait: 'Đang xóa…' },
+    en: { title: 'Delete this bill?', received: 'Remove this shared bill from your history?', warning: 'This action cannot be undone.', cancel: 'Cancel', delete: 'Delete bill', wait: 'Deleting…' },
+    ru: { title: 'Удалить счёт?', received: 'Убрать полученный счёт из вашей истории?', warning: 'Это действие нельзя отменить.', cancel: 'Отмена', delete: 'Удалить счёт', wait: 'Удаление…' },
+    zh: { title: '删除账单？', received: '从您的历史记录中移除此共享账单？', warning: '此操作无法撤销。', cancel: '取消', delete: '删除账单', wait: '删除中…' },
+  }[locale];
+  const confirmDeletion = async () => {
+    if (!billToDelete || isDeleting) return;
+    setIsDeleting(true);
     try {
-      if (typeof store.saveCurrentBillToCloud === 'function') {
-        await store.saveCurrentBillToCloud();
-      } else if (typeof store.saveBill === 'function' && currentBill) {
-        await store.saveBill(currentBill);
-      }
-      await fetchUserBills(true);
-    } catch (err) {
-      console.error('Lỗi khi đồng bộ:', err);
-    } finally {
-      setIsManualSyncing(false);
-    }
+      if (billToDelete.received) await deleteSharedBill(billToDelete.bill.shareId || billToDelete.bill.id);
+      else await deleteBillFromHistory(billToDelete.bill.id);
+      setBillToDelete(null);
+    } finally { setIsDeleting(false); }
   };
 
-  const emptyMessage = searchQuery.trim()
-    ? (locale === 'vi' ? 'Không tìm thấy hóa đơn nào phù hợp với từ khóa.' : 'No bills found matching your search.')
-    : typeFilter === 'ALL'
-    ? t('emptyBillsHistory', locale)
-    : t('emptyHistoryFiltered', locale);
+  const entries = useMemo(() => {
+    const result = new Map<string, HistoryEntry>();
+    for (const bill of history) {
+      if (!bill?.id) continue;
+      result.set(`my:${bill.id}`, { bill, received: false, rowKey: `my:${bill.id}` });
+    }
+    for (const bill of sharedBills) {
+      if (!bill?.id) continue;
+      const key = `received:${bill.shareId || bill.id}`;
+      result.set(key, { bill, received: true, rowKey: key });
+    }
+    return [...result.values()].filter(({ bill }) =>
+      (bill.items?.length || 0) > 0 || (bill.expenses?.length || 0) > 0 || calculateBillTotals(bill).total > 0 || Boolean(bill.title?.trim())
+    );
+  }, [history, sharedBills]);
 
-  const filters = [
-    ['ALL', 'filterAll'],
-    ['SINGLE', 'filterSingle'],
-    ['TIMELINE', 'filterTimeline'],
-  ] as const;
+  const visible = useMemo(() => {
+    const needle = normalize(query);
+    return entries.filter(({ bill, received }) => {
+      if (filter === 'SINGLE' && (received || bill.mode === 'TIMELINE')) return false;
+      if (filter === 'TIMELINE' && (received || bill.mode !== 'TIMELINE')) return false;
+      if (filter === 'RECEIVED' && !received) return false;
+      if (filter === 'PAID' && statusFor(bill, received) !== 'PAID') return false;
+      if (!needle) return true;
+      const members = [...(bill.members || []), ...(bill.timelineMembers || [])].map(x => x?.name || '').join(' ');
+      return normalize([bill.title, bill.sharedBy, members].join(' ')).includes(needle);
+    }).sort((a, b) => {
+      if (order === 'AMOUNT_DESC') return calculateBillTotals(b.bill).total - calculateBillTotals(a.bill).total;
+      if (order === 'AMOUNT_ASC') return calculateBillTotals(a.bill).total - calculateBillTotals(b.bill).total;
+      return (dateStamp(b.bill) - dateStamp(a.bill)) * (order === 'OLDEST' ? -1 : 1);
+    });
+  }, [entries, query, filter, order]);
 
-  const syncing = Boolean(isSyncing || isManualSyncing);
+  const datedGroups = useMemo(() => {
+    const groups: { key: string; label: string; records: HistoryEntry[] }[] = [];
+    for (const entry of visible) {
+      const date = new Date(entry.bill.date || '');
+      const key = Number.isFinite(date.getTime()) ? `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}` : 'unknown';
+      const last = groups.find(g => g.key === key);
+      if (last) last.records.push(entry);
+      else groups.push({ key, label: key === 'unknown' ? '—' : new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(date).toUpperCase(), records: [entry] });
+    }
+    return groups;
+  }, [visible, locale]);
 
+  const monthly = useMemo(() => {
+    const now = new Date();
+    const monthEntries = entries.filter(({ bill }) => {
+      const d = new Date(bill.date || '');
+      return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+    });
+    const totals = new Map<string, number>();
+    for (const { bill } of monthEntries) {
+      const cur = bill.currency || 'VND';
+      totals.set(cur, (totals.get(cur) || 0) + calculateBillTotals(bill).total);
+    }
+    return { count: monthEntries.length, values: [...totals].map(([currency, amount]) => ({ currency, formatted: formatCurrency(amount, currency as BillSession['currency'], locale) })) };
+  }, [entries, locale]);
+
+  const monthLabel = new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(new Date()).toUpperCase();
+  const isEmptyHistory = entries.length === 0;
+  const startBill = () => { initializeNewBill(); onOpenBill(); };
+  const doSync = async () => {
+    if (!user || syncingNow || isSyncing) return;
+    setSyncingNow(true);
+    try { await syncHistory(); } finally { setSyncingNow(false); }
+  };
+  const filters: { value: HistoryFilter; label: string }[] = [
+    { value: 'ALL', label: copy.all }, { value: 'SINGLE', label: copy.single },
+    { value: 'TIMELINE', label: copy.group }, { value: 'RECEIVED', label: copy.received }, { value: 'PAID', label: copy.paid },
+  ];
   return (
-    <section className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 pb-32 lg:pb-12">
-      <button
-        type="button"
-        onClick={onBack}
-        className="mb-6 text-sm font-semibold text-accent hover:underline cursor-pointer"
-      >
-        ← {t('backToWorkspace', locale)}
-      </button>
-
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-5">
-        <div className="flex items-center gap-3">
-          <History className="h-7 w-7 text-accent" />
-          <div>
-            <h1 className="text-2xl font-bold">{t('billHistoryPageTitle', locale)}</h1>
-            <p className="text-sm text-ink-2">
-              {user ? t('syncedWithCloud', locale) : t('localDeviceOnly', locale)}
-            </p>
+    <main className="fs-history">
+      <div className="fs-history__heading">
+        <div className="fs-history__heading-main">
+          <button type="button" className="fs-history__back" onClick={onBack} aria-label={t('backToWorkspace', locale)}><ArrowLeft size={20}/></button>
+          <div><h1>{t('billHistoryPageTitle', locale)}</h1><p>{copy.subtitle}</p></div>
+        </div>
+        <div className="fs-history__heading-actions">
+          {onReports && <button type="button" className="fs-history__reports" onClick={onReports} aria-label={t('navReports', locale)} title={t('navReports', locale)}><BarChart3 size={21}/></button>}
+          <button type="button" className="fs-history__sync" onClick={() => void doSync()} disabled={!user || isSyncing || syncingNow} title={copy.sync} aria-label={copy.sync}>{isSyncing || syncingNow ? <Loader2 className="fs-history__spin" size={18}/> : <Cloud size={18}/>}</button>
+        </div>
+      </div>
+      {syncError && <p role="alert" className="fs-history__error">{syncError}</p>}
+      {isEmptyHistory ? (
+        <div className="fs-history__empty-layout">
+          <div className="fs-history__empty-card">
+            <div className="fs-history__empty-art"><PipEmptyArtwork scene="history" fallback={<ReceiptText size={74} strokeWidth={1.3} />} /></div>
+            <p className="fs-history__empty-overline">{copy.subtitle}</p>
+            <h2>{copy.emptyTitle}</h2><p>{copy.emptyText}</p>
           </div>
-        </div>
-
-        {/* Nút thao tác đầu trang */}
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => void handleSync()}
-            disabled={!user || syncing}
-            className="btn btn-secondary cursor-pointer inline-flex items-center gap-1.5"
-            title={t('syncButton', locale)}
-          >
-            {syncing ? (
-              <Loader2 className="h-4 w-4 animate-spin text-accent" />
-            ) : (
-              <Cloud className="h-4 w-4" />
-            )}
-            <span>{syncing ? t('savingToCloud', locale) : t('syncButton', locale)}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={initializeNewBill}
-            className="btn btn-primary cursor-pointer inline-flex items-center gap-1.5"
-          >
-            <Plus className="h-4 w-4" />
-            <span>{t('newBillButton', locale)}</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Tabs: Hóa đơn của tôi vs Được chia sẻ với tôi */}
-      <div className="mt-6 flex gap-2 border-b border-line">
-        <button
-          type="button"
-          onClick={() => setHistoryTab('my')}
-          className={`border-b-2 px-3 pb-3 cursor-pointer text-sm font-semibold transition ${
-            historyTab === 'my' ? 'border-accent text-accent' : 'border-transparent text-ink-2'
-          }`}
-        >
-          {t('myBillsTab', locale)} ({myBillsCount})
-        </button>
-        <button
-          type="button"
-          onClick={() => setHistoryTab('shared')}
-          className={`border-b-2 px-3 pb-3 cursor-pointer text-sm font-semibold transition ${
-            historyTab === 'shared' ? 'border-accent text-accent' : 'border-transparent text-ink-2'
-          }`}
-        >
-          <Users className="mr-1 inline h-4 w-4" />
-          {t('sharedWithMeTab', locale)} ({sharedBills.length})
-        </button>
-      </div>
-
-      {/* Thanh tìm kiếm & Sắp xếp */}
-      <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        {/* Input Tìm kiếm */}
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-ink-3" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={locale === 'vi' ? 'Tìm hóa đơn theo tên...' : 'Search bills by title...'}
-            className="field w-full pl-9 pr-9 py-2 text-sm"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 icon-btn p-1 text-ink-3 hover:text-ink cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-
-        {/* Dropdown Sắp xếp */}
-        <div className="flex items-center gap-2">
-          <ArrowUpDown className="h-4 w-4 text-ink-3 shrink-0" />
-          <select
-            value={sortOrder}
-            onChange={(e) => setSortOrder(e.target.value as SortOrder)}
-            className="field text-xs sm:text-sm py-2 px-3 cursor-pointer"
-          >
-            <option value="NEWEST">{locale === 'vi' ? 'Mới nhất' : 'Newest'}</option>
-            <option value="OLDEST">{locale === 'vi' ? 'Cũ nhất' : 'Oldest'}</option>
-            <option value="AMOUNT_DESC">{locale === 'vi' ? 'Số tiền: Cao → Thấp' : 'Amount: High → Low'}</option>
-            <option value="AMOUNT_ASC">{locale === 'vi' ? 'Số tiền: Thấp → Cao' : 'Amount: Low → High'}</option>
-          </select>
-        </div>
-      </div>
-
-      {/* Bộ lọc phân loại */}
-      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Bill type filter">
-        {filters.map(([value, label]) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => setTypeFilter(value)}
-            aria-pressed={typeFilter === value}
-            className={`rounded-full border px-3 py-1 text-xs sm:text-sm font-semibold transition cursor-pointer ${
-              typeFilter === value
-                ? 'border-accent bg-accent-soft text-accent'
-                : 'border-line text-ink-2 hover:border-accent/50 hover:text-ink'
-            }`}
-          >
-            {t(label, locale)}
-          </button>
-        ))}
-      </div>
-
-      {/* Danh sách hóa đơn */}
-      {Object.entries(groups).length === 0 ? (
-        <div className="mt-8 rounded-3xl border border-dashed border-line p-14 text-center">
-          <FileText className="mx-auto h-10 w-10 text-ink-3" />
-          <p className="mt-3 text-sm text-ink-2">{emptyMessage}</p>
+          <div className="fs-history__empty-actions"><span>{copy.makeFirst}</span><button type="button" onClick={startBill}><Plus size={18}/>{copy.start}</button><small><LockKeyhole size={13}/>{copy.accounts}</small></div>
         </div>
       ) : (
-        <div className="mt-6 space-y-6">
-          {Object.entries(groups).map(([date, dateBills]) => (
-            <section key={date}>
-              <h2 className="mb-3 flex items-center gap-3 text-xs sm:text-sm font-semibold text-ink-2">
-                <span className="h-px flex-1 bg-line" />
-                <span className="whitespace-nowrap">📅 {date}</span>
-                <span className="h-px flex-1 bg-line" />
-              </h2>
-
-              <div className="space-y-2.5">
-                {dateBills.map((bill) => {
-                  const activeSource = currentBill && currentBill.id === bill.id ? currentBill : bill;
-
-                  const displayTotal = calculateBillTotal(bill);
-                  const displayCurrency = bill.currency || 'VND';
-
-                  const safeMembers = getSafeMembers(activeSource);
-                  const safeSource = { ...activeSource, members: safeMembers };
-                  const settlements = calculateSettlements(calculateMemberBreakdowns(safeSource));
-                  const settledList: string[] = Array.isArray(activeSource.settled_transfers)
-                    ? activeSource.settled_transfers
-                    : [];
-
-                  const paidCount = settlements.filter((s) => {
-                    const key = `${s.fromMemberId}>${s.toMemberId}:${Math.round(s.amount)}`;
-                    return settledList.includes(key);
-                  }).length;
-
-                  const remainingUnpaid = Math.max(0, settlements.length - paidCount);
-
-                  return (
-                    <article
-                      key={bill.shareId || bill.id}
-                      onClick={() => open(bill.id)}
-                      className="group relative flex items-center justify-between gap-3 rounded-2xl border border-line bg-card p-3 sm:p-4 hover:border-accent/40 hover:bg-card/80 transition-all cursor-pointer active:scale-[0.99]"
-                    >
-                      {/* Khối bên trái: Icon, Tiêu đề, Badge, Thông tin phụ */}
-                      <div className="flex min-w-0 flex-1 items-center gap-3">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                          <FileText className="h-4 w-4" />
-                        </div>
-
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <h3 className="truncate font-bold text-xs sm:text-sm text-ink group-hover:text-accent transition-colors">
-                              {bill.title || t('unnamedBill', locale)}
-                            </h3>
-
-                            {isTimelineBill(bill) && (
-                              <span className="shrink-0 rounded-md bg-emerald-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
-                                {t('filterTimeline', locale)}
-                              </span>
-                            )}
-
-                            {settlements.length > 0 && (
-                              remainingUnpaid === 0 ? (
-                                <span className="inline-flex items-center gap-0.5 rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400">
-                                  <CheckCircle2 className="h-2.5 w-2.5" />
-                                  <span>{t('allPaid', locale)}</span>
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400">
-                                  <Clock className="h-2.5 w-2.5" />
-                                  <span>{t('unpaidCount', locale, { count: remainingUnpaid })}</span>
-                                </span>
-                              )
-                            )}
-                          </div>
-
-                          <p className="mt-0.5 text-[11px] text-ink-3 truncate">
-                            {new Date(bill.date).toLocaleTimeString(locale, {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}{' '}
-                            · {getSafeMembers(bill).length} {t('membersNav', locale)}
-                            {historyTab === 'shared' && (
-                              <>
-                                {' '}· <UserRound className="inline h-3 w-3" />{' '}
-                                {bill.sharedBy || 'Friend'}
-                              </>
-                            )}
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Khối bên phải: Tổng tiền, Nút xóa & Mũi tên */}
-                      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-                        <span className="num font-mono font-bold text-xs sm:text-sm text-accent">
-                          {formatCurrency(displayTotal, displayCurrency, locale)}
-                        </span>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void (historyTab === 'my'
-                              ? deleteBillFromHistory(bill.id)
-                              : deleteSharedBill(bill.shareId || bill.id));
-                          }}
-                          className="icon-btn p-1.5 text-ink-3 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition cursor-pointer"
-                          aria-label={t('deleteBill', locale)}
-                          title={t('deleteBill', locale)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-
-                        <ChevronRight className="h-4 w-4 text-ink-3 group-hover:text-accent group-hover:translate-x-0.5 transition-all" />
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
+        <>
+          <section className="fs-history__month" aria-label={copy.month}>
+            <span>{monthLabel} · {copy.month}</span>
+            <div className="fs-history__currency-values" aria-label={copy.month}>
+              {monthly.values.length === 0
+                ? <strong>—</strong>
+                : monthly.values.map(({ currency, formatted }) => <div className="fs-history__currency-line" key={currency}>
+                  <span className="fs-history__currency-code">{currency}</span>
+                  <strong title={formatted}>{formatted}</strong>
+                </div>)}
+            </div>
+            <small>{monthly.count} {copy.activities}</small>
+            <ReceiptText className="fs-history__month-icon" size={23}/>
+          </section>
+          <div className="fs-history__searchbar"><Search size={18}/><input value={query} onChange={e => setQuery(e.target.value)} placeholder={copy.search} aria-label={copy.search}/>{query && <button onClick={() => setQuery('')} type="button" aria-label="Clear"><X size={16}/></button>}</div>
+          <div className="fs-history__filters" role="group" aria-label={copy.all}>
+            {filters.map(f => <button key={f.value} type="button" aria-pressed={filter === f.value} className={filter === f.value ? 'is-selected' : ''} onClick={() => setFilter(f.value)}>{f.label}</button>)}
+          </div>
+          <div className="fs-history__sort"><label htmlFor="history-sort"><ArrowUpDown size={16}/>{copy.sort}</label><select id="history-sort" value={order} onChange={e => setOrder(e.target.value as SortOrder)}><option value="NEWEST">{copy.newer}</option><option value="OLDEST">{copy.older}</option><option value="AMOUNT_DESC">{copy.high}</option><option value="AMOUNT_ASC">{copy.low}</option></select></div>
+          {visible.length === 0 ? <div className="fs-history__no-results">{copy.noMatch}</div> : (
+            <div className="fs-history__groups">{datedGroups.map(g => (
+              <section key={g.key} className="fs-history__day"><h2>{g.label}</h2><div className="fs-history__entries">{g.records.map(({ bill, received, rowKey }) => {
+                const status = statusFor(bill, received);
+                const currency = bill.currency || 'VND';
+                const amount = formatCurrency(calculateBillTotals(bill).total, currency, locale);
+                const isGroup = bill.mode === 'TIMELINE';
+                const memberCount = new Set([...(bill.members || []), ...(bill.timelineMembers || [])].map(m=>m.id)).size;
+                const statusLabel = status === 'PAID' ? copy.confirmed : status === 'RECEIVED' ? copy.readonly : status === 'PENDING' ? copy.pending : copy.noTransfers;
+                return <article key={rowKey} className="fs-history__entry">
+                  <button type="button" className="fs-history__entry-open" onClick={() => { void Promise.resolve(loadBillFromHistory(bill.id)).then(() => {
+                    if (useBillStore.getState().currentBill?.id === bill.id) onOpenBill();
+                  }); }}>
+                    <span className={`fs-history__entry-icon ${received?'is-received':isGroup?'is-group':''}`}>{received ? <LockKeyhole size={19}/> : isGroup ? <Users size={19}/> : <ReceiptText size={19}/>}</span>
+                    <span className="fs-history__entry-info"><strong>{bill.title?.trim() || t('unnamedBill', locale)}</strong><small>{received ? `${copy.shared} ${bill.sharedBy || '—'} · ${copy.readonly}` : `${isGroup ? copy.group : copy.single} · ${memberCount} ${t('membersNav', locale)}`}</small></span>
+                    <span className="fs-history__entry-value"><strong>{amount}</strong><small className={`fs-history__status fs-history__status--${status.toLowerCase()}`}>{status === 'PAID' && <CheckCircle2 size={12}/>} {status === 'PENDING' && <Clock3 size={12}/>} {statusLabel}</small></span>
+                    <ChevronRight size={18} className="fs-history__chevron"/>
+                  </button>
+                  <button type="button" className="fs-history__delete" title={copy.remove} aria-label={`${copy.remove}: ${bill.title || t('unnamedBill', locale)}`} onClick={() => setBillToDelete({ bill, received, rowKey })}><Trash2 size={16}/></button>
+                </article>;
+              })}</div></section>
+            ))}</div>
+          )}
+        </>
+      )}
+      {billToDelete && (
+        <div className="fs-history-confirm-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !isDeleting) setBillToDelete(null); }}>
+          <div className="fs-history-confirm" role="dialog" aria-modal="true" aria-labelledby="fs-history-confirm-title">
+            <div className="fs-history-confirm-icon"><Trash2 size={22} /></div>
+            <h2 id="fs-history-confirm-title">{confirmation.title}</h2>
+            <p className="fs-history-confirm-bill">{billToDelete.bill.title || t('unnamedBill', locale)}</p>
+            <p>{billToDelete.received ? confirmation.received : confirmation.warning}</p>
+            <div className="fs-history-confirm-actions">
+              <button type="button" className="fs-history-confirm-cancel" disabled={isDeleting} onClick={() => setBillToDelete(null)}>{confirmation.cancel}</button>
+              <button type="button" className="fs-history-confirm-delete" disabled={isDeleting} onClick={() => void confirmDeletion()}>{isDeleting ? <Loader2 className="fs-history__spin" size={17} /> : <Trash2 size={17} />}{isDeleting ? confirmation.wait : confirmation.delete}</button>
+            </div>
+          </div>
         </div>
       )}
-    </section>
+    </main>
   );
 }

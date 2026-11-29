@@ -18,6 +18,7 @@ interface ShareToFriendsModalProps {
   isOpen: boolean;
   onClose: () => void;
   billId: string;
+  initialGroupId?: string;
 }
 
 const localizeShareError = (
@@ -53,6 +54,7 @@ export function ShareToFriendsModal({
   isOpen,
   onClose,
   billId,
+  initialGroupId = 'all',
 }: ShareToFriendsModalProps) {
   const { user } = useAuthStore();
   const { shareBillWithFriends, currentBill, savedGroups } = useBillStore() as any;
@@ -84,7 +86,7 @@ export function ShareToFriendsModal({
       setSuccessMsg('');
       setErrorMsg('');
       setFriends([]);
-      setSelectedGroupId('all');
+      setSelectedGroupId(initialGroupId);
 
       if (!user?.id || !supabase) {
         setIsLoading(false);
@@ -179,7 +181,7 @@ export function ShareToFriendsModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, user?.id, locale, billMemberNames]);
+  }, [isOpen, user?.id, locale, billMemberNames, initialGroupId]);
 
   // Lọc danh sách hiển thị theo Nhóm đã chọn
   const displayedFriends = useMemo(() => {
@@ -196,6 +198,13 @@ export function ShareToFriendsModal({
       groupMemberNames.has(normalizeString(f.display_name))
     );
   }, [friends, selectedGroupId, savedGroups]);
+
+  const selectedGroup = selectedGroupId === 'all' ? null : (savedGroups || []).find((group: any) => group.id === selectedGroupId);
+  const groupUnconnectedMembers: string[] = selectedGroup && Array.isArray(selectedGroup.members)
+    ? Array.from(new Set<string>(selectedGroup.members
+        .map((member: any) => String(member.name || '').trim())
+        .filter((name: string) => name && !friends.some(friend => normalizeString(friend.display_name) === normalizeString(name)))))
+    : [];
 
   if (!isOpen) return null;
 
@@ -377,6 +386,12 @@ export function ShareToFriendsModal({
                 </button>
               </div>
 
+              {selectedGroup && (
+                <div className="fs-friends-group-summary">
+                  <span className="font-semibold">{selectedGroup.name}</span>
+                  <span>{displayedFriends.length} {locale === 'vi' ? 'bạn bè có thể chia sẻ' : locale === 'ru' ? 'друзей для отправки' : locale === 'zh' ? '位可分享好友' : 'connected friends'}</span>
+                </div>
+              )}
               {/* Danh sách bạn bè */}
               {isLoading ? (
                 <div className="flex justify-center py-8">
@@ -446,6 +461,12 @@ export function ShareToFriendsModal({
                       </button>
                     );
                   })}
+                </div>
+              )}
+              {groupUnconnectedMembers.length > 0 && (
+                <div className="fs-friends-not-connected">
+                  <p>{locale === 'vi' ? 'Các thành viên nhóm chưa kết bạn trong FairShare (không thể gửi trực tiếp):' : locale === 'ru' ? 'Участники группы не в списке друзей (прямая отправка недоступна):' : locale === 'zh' ? '群组内尚未添加为好友的成员（无法直接发送）：' : 'Group members not connected as FairShare friends (cannot send directly):'}</p>
+                  <div>{groupUnconnectedMembers.map(name => <span key={name}>{name}</span>)}</div>
                 </div>
               )}
             </>

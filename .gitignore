@@ -42,3 +42,77 @@ lint*.txt
 oxlint*.txt
 *.exit
 
+
+# FairShare temporary backups and patches
+.fairshare-backups/
+.fairshare-patch-backups/
+.fairshare-patches/
+backup-*/
+_Backup*/
+_FairShare_P9_backup_*/
+fairshare-landing-backup-*/
+*.bak
+*.zip
+*_backup.tsx
+*.before-*
+
+# Generated patch folders
+FairShare-GroupBills-Desktop-B4/
+FairShare-GroupBills-Desktop-Patch/
+FairShare-Groups-Friends-Desktop-Patch/
+FairShare-Guest-Currency-Polish/
+FairShare-Landing-10G1-Polish/
+FairShare-Landing-Desktop-NeoBlue-Patch/
+FairShare-Landing-Figma-10G1/
+
+# Local tools and AI agent configuration
+.adal/
+.agents/
+.aider-desk/
+.augment/
+.autohand/
+.bob/
+.claude/
+.cline/
+.codeartsdoer/
+.codemaker/
+.codestudio/
+.commandcode/
+.crush/
+.devin/
+.forge/
+.goose/
+.grok/
+.iflow/
+.inferencesh/
+.jazz/
+.junie/
+.kimchi/
+.kiro/
+.kode/
+.mcpjam/
+.minimax/
+.moxby/
+.mux/
+.neovate/
+.openhands/
+.posit/
+.qoder/
+.qwen/
+.reasonix/
+.rovodev/
+.tinycloud/
+.trae/
+.vibe/
+.windsurf/
+.zcode/
+.zencoder/
+
+# Local development artifacts
+skills/
+skills-lock.json
+prototypes/
+APPLY_NOTES.md
+# Accidental source backups
+*.accidental-backup.*
+

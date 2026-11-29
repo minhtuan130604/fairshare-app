@@ -1,6 +1,7 @@
 import { RECEIPT_LANGUAGES, type ReceiptLang, type ReceiptLangId } from './ocrLanguages';
 import type { OcrWord, ScannedItem } from './receiptParser';
 import type { BillCategory } from '../types/bill';
+import { CATEGORY_OPTIONS } from '../components/bill/categoryCatalog';
 import supabase from '../lib/supabase';
 
 
@@ -262,9 +263,11 @@ async function callGroqVision(
   }
 
   // Chuẩn hóa Category hợp lệ
-  const validCategories: BillCategory[] = ['dining', 'shopping', 'transport', 'entertainment', 'travel', 'other'];
-  const categoryCandidate = typeof data.category === 'string' ? (data.category.toLowerCase().trim() as BillCategory) : 'dining';
-  const detectedCategory: BillCategory = validCategories.includes(categoryCandidate) ? categoryCandidate : 'dining';
+  // The backend can return an old six-category key or any key in Neo Blue 2.1.
+  // Accept both using the same catalog as the bill’s category picker.
+  const categoryCandidate = typeof data.category === 'string' ? data.category.toLowerCase().trim() : '';
+  const detectedCategory: BillCategory = CATEGORY_OPTIONS.some(option => option.key === categoryCandidate)
+    ? categoryCandidate as BillCategory : 'dining';
   const detectedTitle = typeof data.title === 'string' ? data.title.trim() : '';
 
   onProgress('Hoàn tất!', 1);

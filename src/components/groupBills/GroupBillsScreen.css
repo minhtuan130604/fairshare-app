@@ -1,0 +1,323 @@
+/* Group Bills Figma-to-Code. Selectors intentionally isolated to TIMELINE. */
+.group-bills-neo { width: min(100%, 1280px); }
+.group-bills-neo > .group-bills-overview { margin-top: 16px; }
+.group-bills-neo .workspace-columns { align-items: start; }
+.group-bills-neo .workspace-entry > .timeline-expense-list { box-shadow: none; }
+.group-bills-neo .workspace-entry > .timeline-expense-list,
+.group-bills-neo .group-bills-mobile-flow > .timeline-expense-list {
+  background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 0;
+}
+.group-bills-neo .timeline-expense-list > :first-child { margin-bottom: 14px; }
+.group-bills-neo .timeline-expense-list > :first-child h2 { font-size: 18px; }
+.group-bills-neo .group-bills-category-settings { margin: 0 0 12px; color: var(--ink-2); }
+.group-bills-neo .group-bills-category-settings > summary {
+  font-size: 12px; font-weight: 600; cursor: pointer; padding: 7px 0; list-style-position: inside;
+}
+.group-bills-neo .group-bills-category-settings__body {
+  margin-top: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+}
+.group-bills-neo .group-bills-expenses { padding: 0; border: 0; display: grid; gap: 10px; }
+.group-bills-neo .group-bills-expense-card {
+  min-width: 0; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 14px; overflow: visible; box-shadow: 0 2px 4px rgba(16,24,40,.035);
+}
+.group-bills-neo .group-bills-expense-card[data-expanded="true"] { border-color: color-mix(in srgb, var(--accent) 28%, var(--line)); }
+.group-bills-neo .group-bills-expense-card__summary {
+  display: grid; grid-template-columns: 46px minmax(0, 1fr) auto 18px;
+  align-items: center; gap: 10px; width: 100%; min-height: 72px; padding: 12px;
+  border: 0; border-radius: inherit; color: var(--ink); text-align: left; cursor: pointer;
+}
+.group-bills-neo .group-bills-expense-card__summary:hover { background: var(--surface-2); }
+.group-bills-neo .group-bills-expense-card__time { font-size: 11px; color: var(--ink-2); white-space: nowrap; }
+.group-bills-neo .group-bills-expense-card__main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.group-bills-neo .group-bills-expense-card__title { font-size: 14px; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; }
+.group-bills-neo .group-bills-expense-card__meta { font-size: 11px; line-height: 1.35; color: var(--ink-2); overflow-wrap: anywhere; }
+.group-bills-neo .group-bills-expense-card__total { font-size: 14px; font-weight: 750; white-space: nowrap; color: var(--ink); }
+.group-bills-neo .group-bills-expense-card__chevron { color: var(--ink-2); transition: transform .16s ease; }
+.group-bills-neo .group-bills-expense-card[data-expanded="true"] .group-bills-expense-card__chevron { transform: rotate(180deg); }
+.group-bills-neo .group-bills-expense-card__details { padding: 13px 14px 16px; border-top: 1px solid var(--line); }
+.group-bills-neo .group-bills-expense-card__details .timeline-item { border-bottom-color: var(--line); }
+.group-bills-neo .group-bills-expense-card__summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.group-bills-neo .group-bills-mobile-flow .workspace-summary > * { min-width: 0; }
+@media (min-width: 1024px) {
+  .group-bills-neo .workspace-columns { gap: 24px; }
+  .group-bills-neo .workspace-entry { min-width: 0; }
+}
+
+/* Desktop Timeline shares Single Bill's information hierarchy:
+   summary/timeline on the left, members/settlement on the right.
+   Keep the existing mobile flow untouched. */
+@media (min-width: 1024px) {
+  .workspace-shell .workspace-content > main.group-bills-neo {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 368px);
+    column-gap: 24px;
+    row-gap: 20px;
+    align-content: start;
+    width: 100%;
+    max-width: 1280px;
+  }
+  .group-bills-neo > .group-bills-toolbar {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    margin: 0;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--fs-border, var(--line));
+  }
+  .group-bills-neo > .group-bills-overview {
+    grid-column: 1;
+    grid-row: 2;
+    margin: 0;
+    min-height: 174px;
+  }
+  .group-bills-neo > .group-bills-members-card {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: stretch;
+  }
+  /* Flatten only the desktop wrapper; do not duplicate bill data or components. */
+  .workspace-shell .group-bills-neo > .workspace-columns {
+    display: contents;
+  }
+  .group-bills-neo .workspace-columns > .workspace-entry {
+    grid-column: 1;
+    grid-row: 3;
+  }
+  .group-bills-neo .workspace-columns > .workspace-summary {
+    grid-column: 2;
+    grid-row: 3;
+  }
+  .group-bills-neo .workspace-entry > .timeline-expense-list {
+    border-radius: 0;
+  }
+  .group-bills-neo .workspace-summary > .settlement-neo {
+    border-radius: 16px;
+  }
+  .group-bills-neo .workspace-entry > .group-bills-roulette {
+    width: auto;
+    max-width: 100%;
+    justify-self: start;
+    background: var(--fs-surface, var(--surface));
+  }
+}
+@media (min-width: 1440px) {
+  .workspace-shell .workspace-content > main.group-bills-neo {
+    padding: 0 47px 32px 42px;
+  }
+}
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .workspace-shell .workspace-content > main.group-bills-neo {
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 320px);
+    gap: 20px;
+  }
+}
+@media (max-width: 767px) {
+  .group-bills-neo { padding-inline: 16px; }
+  .group-bills-neo .timeline-expense-list > :first-child h2 { font-size: 17px; }
+  .group-bills-neo .timeline-expense-list > :first-child { gap: 9px; }
+  .group-bills-neo .group-bills-expense-card__summary { grid-template-columns: 40px minmax(0,1fr) auto 16px; gap: 7px; padding: 11px 9px; min-height: 68px; }
+  .group-bills-neo .group-bills-expense-card__total { font-size: 12px; }
+  .group-bills-neo .group-bills-expense-card__title { font-size: 13px; }
+  .group-bills-neo .group-bills-expense-card__details { padding: 11px; }
+}
+@media (max-width: 360px) {
+  .group-bills-neo .group-bills-expense-card__summary { grid-template-columns: 36px minmax(0,1fr) 17px; }
+  .group-bills-neo .group-bills-expense-card__total { grid-column: 2; grid-row: 2; justify-self: start; }
+  .group-bills-neo .group-bills-expense-card__chevron { grid-column: 3; grid-row: 1 / 3; }
+}
+
+.group-bills-neo .group-bills-expense-card__quick-actions {
+  display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 9px; margin-top: 10px;
+}
+.group-bills-neo .group-bills-expense-card__quick-actions > button {
+  display: flex; align-items: center; justify-content: center; gap: 7px; min-width: 0;
+  min-height: 42px; padding: 9px; border: 1px solid var(--line); border-radius: 10px;
+  font-size: 12px; font-weight: 650; cursor: pointer; text-align: center;
+}
+.group-bills-neo .group-bills-expense-card__quick-actions > button svg { flex-shrink: 0; }
+.group-bills-neo .group-bills-expense-card__scan { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)) !important; color: var(--accent); }
+.group-bills-neo .group-bills-expense-card__add-item { background: var(--surface); color: var(--ink); }
+.group-bills-neo .group-bills-expense-card__quick-actions > button:hover { filter: brightness(.98); }
+.group-bills-neo .group-bills-expense-card__quick-actions > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.group-bills-neo .group-bills-expenses-date { margin: 7px 0 10px; color: var(--ink-2); font-size: 12px; font-weight: 600; }
+
+/* Group Bills: the same compact mode switch as Single Bill plus one top-level Share action. */
+.group-bills-neo .group-bills-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  margin: 4px 0 12px;
+}
+.group-bills-neo .group-bills-toolbar > .single-bill-mode {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex: 0 1 280px;
+  width: min(280px, 32vw);
+  min-width: 180px;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--fs-border) 76%, transparent);
+  border-radius: 10px;
+  background: var(--fs-surface);
+}
+.group-bills-neo .group-bills-toolbar > .single-bill-mode button {
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--fs-text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.group-bills-neo .group-bills-toolbar > .single-bill-mode button[aria-pressed="true"] {
+  background: var(--fs-selected);
+  color: var(--fs-primary);
+  border-color: transparent;
+  box-shadow: none;
+}
+.group-bills-neo .group-bills-toolbar__share,
+.group-bills-neo .group-bills-roulette {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  min-width: 0;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.group-bills-neo .group-bills-toolbar__share {
+  margin-left: auto;
+  background: var(--fs-primary);
+  border-color: var(--fs-primary);
+  color: var(--fs-on-primary);
+}
+.group-bills-neo .group-bills-toolbar__share > svg,
+.group-bills-neo .group-bills-roulette > svg { flex-shrink: 0; }
+.group-bills-neo .group-bills-toolbar__share:focus-visible,
+.group-bills-neo .group-bills-roulette:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.group-bills-neo .group-bills-toolbar__share:hover,
+.group-bills-neo .group-bills-roulette:hover { filter: brightness(.96); }
+.group-bills-neo .group-bills-roulette { width: 100%; }
+@media (max-width: 767px) {
+  .group-bills-neo .group-bills-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 9px;
+    align-items: center;
+  }
+  .group-bills-neo .group-bills-toolbar > .single-bill-mode {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+    min-width: 0;
+  }
+  .group-bills-neo .group-bills-toolbar__share {
+    grid-column: 2;
+    grid-row: 1;
+    min-height: 40px;
+  }
+}
+@media (max-width: 350px) {
+  .group-bills-neo .group-bills-toolbar { grid-template-columns: minmax(0, 1fr); }
+  .group-bills-neo .group-bills-toolbar__share { grid-column: 1; justify-self: end; }
+}
+
+/* Category UI polish: one independent, accessible category trigger in each leg header.
+   The disclosure button and picker remain siblings (no nested interactive controls). */
+.group-bills-neo .group-bills-expense-card__header { position: relative; min-width: 0; }
+.group-bills-neo .group-bills-expense-card__header > .group-bills-expense-card__summary {
+  padding-bottom: 44px;
+}
+.group-bills-neo .group-bills-expense-card__category-action {
+  position: absolute;
+  z-index: 1;
+  left: 68px;
+  bottom: 9px;
+  display: flex;
+  align-items: center;
+  max-width: calc(100% - 88px);
+}
+.group-bills-neo .group-bills-expense-card__category-action .fs-category-trigger {
+  min-width: 0;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 3px 9px;
+  font-size: 11px;
+  color: var(--ink-2);
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+.group-bills-neo .group-bills-expense-card__category-action .fs-category-trigger:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+@media (max-width: 767px) {
+  .group-bills-neo .group-bills-expense-card__category-action { left: 56px; max-width: calc(100% - 72px); }
+}
+@media (max-width: 360px) {
+  .group-bills-neo .group-bills-expense-card__category-action { left: 52px; max-width: calc(100% - 65px); }
+}
+
+/* Desktop heading names the timeline content instead of repeating the page title. */
+.group-bills-timeline-desktop-title { display: none; }
+@media (min-width: 1024px) {
+  .group-bills-neo .group-bills-timeline-mobile-label { display: none; }
+  .group-bills-neo .group-bills-timeline-desktop-title {
+    display: block;
+    margin: 0;
+    color: var(--fs-text-primary, var(--ink));
+    font-size: 18px;
+    font-weight: 720;
+    line-height: 1.4;
+  }
+}
+
+/* P2.8B.4: keep Group Bills on the same desktop content origin as Single Bill.
+   Override the old 1280px centered cap without touching tablet/mobile. */
+@media (min-width: 1024px) {
+  .workspace-shell .workspace-content > main.group-bills-neo {
+    max-width: none;
+    margin-inline: 0;
+  }
+  .group-bills-neo > .group-bills-overview {
+    min-height: 232px;
+  }
+  .group-bills-neo > .group-bills-members-card {
+    align-self: start;
+    min-height: 174px;
+  }
+  .group-bills-neo .group-bills-empty-settlement {
+    padding: 22px 20px;
+    border: 1px solid var(--fs-border, var(--line));
+    border-radius: 17px;
+    background: var(--fs-surface, var(--surface));
+    box-shadow: none;
+  }
+  .group-bills-neo .group-bills-empty-settlement h2 {
+    margin: 0;
+    color: var(--fs-text-primary, var(--ink));
+    font-size: 18px;
+    font-weight: 720;
+  }
+  .group-bills-neo .group-bills-empty-settlement p {
+    margin-top: 16px;
+    color: var(--fs-text-secondary, var(--ink-2));
+    font-size: 13px;
+    line-height: 1.65;
+  }
+}

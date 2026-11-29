@@ -1,18 +1,20 @@
+import { PipEmptyArtwork } from '../mascot/PipEmptyArtwork';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { 
   Moon, 
   Sun, 
-  Receipt, 
-  LogOut, 
   User, 
   Bell, 
-  CreditCard, 
   UserRound, 
   FileText, 
   Inbox, 
   MessageSquareText,
   DollarSign,
   Megaphone,
+  ArrowLeft,
+  Share2,
+  MoreHorizontal,
+  Plus,
 } from 'lucide-react';
 import { useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -23,12 +25,18 @@ import { useLocale, t } from '../../hooks/useLocale';
 import { useNotificationStore, getUnreadNotificationCount } from '../../store/useNotificationStore';
 import { formatCurrency } from '../../utils/formatters';
 import { supabase } from '../../lib/supabase';
+import { Avatar } from '../ui/Avatar';
+import { SINGLE_BILL_COPY } from '../singleBill/singleBillCopy';
+import { FairShareBrandMark } from '../ui/FairShareBrandMark';
 
-export type ActivePage = 'workspace' | 'history' | 'groups' | 'analytics' | 'profile';
+export type ActivePage = 'home' | 'workspace' | 'history' | 'groups' | 'analytics' | 'profile';
 
 interface HeaderProps {
   activePage: ActivePage;
   onNavigate: (page: ActivePage) => void;
+  neoSingleBill?: boolean;
+  onShare?: () => void;
+  onNewBill?: () => void;
 }
 
 interface PaymentNotification {
@@ -50,13 +58,13 @@ function normalizeString(str: string): string {
     .trim();
 }
 
-export function Header({ activePage, onNavigate }: HeaderProps) {
+export function Header({ activePage, onNavigate, neoSingleBill = false, onShare, onNewBill }: HeaderProps) {
   const [isAuthOpen, setIsAuthOpen] = useState(false);
-  const [isAvatarMenuOpen, setIsAvatarMenuOpen] = useState(false);
+  const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const notificationRef = useRef<HTMLDivElement>(null);
 
-  const { user, signOut } = useAuthStore();
+  const { user } = useAuthStore();
   const { profile } = useProfileStore();
   const { theme, toggleTheme, currentBill, history, loadBillFromHistory } = useBillStore();
   const { locale } = useLocale();
@@ -205,7 +213,8 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
           filter: `user_id=eq.${user.id}`,
         },
         () => {
-          void fetchNotifications();
+          // A real notification event may bypass the normal cooldown.
+          void fetchNotifications(true);
         }
       )
       .subscribe();
@@ -238,6 +247,13 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
   };
 
   const isDark = theme === 'dark';
+  const groupBillsHeaderCopy = {
+    vi: { title: 'Hóa đơn nhóm', description: 'Theo dõi nhiều khoản chi trong một dòng thời gian chung.' },
+    en: { title: 'Group bills', description: 'Track multiple expenses in one shared timeline.' },
+    ru: { title: 'Групповые счета', description: 'Отслеживайте несколько расходов в общей временной шкале.' },
+    zh: { title: '群组账单', description: '在共享时间线上记录多笔支出。' },
+  } as const;
+  const isTimelineBill = currentBill.mode === 'TIMELINE';
   const copy = {
     vi: { 
       workspace: 'Workspace', 
@@ -296,7 +312,7 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
   const metadata = user?.user_metadata;
 
   const displayName =
-    profile?.display_name ||
+    (profile?.id === user?.id ? profile?.display_name : undefined) ||
     (
       [
         metadata?.display_name,
@@ -310,17 +326,10 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
     user?.email?.split('@')[0] ||
     'Người dùng';
 
-  const avatarUrl = profile?.avatar_url || metadata?.avatar_url || metadata?.picture;
-
-  const initials =
-    displayName
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((part) => part.charAt(0).toUpperCase())
-      .join('') || 'U';
+  const avatarUrl = (profile?.id === user?.id ? profile?.avatar_url : undefined) || metadata?.avatar_url || metadata?.picture;
 
   const navItems = [
+    { key: 'home' as const, label: t('navHome', locale) },
     { key: 'workspace' as const, label: copy.workspace },
     { key: 'history' as const, label: copy.history },
     { key: 'groups' as const, label: copy.groups },
@@ -329,23 +338,33 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
 
   return (
     <>
-      <header className="sticky top-0 z-30 border-b border-line bg-surface">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-3 sm:px-6 lg:px-8">
-          {/* Logo Brand */}
-          <div className="flex shrink-0 items-center gap-2.5">
-            <div className="relative flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-emerald-500/30 bg-surface shadow-sm">
-              <img
-                src="/logo.png"
-                alt="FairShare Logo"
-                className="h-full w-full object-cover scale-125"
-              />
-            </div>
-            <span className="hidden text-lg font-bold tracking-tight sm:block font-sans">FairShare</span>
+      <header className="app-header">
+        <div className="app-header__inner">
+          {neoSingleBill && (
+            <button
+              type="button"
+              className="icon-btn border border-line app-header__mobile-back"
+              onClick={() => onNavigate('home')}
+              aria-label={t('navHome', locale)}
+              title={t('navHome', locale)}
+            >
+              <ArrowLeft className="h-[18px] w-[18px]" />
+            </button>
+          )}
+          <div className="app-header__brand-mobile" aria-label="FairShare">
+            <span className="app-sidebar__mark" aria-hidden="true"><FairShareBrandMark size={38} decorative /></span>
+            <span>FairShare</span>
+          </div>
+          <div className="app-header__page-heading">
+            {neoSingleBill ? <>
+              <h1><span className="app-header__desktop-title">{isTimelineBill ? groupBillsHeaderCopy[locale].title : SINGLE_BILL_COPY[locale].pageTitle}</span><span className="app-header__mobile-title">{isTimelineBill ? groupBillsHeaderCopy[locale].title : SINGLE_BILL_COPY[locale].mobileTitle}</span></h1>
+              <p>{isTimelineBill ? groupBillsHeaderCopy[locale].description : SINGLE_BILL_COPY[locale].pageDescription}</p>
+            </> : <span>{t(activePage === 'home' ? 'navHome' : activePage === 'workspace' ? 'navSplit' : activePage === 'history' ? 'navHistory' : activePage === 'groups' ? 'navGroups' : activePage === 'analytics' ? 'navReports' : 'navProfile', locale)}</span>}
           </div>
 
           {/* Thanh điều hướng giữa Header */}
           {/* Thanh điều hướng giữa Header: Ẩn trên Mobile (dùng MobileNav), chỉ hiện từ tablet/desktop */}
-          <nav className="hidden md:flex items-center gap-1 sm:gap-2">
+          <nav className="app-header__global-nav">
             {navItems.map((item) => {
               const isActive = activePage === item.key;
               return (
@@ -355,13 +374,13 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
                   onClick={() => onNavigate(item.key)}
                   className={`relative px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer rounded-xl flex items-center gap-1.5 ${
                     isActive
-                      ? 'text-emerald-400 font-bold bg-emerald-500/10'
-                      : 'text-ink-3 hover:text-ink-1 hover:bg-surface-2/60'
+                      ? 'text-accent font-semibold bg-accent-soft'
+                      : 'text-ink-2 hover:text-ink hover:bg-surface-2'
                   }`}
                 >
                   <span>{item.label}</span>
                   {isActive && (
-                    <span className="absolute inset-x-2 -bottom-1 h-0.5 rounded-full bg-emerald-400" />
+                    <span className="absolute inset-x-2 -bottom-1 h-0.5 rounded-full bg-accent" />
                   )}
                 </button>
               );
@@ -369,13 +388,25 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
           </nav>
 
           {/* Các nút chức năng bên phải */}
-          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            <LanguageSelector />
+          <div className="app-header__actions">
+            {neoSingleBill && (
+              <button
+                type="button"
+                className="icon-btn border border-line app-header__mobile-share"
+                onClick={onShare}
+                aria-label={SINGLE_BILL_COPY[locale].mobileShare}
+                title={SINGLE_BILL_COPY[locale].mobileShare}
+              >
+                <Share2 className="h-[16px] w-[16px]" />
+                <span>{SINGLE_BILL_COPY[locale].shareExport}</span>
+              </button>
+            )}
+            <div className="app-header__desktop-preference"><LanguageSelector /></div>
             
             <button
               type="button"
               onClick={toggleTheme}
-              className="icon-btn border border-line"
+              className="icon-btn border border-line app-header__desktop-preference"
               aria-label={isDark ? t('switchToLight', locale) : t('switchToDark', locale)}
               title={isDark ? t('switchToLight', locale) : t('switchToDark', locale)}
             >
@@ -383,10 +414,15 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
             </button>
 
             {/* Notification Center */}
-            <div ref={notificationRef} className="relative">
+            <div ref={notificationRef} className="app-header__menu-anchor">
               <button
                 type="button"
-                onClick={() => setIsNotificationsOpen((open) => !open)}
+                onClick={() => {
+                  if (!isNotificationsOpen) {
+                    void fetchNotifications(true);
+                  }
+                  setIsNotificationsOpen((open) => !open);
+                }}
                 className="icon-btn relative border border-line"
                 aria-label={t('notifications', locale)}
                 title={t('notifications', locale)}
@@ -402,8 +438,8 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
               </button>
 
               {isNotificationsOpen && (
-                <div className="absolute right-0 z-50 mt-3 flex max-h-[30rem] w-80 flex-col overflow-hidden rounded-2xl border border-neutral-700 bg-neutral-900 p-3 text-white shadow-2xl sm:w-96">
-                  <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="app-header__dropdown flex flex-col p-3">
+                  <div className="flex items-center justify-between border-b border-line pb-3">
                     <div className="flex items-center gap-2">
                       <h2 className="text-sm font-semibold">{t('notifications', locale)}</h2>
                       {unreadCount > 0 && (
@@ -416,7 +452,7 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
                       <button
                         type="button"
                         onClick={markAllAsRead}
-                        className="text-[11px] text-emerald-300 hover:text-emerald-200 cursor-pointer"
+                        className="text-[11px] text-accent hover:underline cursor-pointer"
                       >
                         {t('markAllAsRead', locale)}
                       </button>
@@ -434,21 +470,21 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
                           loadBillFromHistory(item.billId);
                           onNavigate('workspace');
                         }}
-                        className="flex w-full items-start gap-3 rounded-xl p-3 text-left transition cursor-pointer bg-amber-400/10 text-white hover:bg-amber-400/20 border border-amber-400/20"
+                        className="flex w-full items-start gap-3 rounded-lg border border-pending-text/25 bg-pending-background p-3 text-left text-ink transition cursor-pointer hover:bg-surface-2"
                       >
-                        <span className="mt-0.5 rounded-lg p-2 bg-amber-500/20 text-amber-300 shrink-0">
+                        <span className="mt-0.5 shrink-0 rounded-lg bg-pending-background p-2 text-pending-text">
                           <DollarSign className="h-4 w-4" />
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center justify-between gap-1">
-                            <span className="block text-xs font-bold text-amber-300 truncate">
+                            <span className="block truncate text-xs font-bold text-pending-text">
                               {copy.reportedPaidTitle}
                             </span>
-                            <span className="text-[10px] font-mono text-amber-200/70 shrink-0 font-semibold">
+                            <span className="shrink-0 text-[10px] font-mono font-semibold text-pending-text">
                               {formatCurrency(item.amount, item.currency)}
                             </span>
                           </span>
-                          <span className="mt-1 block text-xs leading-4 text-white/80">
+                          <span className="mt-1 block text-xs leading-4 text-ink-2">
                             <b>{item.fromName}</b> {copy.reportedPaidDesc} <i className="text-emerald-300 not-italic">"{item.billTitle}"</i>.
                           </span>
                           <span className="mt-1.5 block text-[10px] text-amber-400/90 font-medium">
@@ -461,8 +497,8 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
 
                     {/* Danh sách thông báo từ hệ thống Supabase */}
                     {notifications.length === 0 && pendingPaymentNotifications.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center py-10 text-center text-white/40">
-                        <Inbox className="h-8 w-8" />
+                      <div className="flex flex-col items-center justify-center py-8 text-center text-ink-2">
+                        <PipEmptyArtwork scene="notifications" fallback={<Inbox className="h-8 w-8" />} />
                         <p className="mt-2 text-xs">{t('noNotifications', locale)}</p>
                       </div>
                     ) : (
@@ -492,21 +528,21 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
                             }}
                             className={`flex w-full items-start gap-3 rounded-xl p-3 text-left transition cursor-pointer ${
                               notification.isRead
-                                ? 'bg-white/[0.03] text-white/60 hover:bg-white/[0.07]'
-                                : 'bg-emerald-400/10 text-white hover:bg-emerald-400/15'
+                                ? 'bg-surface-2 text-ink-2 hover:bg-surface'
+                                : 'bg-accent-soft text-ink hover:bg-surface-2'
                             }`}
                           >
                             <span
                               className={`mt-0.5 rounded-lg p-2 shrink-0 ${
                                 notifType === 'system_announcement'
-                                  ? 'bg-teal-500/20 text-teal-300'
+                                  ? 'bg-surface-2 text-accent'
                                   : notifType === 'support_reply'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  ? 'bg-confirmed-background text-success'
                                   : notifType === 'friend_request'
-                                  ? 'bg-blue-400/15 text-blue-300'
+                                  ? 'bg-reported-background text-accent'
                                   : notifType === 'transfer_reported'
-                                  ? 'bg-amber-400/20 text-amber-300'
-                                  : 'bg-emerald-400/15 text-emerald-300'
+                                  ? 'bg-pending-background text-pending-text'
+                                  : 'bg-accent-soft text-accent'
                               }`}
                             >
                               {notifType === 'system_announcement' ? (
@@ -525,15 +561,15 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
                               <h4 className="block text-xs font-semibold">
                                 {localizedText.title || 'Thông báo'}
                               </h4>
-                              <span className="mt-1 block text-xs leading-5 text-white/55">
+                              <span className="mt-1 block text-xs leading-5 text-ink-2">
                                 {localizedText.description}
                               </span>
-                              <span className="mt-1 block text-[10px] text-white/35 font-mono">
+                              <span className="mt-1 block text-[10px] text-ink-3 font-mono">
                                 {relativeTime(notification.createdAt)}
                               </span>
                             </span>
                             {!notification.isRead && (
-                              <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                              <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />
                             )}
                           </button>
                         );
@@ -544,151 +580,48 @@ export function Header({ activePage, onNavigate }: HeaderProps) {
               )}
             </div>
 
-            {/* Menu Avatar / Đăng nhập */}
-            {user ? (
-              <div className="relative">
+            {neoSingleBill && (
+              <div className="app-header__menu-anchor app-header__mobile-more">
                 <button
                   type="button"
-                  onClick={() => setIsAvatarMenuOpen((open) => !open)}
-                  className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-emerald-400/30 bg-emerald-500/15 text-sm font-bold text-emerald-300 transition hover:bg-emerald-500/25 cursor-pointer"
-                  aria-label={displayName}
+                  className="icon-btn border border-line"
+                  onClick={() => setIsMobileMoreOpen((open) => !open)}
+                  aria-label={t('primaryNavigation', locale)}
+                  title={t('primaryNavigation', locale)}
                   aria-haspopup="menu"
-                  aria-expanded={isAvatarMenuOpen}
+                  aria-expanded={isMobileMoreOpen}
                 >
-                  {avatarUrl ? (
-                    <img src={avatarUrl} alt={displayName} className="h-full w-full object-cover" />
-                  ) : (
-                    initials
-                  )}
+                  <MoreHorizontal className="h-[18px] w-[18px]" />
                 </button>
-
-                {isAvatarMenuOpen && (
-                  <>
-                    <button
-                      type="button"
-                      className="fixed inset-0 z-40 cursor-default"
-                      aria-label="Close menu"
-                      onClick={() => setIsAvatarMenuOpen(false)}
-                    />
-                    <div
-                      role="menu"
-                      className="absolute right-0 z-50 mt-3 w-72 overflow-hidden rounded-2xl border border-white/10 bg-[#0c1411] p-2 text-white shadow-2xl shadow-black/80"
-                    >
-                      <div className="border-b border-white/10 px-3 py-3">
-                        <p className="truncate text-sm font-semibold">{displayName}</p>
-                        <p className="mt-1 truncate text-xs text-white/50 font-mono">{user.email || copy.account}</p>
-                      </div>
-
-                      {/* Các mục điều hướng chính - Tiện ích trên mobile */}
-                      <div className="py-1">
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setIsAvatarMenuOpen(false);
-                            onNavigate('workspace');
-                          }}
-                          className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition cursor-pointer ${
-                            activePage === 'workspace'
-                              ? 'bg-emerald-500/15 text-emerald-400 font-bold'
-                              : 'text-white/80 hover:bg-white/5 hover:text-white'
-                          }`}
-                        >
-                          <Receipt className="h-4 w-4 text-emerald-400" />
-                          <span>{copy.workspace}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setIsAvatarMenuOpen(false);
-                            onNavigate('history');
-                          }}
-                          className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition cursor-pointer ${
-                            activePage === 'history'
-                              ? 'bg-emerald-500/15 text-emerald-400 font-bold'
-                              : 'text-white/80 hover:bg-white/5 hover:text-white'
-                          }`}
-                        >
-                          <FileText className="h-4 w-4 text-emerald-400" />
-                          <span>{copy.history}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setIsAvatarMenuOpen(false);
-                            onNavigate('groups');
-                          }}
-                          className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition cursor-pointer ${
-                            activePage === 'groups'
-                              ? 'bg-emerald-500/15 text-emerald-400 font-bold'
-                              : 'text-white/80 hover:bg-white/5 hover:text-white'
-                          }`}
-                        >
-                          <UserRound className="h-4 w-4 text-emerald-400" />
-                          <span>{copy.groups}</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setIsAvatarMenuOpen(false);
-                            onNavigate('analytics');
-                          }}
-                          className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition cursor-pointer ${
-                            activePage === 'analytics'
-                              ? 'bg-emerald-500/15 text-emerald-400 font-bold'
-                              : 'text-white/80 hover:bg-white/5 hover:text-white'
-                          }`}
-                        >
-                          <CreditCard className="h-4 w-4 text-emerald-400" />
-                          <span>{copy.analytics}</span>
-                        </button>
-                      </div>
-
-                      <div className="my-1 border-t border-white/10" />
-
-                      {/* Cài đặt Hồ sơ & Thanh toán */}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setIsAvatarMenuOpen(false);
-                          onNavigate('profile');
-                        }}
-                        className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium transition cursor-pointer ${
-                          activePage === 'profile'
-                            ? 'bg-emerald-500/15 text-emerald-400 font-bold'
-                            : 'text-white/80 hover:bg-white/5 hover:text-white'
-                        }`}
-                      >
-                        <User className="h-4 w-4 text-emerald-300" />
-                        <span>{copy.profile}</span>
+                {isMobileMoreOpen && (
+                  <div role="menu" className="app-header__dropdown app-header__dropdown--mobile-more p-2">
+                    {!currentBill.isSharedBill && onNewBill && (
+                      <button type="button" role="menuitem" className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium hover:bg-surface-2" onClick={() => { setIsMobileMoreOpen(false); onNewBill(); }}>
+                        <Plus className="h-4 w-4 text-accent" />
+                        <span>{SINGLE_BILL_COPY[locale].newBill}</span>
                       </button>
-
-                      <div className="my-1 border-t border-white/10" />
-
-                      {/* Nút Đăng xuất */}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setIsAvatarMenuOpen(false);
-                          void signOut();
-                        }}
-                        className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs text-rose-300 transition hover:bg-rose-400/10 cursor-pointer"
-                      >
-                        <LogOut className="h-4 w-4" />
-                        <span>{copy.signOut}</span>
-                      </button>
-                    </div>
-                  </>
+                    )}
+                    <button type="button" role="menuitem" className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium hover:bg-surface-2" onClick={() => { setIsMobileMoreOpen(false); onNavigate('profile'); }}>
+                      <User className="h-4 w-4 text-accent" />
+                      <span>{copy.profile}</span>
+                    </button>
+                  </div>
                 )}
               </div>
+            )}
+
+            {/* Avatar leads directly to Profile; account actions live there. */}
+            {user ? (
+              <button
+                type="button"
+                className="app-header__account-button"
+                title={copy.profile}
+                aria-label={copy.profile}
+                onClick={() => onNavigate('profile')}
+              >
+                <Avatar name={displayName} avatarUrl={avatarUrl} size="md" className="border-0" />
+                <span className="app-header__account-name">{displayName}</span>
+              </button>
             ) : (
               <button
                 type="button"

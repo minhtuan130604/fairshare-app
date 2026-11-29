@@ -1,3 +1,5 @@
+import { SecureDebtSettlementPanel } from './SecureDebtSettlementPanel';
+import { PrivateBillQrArchive } from './PrivateBillQrArchive';
 
 
 
@@ -16,11 +18,11 @@ import {
   ChevronDown,
   ChevronUp
 } from 'lucide-react';
-import { useBillStore } from '../../store/useBillStore';
+import { useBillStore, captureBillHydrationGuard, applyRemoteBillUpdate } from '../../store/useBillStore';
 import { calculateMemberBreakdowns, calculateTimelineBreakdowns, calculateSettlements } from '../../utils/calculations';
 import { formatCurrency } from '../../utils/formatters';
 import { motion } from 'framer-motion';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import { russiaBankDisplayName } from '../../constants/banks';
 
@@ -30,12 +32,16 @@ import { useLocale, t } from '../../hooks/useLocale';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { supabase } from '../../lib/supabase';
-import type { Member } from '../../types/bill';
+import { isBillReadOnly, type Member } from '../../types/bill';
 import { isValidUUID } from '../../utils/isValidUUID';
+import { getPreviewPaymentState, resolvePreviewViewer } from '../singleBill/previewState';
+import './DebtSettlementFlow.css';
 
 
 interface DebtSettlementFlowProps {
   onNavigate?: (page: string) => void;
+  workspaceSummary?: ReactNode;
+  showEmptyTimelineCard?: boolean;
 }
 
 interface ActiveQrData {
@@ -58,6 +64,33 @@ interface MissingInfoData {
   isMe: boolean;
 }
 
+// Deduplicate *concurrent* profile loads shared by mounted mobile and desktop
+// settlement views. No post-response cache of bank/QR details: each new view
+// can revalidate payment details after another user updates their profile.
+type SettlementProfileLookup = Record<string, any>;
+const settlementProfileRequests = new Map<string, Promise<SettlementProfileLookup>>();
+
+function getSettlementProfiles(ids: string[], viewerUserId: string): Promise<SettlementProfileLookup> {
+  if (!supabase || ids.length === 0) return Promise.resolve({});
+  const key = `${viewerUserId}|${ids.join(',')}`;
+  const prior = settlementProfileRequests.get(key);
+  if (prior) return prior;
+  const promise = Promise.resolve(supabase
+    .from('profiles')
+    .select('id, display_name, avatar_url, bank_name, account_number, account_holder, phone_number, russia_bank, russia_account_holder, russia_qr_url, custom_qr_url')
+    .in('id', ids))
+    .then(({ data, error }) => {
+      if (error) throw error;
+      return (data || []).reduce((lookup: SettlementProfileLookup, row: any) => {
+        lookup[row.id] = row;
+        return lookup;
+      }, {});
+    })
+    .finally(() => { settlementProfileRequests.delete(key); });
+  settlementProfileRequests.set(key, promise);
+  return promise;
+}
+
 function normalizeString(str: string): string {
   return (str || '')
     .normalize('NFD')
@@ -68,12 +101,14 @@ function normalizeString(str: string): string {
     .trim();
 }
 
-export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {}) {
+export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimelineCard = false }: DebtSettlementFlowProps = {}) {
+  const workspaceMode = workspaceSummary != null;
   const store = useBillStore() as any;
   const { currentBill } = store;
   const { user } = useAuthStore();
   const { profile } = useProfileStore();
   const { locale } = useLocale();
+  const isReceivedBill = isBillReadOnly(currentBill, user?.id);
 
   const updateTransferConfirmation = store.updateTransferConfirmation as
     | ((transferKey: string, role: 'payer' | 'receiver') => Promise<void>)
@@ -81,39 +116,29 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
 
   const [profileLookup, setProfileLookup] = useState<Record<string, any>>({});
 
-  // Shared bills chỉ lưu member snapshot. Nạp thêm profile theo userId/chủ bill để
-  // người xem khác vẫn thấy avatar và phương thức nhận tiền khi snapshot cũ thiếu dữ liệu.
+  // Only refresh for a different bill, membership identity, or auth user.
+  // Array references change frequently during bill editing; stable IDs don't.
+  const profileIdsKey = [
+    (currentBill as any)?.user_id,
+    ...(Array.isArray(currentBill?.members) ? currentBill.members : []),
+    ...(Array.isArray(currentBill?.timelineMembers) ? currentBill.timelineMembers : []),
+  ]
+    .map((entry: any) => typeof entry === 'string' ? entry : entry?.userId || entry?.user_id || entry?.id)
+    .filter((id: unknown): id is string => typeof id === 'string' && isValidUUID(id));
+  const profileIdentityKey = Array.from(new Set(profileIdsKey)).sort().join(',');
+
   useEffect(() => {
     let cancelled = false;
-    const billOwnerId = (currentBill as any)?.user_id;
-    const memberIds = [
-      ...(Array.isArray(currentBill?.members) ? currentBill.members : []),
-      ...(Array.isArray(currentBill?.timelineMembers) ? currentBill.timelineMembers : []),
-    ]
-      .map((member: any) => member.userId || member.user_id || member.id)
-      .filter((id): id is string => isValidUUID(id));
-    const ids = Array.from(new Set([billOwnerId, ...memberIds].filter((id): id is string => isValidUUID(id))));
-
+    const ids = profileIdentityKey ? profileIdentityKey.split(',') : [];
     if (!supabase || ids.length === 0) {
       setProfileLookup({});
       return () => { cancelled = true; };
     }
-
-    void supabase
-      .from('profiles')
-      .select('id, display_name, avatar_url, bank_name, account_number, account_holder, phone_number, russia_bank, russia_account_holder, russia_qr_url, custom_qr_url')
-      .in('id', ids)
-      .then(({ data, error }) => {
-        if (cancelled || error) return;
-        const next = (data || []).reduce((lookup: Record<string, any>, row: any) => {
-          lookup[row.id] = row;
-          return lookup;
-        }, {});
-        setProfileLookup(next);
-      });
-
+    void getSettlementProfiles(ids, user?.id || 'guest')
+      .then((next) => { if (!cancelled) setProfileLookup(next); })
+      .catch(() => { if (!cancelled) setProfileLookup({}); });
     return () => { cancelled = true; };
-  }, [currentBill?.id, currentBill?.user_id, currentBill?.members, currentBill?.timelineMembers]);
+  }, [currentBill?.id, profileIdentityKey, user?.id]);
 
   const [activeQr, setActiveQr] = useState<ActiveQrData | null>(null);
   const [missingInfoModal, setMissingInfoModal] = useState<MissingInfoData | null>(null);
@@ -121,6 +146,9 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
 
   // ID người xem được lưu theo từng hóa đơn; không dùng lại ID của hóa đơn trước.
   const [manualViewerId, setManualViewerId] = useState<string>('');
+  const [verifiedLegacyPayerId, setVerifiedLegacyPayerId] = useState<string>('');
+
+  useEffect(() => { setVerifiedLegacyPayerId(''); }, [currentBill?.id]);
 
   // Trạng thái thu gọn/mở rộng toàn bộ phần chuyển khoản.
   const [isSettlementSectionCollapsed, setIsSettlementSectionCollapsed] = useState(false);
@@ -140,10 +168,10 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
       const byName = Object.values(profileLookup).find(
         (candidate: any) => normalizeString(candidate.display_name || '') === normalizeString(member.name || '')
       );
-      const profileData = byId || (memberUserId === ownerId ? ownerProfile : byName);
+      const profileData = byId || (memberUserId === ownerId ? ownerProfile : (workspaceMode || isReceivedBill) ? undefined : byName);
       return profileData ? { ...member, ...profileData, id: member.id } : member;
     });
-  }, [currentBill?.id, currentBill?.members, currentBill?.timelineMembers, currentBill?.user_id, profileLookup]);
+  }, [currentBill?.id, currentBill?.members, currentBill?.timelineMembers, currentBill?.user_id, profileLookup, workspaceMode, isReceivedBill]);
 
   // Đọc lựa chọn đã lưu khi hóa đơn hiện tại được tải hoặc thay đổi.
   useEffect(() => {
@@ -159,13 +187,17 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
       setManualViewerId('');
     }
 
-    setIsSettlementSectionCollapsed(false);
-  }, [currentBill?.id]);
+    if (!workspaceMode) setIsSettlementSectionCollapsed(false);
+  }, [currentBill, user?.id, workspaceMode]);
 
   // Ưu tiên ID/email tài khoản đăng nhập.
   // Chỉ dùng tên khi khớp chính xác, tránh trường hợp tên "An"
   // khớp nhầm một phần tên "Tuân".
   const authenticatedViewerMember = useMemo(() => {
+    if (workspaceMode || isReceivedBill) {
+      const id = resolvePreviewViewer(displayMembers, user ?? undefined);
+      return displayMembers.find(member => member.id === id);
+    }
     const myId = user?.id;
     const myEmail = user?.email?.toLowerCase().trim();
 
@@ -201,19 +233,22 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
       const memberName = normalizeString(member.name || '');
 
       return Boolean(
-        myDisplayName &&
+        !workspaceMode && !isReceivedBill && myDisplayName &&
         memberName &&
         memberName === myDisplayName
       );
     });
   }, [
     displayMembers,
+    user,
     user?.id,
     user?.email,
     user?.user_metadata?.display_name,
     user?.user_metadata?.full_name,
     user?.user_metadata?.name,
     profile?.display_name,
+    workspaceMode,
+    isReceivedBill,
   ]);
 
   const manuallySelectedMember = useMemo(
@@ -223,7 +258,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
 
   // Tài khoản đã đăng nhập luôn được ưu tiên hơn ID cũ trong localStorage.
   const currentViewerMember =
-    authenticatedViewerMember || manuallySelectedMember;
+    authenticatedViewerMember || ((workspaceMode || isReceivedBill) && user ? undefined : manuallySelectedMember);
 
   const effectiveViewerId = currentViewerMember?.id || '';
 
@@ -287,7 +322,8 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
   // Tự lọc các khoản chuyển liên quan đến tài khoản đăng nhập
   // hoặc thành viên được người dùng nhận diện thủ công.
   const settlements = useMemo(() => {
-    if (!effectiveViewerId) return allSettlements;
+    if (workspaceMode || (!effectiveViewerId && !isReceivedBill)) return allSettlements;
+    if (isReceivedBill && !effectiveViewerId) return allSettlements;
 
     const filtered = allSettlements.filter(
       (settlement) =>
@@ -296,13 +332,15 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
     );
 
     return filtered.length > 0 ? filtered : allSettlements;
-  }, [allSettlements, effectiveViewerId]);
+  }, [allSettlements, effectiveViewerId, workspaceMode, isReceivedBill]);
 
   // Realtime đồng bộ xác nhận chuyển tiền.
   useEffect(() => {
     if (!currentBill?.id || !supabase) return;
 
     const client = supabase;
+    let active = true;
+    const canHydrate = captureBillHydrationGuard();
 
     const channelName =
       `realtime_bill_transfers_${currentBill.id}_${Math.random()
@@ -320,6 +358,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
           filter: `id=eq.${currentBill.id}`,
         },
         (payload: any) => {
+          if (!active || !canHydrate()) return;
           const rawData = payload.new?.data || payload.new || {};
 
           const newConfirmations =
@@ -336,7 +375,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
             : null;
 
           if (newConfirmations || newSettled) {
-            useBillStore.setState((state: any) => {
+            applyRemoteBillUpdate((state: any) => {
               if (
                 !state.currentBill ||
                 state.currentBill.id !== currentBill.id
@@ -372,6 +411,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
       .subscribe();
 
     return () => {
+      active = false;
       void client.removeChannel(channel);
     };
   }, [currentBill?.id]);
@@ -382,12 +422,15 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
     )}`;
 
   const settledKeys = useMemo(
-    () => new Set(
+    () => workspaceMode && currentBill
+      ? new Set<string>(allSettlements.filter(transfer => getPreviewPaymentState(currentBill, transfer) === 'confirmed')
+          .map(transfer => `${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`))
+      : new Set<string>(
       Array.isArray(currentBill?.settled_transfers)
         ? currentBill.settled_transfers
         : []
     ),
-    [currentBill?.settled_transfers]
+    [currentBill, allSettlements, workspaceMode]
   );
 
   const paidCount = settlements.filter((settlement) =>
@@ -396,6 +439,100 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
 
   const allPaid =
     settlements.length > 0 && paidCount === settlements.length;
+
+  const timelineViewerSummary = useMemo(() => {
+    if (workspaceMode || currentBill?.mode !== 'TIMELINE' || !effectiveViewerId) {
+      return null;
+    }
+
+    const pendingIncoming = allSettlements
+      .filter((transfer) => transfer.toMemberId === effectiveViewerId)
+      .filter((transfer) => !settledKeys.has(`${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`))
+      .reduce((sum, transfer) => sum + transfer.amount, 0);
+
+    const pendingOutgoing = allSettlements
+      .filter((transfer) => transfer.fromMemberId === effectiveViewerId)
+      .filter((transfer) => !settledKeys.has(`${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`))
+      .reduce((sum, transfer) => sum + transfer.amount, 0);
+
+    const incomingCount = allSettlements
+      .filter((transfer) => transfer.toMemberId === effectiveViewerId)
+      .filter((transfer) => !settledKeys.has(`${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`)).length;
+
+    const outgoingCount = allSettlements
+      .filter((transfer) => transfer.fromMemberId === effectiveViewerId)
+      .filter((transfer) => !settledKeys.has(`${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`)).length;
+
+    const copy = {
+      vi: {
+        receive: 'Bạn sẽ nhận',
+        pay: 'Bạn sẽ trả',
+        even: 'Bạn đã cân bằng',
+        receiveHint: 'Người chuyển khoản sẽ báo thanh toán, bạn chỉ cần xác nhận khi đã nhận tiền.',
+        payHint: 'Sau khi chuyển tiền, hãy báo đã thanh toán để người nhận xác nhận.',
+        evenHint: 'Hiện chưa có khoản chuyển tiền nào dành cho bạn.',
+        transfers: 'giao dịch',
+      },
+      en: {
+        receive: 'You will receive',
+        pay: 'You will pay',
+        even: 'You are settled',
+        receiveHint: 'Payers can report payment; confirm after the money reaches you.',
+        payHint: 'After transferring, mark it as paid so the recipient can confirm it.',
+        evenHint: 'There are no pending transfers assigned to you right now.',
+        transfers: 'transfers',
+      },
+      ru: {
+        receive: 'Вы получите',
+        pay: 'Вы заплатите',
+        even: 'Баланс закрыт',
+        receiveHint: 'Плательщик отметит перевод, а вы подтвердите его после поступления денег.',
+        payHint: 'После перевода отметьте оплату, чтобы получатель смог подтвердить поступление.',
+        evenHint: 'Сейчас для вас нет ожидающих переводов.',
+        transfers: 'переводов',
+      },
+      zh: {
+        receive: '您将收到',
+        pay: '您将支付',
+        even: '您已结清',
+        receiveHint: '付款人可先标记为已付款，到账后您再确认收款。',
+        payHint: '转账后请标记为已付款，收款人随后可以确认。',
+        evenHint: '当前没有分配给您的待处理转账。',
+        transfers: '笔转账',
+      },
+    }[locale];
+
+    if (pendingIncoming > 0) {
+      return {
+        tone: 'receive' as const,
+        title: copy.receive,
+        amount: pendingIncoming,
+        hint: copy.receiveHint,
+        count: incomingCount,
+        countLabel: copy.transfers,
+      };
+    }
+
+    if (pendingOutgoing > 0) {
+      return {
+        tone: 'pay' as const,
+        title: copy.pay,
+        amount: pendingOutgoing,
+        hint: copy.payHint,
+        count: outgoingCount,
+        countLabel: copy.transfers,
+      };
+    }
+
+    return {
+      tone: 'even' as const,
+      title: copy.even,
+      amount: 0,
+      hint: copy.evenHint,
+      count: 0,
+      countLabel: copy.transfers,
+    };
+  }, [workspaceMode, currentBill?.mode, effectiveViewerId, allSettlements, settledKeys, locale]);
 
   const [hasTriggeredConfetti, setHasTriggeredConfetti] = useState(false);
 
@@ -462,11 +599,16 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
 
         let targetReceiverUserId: string | null = null;
 
-        if (toMember?.id && toMember.id.length > 20) {
+        if (workspaceMode) {
+          // Recipient display data is enriched from profiles by exact ID only in this mode.
+          const identity = toMember as (Member & { userId?: string; user_id?: string }) | undefined;
+          const id = identity?.userId || identity?.user_id || identity?.id;
+          if (id && isValidUUID(id)) targetReceiverUserId = id;
+        } else if (toMember?.id && toMember.id.length > 20) {
           targetReceiverUserId = toMember.id;
         }
 
-        if (!targetReceiverUserId && toMember?.name) {
+        if (!workspaceMode && !targetReceiverUserId && toMember?.name) {
           const { data: matchedProfiles } = await supabase
             .from('profiles')
             .select('id, display_name')
@@ -479,7 +621,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
         }
 
         if (
-          !targetReceiverUserId &&
+          !workspaceMode && !targetReceiverUserId &&
           (currentBill as any).user_id
         ) {
           targetReceiverUserId = (currentBill as any).user_id;
@@ -513,9 +655,145 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
 
   if (!currentBill) return null;
 
+  // Legacy Timeline bills may contain payer/item IDs no longer present in members.
+  // Refuse to call the secure ledger RPC with an invalid financial document.
+  // Do not assume that bill.paidByMemberId is the original expense payer.
+  type LegacyExpense = {
+    id: string;
+    payerId: string;
+    participantIds?: string[];
+    items?: Array<{ assignedMemberIds?: string[] }>;
+  };
+  const activeTimelineMembers: Member[] = currentBill.mode === 'TIMELINE'
+    ? ((currentBill.timelineMembers?.length ? currentBill.timelineMembers : currentBill.members) ?? [])
+    : [];
+  const activeTimelineIds = new Set<string>(activeTimelineMembers.map(member => member.id));
+  const legacyExpenses: LegacyExpense[] = currentBill.mode === 'TIMELINE'
+    ? (currentBill.expenses ?? [])
+    : [];
+  const brokenExpenses = legacyExpenses.filter(expense =>
+    !activeTimelineIds.has(expense.payerId) ||
+    (expense.participantIds ?? []).some(id => !activeTimelineIds.has(id)) ||
+    (expense.items ?? []).some(item =>
+      (item.assignedMemberIds ?? []).some(id => !activeTimelineIds.has(id)))
+  );
+  const firstBrokenPayer = legacyExpenses.find(
+    expense => !activeTimelineIds.has(expense.payerId)
+  );
+  const legacyDocumentInvalid = brokenExpenses.length > 0;
+
+  // P10.2M: verified server ledger for authenticated users.
+  // Do not fall back to the legacy writer on RPC errors.
+  if (supabase && user?.id) {
+    return (
+      <>
+        {workspaceSummary}
+        {legacyDocumentInvalid ? (
+          <section className="card p-4 space-y-3" role="status">
+            <p className="text-sm font-semibold text-amber-700 dark:text-amber-300">
+              {locale === 'vi' ? 'Hóa đơn cũ có ID người ứng tiền hoặc người chia món không hợp lệ.'
+                : locale === 'ru' ? 'В старом счёте некорректные ID плательщика или участников.'
+                : locale === 'zh' ? '旧账单中的付款人或分摊成员 ID 无效。'
+                : 'Legacy bill has invalid payer or item-assignment IDs.'}
+            </p>
+            <p className="text-xs text-ink-3">
+              {locale === 'vi' ? 'Tạm ngừng gọi Payment Ledger để tránh lỗi 400. Không tự động thay người trả trước hoặc phân bổ các món.'
+                : locale === 'ru' ? 'Запросы Payment Ledger приостановлены. Плательщик и распределение позиций не изменяются автоматически.'
+                : locale === 'zh' ? '已暂停 Payment Ledger 请求；不会自动修改付款人或分摊。'
+                : 'Payment Ledger requests paused. No automatic changes to payer or item allocations.'}
+            </p>
+            {firstBrokenPayer && !isReceivedBill && (
+              <div className="space-y-2">
+                <label className="block text-sm font-medium" htmlFor="legacy-expense-payer">
+                  {locale === 'vi' ? 'Xác nhận người thực sự ứng tiền cho chặng cũ'
+                    : locale === 'ru' ? 'Подтвердите фактического плательщика этапа'
+                    : locale === 'zh' ? '确认此笔支出的实际付款人'
+                    : 'Confirm who actually paid for this expense'}
+                </label>
+                <select
+                  id="legacy-expense-payer"
+                  className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm"
+                  value={verifiedLegacyPayerId}
+                  onChange={event => setVerifiedLegacyPayerId(event.target.value)}
+                >
+                  <option value="">{locale === 'vi' ? 'Chọn người ứng tiền' : 'Select payer'}</option>
+                  {activeTimelineMembers.map(member => (
+                    <option key={member.id} value={member.id}>{member.name}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="rounded-lg border border-line px-3 py-2 text-sm font-semibold"
+                  disabled={!verifiedLegacyPayerId}
+                  onClick={() => {
+                    if (!verifiedLegacyPayerId || !activeTimelineIds.has(verifiedLegacyPayerId)) return;
+                    if ((currentBill.settled_transfers ?? []).length > 0 ||
+                        Object.values(
+                          (currentBill.transfer_confirmations ?? {}) as Record<string, {
+                            payerConfirmed?: boolean;
+                            receiverConfirmed?: boolean;
+                          }>
+                        ).some(record => record.payerConfirmed || record.receiverConfirmed)) return;
+                    const selectedName = activeTimelineMembers.find(m => m.id === verifiedLegacyPayerId)?.name ?? '';
+                    const message = locale === 'vi'
+                      ? `Xác nhận ${selectedName} thực sự ứng tiền cho chặng này? Việc này thay đổi dữ liệu tài chính và lưu lên cloud. Các món bị lỗi sẽ không tự sửa.`
+                      : `Confirm ${selectedName} actually paid? This updates and saves financial data; item allocations remain unchanged.`;
+                    if (!window.confirm(message)) return;
+                    store.updateExpense(firstBrokenPayer.id, { payerId: verifiedLegacyPayerId });
+                    setVerifiedLegacyPayerId('');
+                  }}
+                >
+                  {locale === 'vi' ? 'Lưu người ứng tiền đã xác nhận' : 'Save confirmed payer'}
+                </button>
+              </div>
+            )}
+            <p className="text-xs text-ink-3">
+              {locale === 'vi' ? 'Nếu món vẫn dùng ID cũ, hãy kiểm tra và sửa phân bổ từng món trước khi bật lại thanh toán.'
+                : 'Review and repair legacy item allocations before enabling payments.'}
+            </p>
+          </section>
+        ) : allSettlements.length > 0 ? (
+          <SecureDebtSettlementPanel
+            key={`${currentBill.id}:${user.id}`}
+            bill={currentBill}
+            locale={locale}
+            profileLookup={profileLookup}
+          />
+        ) : showEmptyTimelineCard && currentBill.mode === 'TIMELINE' ? (
+          <section className="card p-5 space-y-3 settlement-neo group-bills-empty-settlement" aria-label={t('settlementTitle', locale)}>
+            <h2 className="text-base font-semibold">{t('settlementTitle', locale)}</h2>
+            <p className="text-sm text-ink-3">
+              {locale === 'vi'
+                ? 'Thêm món vào các chặng, chọn người ứng tiền và phân chia món để xem các khoản cần chuyển.'
+                : locale === 'ru'
+                ? 'Добавьте позиции, укажите плательщика и распределите расходы, чтобы увидеть переводы.'
+                : locale === 'zh'
+                ? '在各阶段添加项目，指定付款人并分摊费用后，即可查看转账。'
+                : 'Add items to expenses, select who paid and assign shares to see transfers.'}
+            </p>
+          </section>
+        ) : null}
+        <PrivateBillQrArchive bill={currentBill} locale={locale} />
+      </>
+    );
+  }
+
+
   if (settlements.length === 0) {
     return (
       <section className="card p-5">
+        {workspaceSummary}
+        {isReceivedBill && (
+          <p role="status" className="text-xs text-ink-2 rounded-lg border border-line p-3">
+            {locale === 'vi'
+              ? 'Bạn có thể xem các khoản chuyển. Báo chuyển khoản trên hóa đơn được chia sẻ chỉ được mở sau khi xác minh tài khoản và bật xác nhận an toàn phía máy chủ.'
+              : locale === 'ru'
+              ? 'Переводы доступны для просмотра. Отметка оплаты будет включена после проверки аккаунта и безопасного подтверждения на сервере.'
+              : locale === 'zh'
+              ? '可以查看转账。验证账户并启用服务器端安全确认后才能报告付款。'
+              : 'Transfers are viewable. Reporting payments will be enabled after verified identity and secure server-side confirmation.'}
+          </p>
+        )}
         <h2 className="text-base font-semibold">
           {t('settlementTitle', locale)}
         </h2>
@@ -558,12 +836,12 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
           (recipient as any).userId === myId)) ||
         (myEmail &&
           (recipient as any).email?.toLowerCase().trim() === myEmail) ||
-        (myDisplayName && rName === myDisplayName)
+        (!workspaceMode && !isReceivedBill && myDisplayName && rName === myDisplayName)
     );
 
     // Nếu người nhận chính là tài khoản đang đăng nhập,
     // lấy thông tin trực tiếp từ profile store.
-    if (isRecipientCurrentAuthUser && profile) {
+    if (isRecipientCurrentAuthUser && profile && (!workspaceMode || profile.id === user?.id)) {
       return {
         bankName: profile.bank_name ?? '',
         accountNumber: profile.account_number ?? '',
@@ -639,7 +917,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
 
   return (
     <>
-      <section className="card p-5 space-y-4">
+      <section className={`card p-5 space-y-4 settlement-neo${workspaceSummary != null ? " settlement-workspace" : ""}`}>
 
         {/* TIÊU ĐỀ + NÚT THU GỌN / MỞ RỘNG */}
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -730,6 +1008,45 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
           </div>
         </div>
 
+        {allPaid && (
+          <div role="status" aria-live="polite" className="settlement-p258-complete">
+            <span className="settlement-p258-complete__art" aria-hidden="true">
+              <CheckCircle2 size={38} />
+              <img src="/mascots/pip-settled-light.png" alt="" className="settlement-p258-complete__light" onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
+              <img src="/mascots/pip-settled-dark.png" alt="" className="settlement-p258-complete__dark" onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
+            </span>
+            <span className="settlement-p258-complete__copy">
+              <strong>{locale === 'vi' ? 'Đã đánh dấu hoàn tất!' : locale === 'ru' ? 'Все переводы отмечены завершёнными!' : locale === 'zh' ? '所有转账已标记为完成！' : 'All transfers marked complete!'}</strong>
+              <small>{locale === 'vi' ? 'Mọi khoản trong hóa đơn này đã được đánh dấu xác nhận. Đây không phải xác nhận từ ngân hàng.' : locale === 'ru' ? 'Все переводы отмечены подтверждёнными в приложении, но не проверены банком.' : locale === 'zh' ? '账单中的转账已在应用内标记确认，尚未经过银行核实。' : 'All bill transfers were marked confirmed in the app. This is not bank verification.'}</small>
+            </span>
+          </div>
+        )}
+        {workspaceSummary}
+        {isReceivedBill && (
+          <p role="status" className="text-xs text-ink-2 rounded-lg border border-line p-3">
+            {locale === 'vi'
+              ? 'Bạn có thể xem các khoản chuyển. Báo chuyển khoản trên hóa đơn được chia sẻ chỉ được mở sau khi xác minh tài khoản và bật xác nhận an toàn phía máy chủ.'
+              : locale === 'ru'
+              ? 'Переводы доступны для просмотра. Отметка оплаты будет включена после проверки аккаунта и безопасного подтверждения на сервере.'
+              : locale === 'zh'
+              ? '可以查看转账。验证账户并启用服务器端安全确认后才能报告付款。'
+              : 'Transfers are viewable. Reporting payments will be enabled after verified identity and secure server-side confirmation.'}
+          </p>
+        )}
+        {timelineViewerSummary && (
+          <div className={`settlement-viewer-summary settlement-viewer-summary--${timelineViewerSummary.tone}`}>
+            <div className="settlement-viewer-summary__head">
+              <span className="settlement-viewer-summary__title">{timelineViewerSummary.title}</span>
+              <span className="settlement-viewer-summary__badge">{timelineViewerSummary.count} {timelineViewerSummary.countLabel}</span>
+            </div>
+            <div className="settlement-viewer-summary__amount num">
+              {timelineViewerSummary.amount > 0
+                ? formatCurrency(timelineViewerSummary.amount, currency)
+                : (locale === 'vi' ? 'Không có' : locale === 'ru' ? 'Нет переводов' : locale === 'zh' ? '暂无转账' : 'No transfers')}
+            </div>
+            <p className="settlement-viewer-summary__hint">{timelineViewerSummary.hint}</p>
+          </div>
+        )}
         {/* TOÀN BỘ NỘI DUNG CHUYỂN KHOẢN */}
         <div
           id="settlements-content"
@@ -739,7 +1056,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
 
           {/* THANH TIẾN ĐỘ */}
           <div
-            className="h-1.5 bg-surface-2 rounded-full overflow-hidden"
+            className="h-1.5 bg-surface-2 rounded-full overflow-hidden settlement-neo-progress"
             aria-hidden="true"
           >
             <motion.div
@@ -756,7 +1073,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
           </div>
 
           {/* DANH SÁCH CÁC KHOẢN CHUYỂN */}
-          <ul className="space-y-2">
+          <ul className="space-y-2 settlement-neo-list">
             {settlements.map((settlement) => {
               const key = keyOf(settlement);
 
@@ -790,12 +1107,12 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
               const isBillOwner =
                 (currentBill as any).user_id === user?.id;
 
-              const canConfirmReceived = !isPayer && (isReceiver || isBillOwner);
+              const canConfirmReceived = !isReceivedBill && !isPayer && (isReceiver || (!workspaceMode && isBillOwner));
 
               return (
                 <li
                   key={key}
-                  className={`rounded-xl border border-line bg-surface-2/60 p-3 transition-colors space-y-2.5 overflow-hidden ${
+                  className={`rounded-xl border border-line bg-surface-2/60 p-3 transition-colors space-y-2.5 overflow-hidden settlement-neo-transfer ${isSettled ? "settlement-neo-transfer--confirmed" : isPendingReport ? "settlement-neo-transfer--reported" : "settlement-neo-transfer--pending"} ${
                     isSettled ? 'opacity-60' : ''
                   }`}
                 >
@@ -803,10 +1120,10 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
                   {/* THÔNG TIN NGƯỜI CHUYỂN VÀ NGƯỜI NHẬN */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
 
-                    <div className="flex items-center gap-2 min-w-0 flex-1 basis-full sm:basis-auto">
+                    <div className="settlement-people-line flex items-center gap-2 min-w-0 flex-1 basis-full sm:basis-auto">
 
                       {/* NGƯỜI CHUYỂN */}
-                      <div className="flex items-center gap-1.5 min-w-0 max-w-[38%] shrink-0">
+                      <div className="settlement-from flex items-center gap-1.5 min-w-0 max-w-[38%] shrink-0">
                         <Avatar
                           member={from}
                           size="sm"
@@ -819,7 +1136,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
                       </div>
 
                       {/* SỐ TIỀN */}
-                      <div className="flex flex-col items-center shrink-0 px-1">
+                      <div className="settlement-amount flex flex-col items-center shrink-0 px-1">
                         <span
                           className={`text-xs font-semibold num whitespace-nowrap ${
                             isSettled
@@ -837,7 +1154,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
                       </div>
 
                       {/* NGƯỜI NHẬN */}
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <div className="settlement-to flex items-center gap-1.5 min-w-0 flex-1">
                         <Avatar
                           member={to}
                           size="sm"
@@ -851,7 +1168,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
                     </div>
 
                     {/* NHẬN DIỆN THỦ CÔNG NẾU CHƯA XÁC ĐỊNH ĐƯỢC */}
-                    {!effectiveViewerId && (
+                    {!effectiveViewerId && !isReceivedBill && (!workspaceMode || !user) && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1026,7 +1343,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
                       )}
 
                       {/* NÚT BÁO ĐÃ CHUYỂN TIỀN */}
-                      {isPayer && !isSettled && updateTransferConfirmation &&
+                      {isPayer && !isReceivedBill && !isSettled && updateTransferConfirmation &&
                         (
                           !confirmation.receiverConfirmed ||
                           (isPayer && confirmation.receiverConfirmed)
@@ -1199,7 +1516,7 @@ export function DebtSettlementFlow({ onNavigate }: DebtSettlementFlowProps = {})
       {/* MODAL QR CODE */}
       {activeQr && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-surface border border-line rounded-2xl p-5 max-w-xs sm:max-w-sm w-full space-y-4 text-center relative shadow-2xl">
+          <div className="bg-surface border border-line rounded-2xl p-5 max-w-xs sm:max-w-sm w-full space-y-4 text-center relative shadow-2xl settlement-neo-qr-dialog">
 
             <button
               type="button"

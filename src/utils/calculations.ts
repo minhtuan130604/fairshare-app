@@ -15,12 +15,14 @@ export function calculateSingleExpenseBreakdown(
   const participants = Array.isArray(expense.participantIds) ? expense.participantIds : [];
   const subtotal = items.reduce((sum, item) => sum + (Number(item?.price) || 0) * (Number(item?.quantity) || 0), 0);
   const totalTip = subtotal * ((Number(expense.tipPercent) || 0) / 100);
-  const totalTax = (subtotal + totalTip) * ((Number(expense.taxPercent) || 0) / 100);
+  const totalTax = subtotal * ((Number(expense.taxPercent) || 0) / 100);
 
   return members.map((member) => {
     let memberSubtotal = 0;
     for (const item of items) {
-      const assignedIds = Array.isArray(item.assignedMemberIds) && item.assignedMemberIds.length > 0
+      // An explicit empty list means "not assigned", not "share with everyone".
+      // Only older snapshots where the field is absent use expense participants.
+      const assignedIds = Array.isArray(item.assignedMemberIds)
         ? item.assignedMemberIds
         : participants;
       if (assignedIds.includes(member.id) && assignedIds.length > 0) {
@@ -45,10 +47,32 @@ export function calculateSingleExpenseBreakdown(
 }
 
 function getAllBillMembers(bill: BillSession): Member[] {
-  return [
-    ...(Array.isArray(bill.members) ? bill.members : []),
-    ...(Array.isArray(bill.timelineMembers) ? bill.timelineMembers : []),
-  ].filter((member, index, list) => list.findIndex((candidate) => candidate.id === member.id) === index);
+  const membersById = new Map<string, Member>();
+  const addMember = (member: Member) => {
+    if (!membersById.has(member.id)) membersById.set(member.id, member);
+  };
+
+  for (const member of Array.isArray(bill.members) ? bill.members : []) addMember(member);
+  for (const member of Array.isArray(bill.timelineMembers) ? bill.timelineMembers : []) addMember(member);
+
+  if (bill.mode === 'TIMELINE') {
+    for (const expense of Array.isArray(bill.expenses) ? bill.expenses : []) {
+      for (const item of Array.isArray(expense.items) ? expense.items : []) {
+        // Participants alone are not proof someone owes money. Missing legacy
+        // assignments can still fall back to the stage participants.
+        const chargedIds = Array.isArray(item.assignedMemberIds)
+          ? item.assignedMemberIds
+          : (Array.isArray(expense.participantIds) ? expense.participantIds : []);
+        for (const memberId of chargedIds) {
+          if (!membersById.has(memberId)) {
+            membersById.set(memberId, { id: memberId, name: memberId, avatarColor: '' });
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(membersById.values());
 }
 
 /** Aggregate all timeline expenses into one breakdown per member. */
@@ -96,7 +120,7 @@ export function calculateBillTotals(bill: BillSession): {
       result.subtotal += subtotal;
       const tip = subtotal * ((Number(expense.tipPercent) || 0) / 100);
       result.tip += tip;
-      result.tax += (subtotal + tip) * ((Number(expense.taxPercent) || 0) / 100);
+      result.tax += subtotal * ((Number(expense.taxPercent) || 0) / 100);
       result.itemCount += Array.isArray(expense.items) ? expense.items.length : 0;
       return result;
     }, { subtotal: 0, tax: 0, tip: 0, itemCount: 0 });
@@ -109,7 +133,7 @@ export function calculateBillTotals(bill: BillSession): {
     0,
   );
   const tip = subtotal * ((Number(bill.tipPercent) || 0) / 100);
-  const tax = (subtotal + tip) * ((Number(bill.taxPercent) || 0) / 100);
+  const tax = subtotal * ((Number(bill.taxPercent) || 0) / 100);
   return { subtotal, tax, tip, total: subtotal + tax + tip, itemCount: items.length };
 }
 
@@ -169,7 +193,7 @@ export function calculateMemberBreakdowns(bill: BillSession | null | undefined):
     // Calculate proportional tax and tip
     const proportion = memberSubtotal / billSubtotal;
     const totalTip = billSubtotal * (tipPercent / 100);
-    const totalTax = (billSubtotal + totalTip) * (taxPercent / 100);
+    const totalTax = billSubtotal * (taxPercent / 100);
 
     const memberTax = totalTax * proportion;
     const memberTip = totalTip * proportion;

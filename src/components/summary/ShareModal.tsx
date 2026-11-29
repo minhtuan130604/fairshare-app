@@ -1,18 +1,57 @@
 
 
 
-import { Download, Check, Users, QrCode, Smartphone, Share2 } from 'lucide-react';
+import { Download, Check, QrCode, Smartphone, Share2, Link2, Image, FileSpreadsheet, ShieldCheck, AlertCircle } from 'lucide-react';
 import { exportBillToCsv } from '../../utils/exportCsv';
 import { useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
-import { calculateMemberBreakdowns, calculateSettlements } from '../../utils/calculations';
+import { useProfileStore } from '../../store/useProfileStore';
+import { isValidUUID } from '../../utils/isValidUUID';
+import { calculateMemberBreakdowns, calculateSettlements, calculateBillTotals } from '../../utils/calculations';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { Modal } from '../ui/Modal';
 import { useState, useRef } from 'react';
 import { toPng } from 'html-to-image';
 import { useLocale, t } from '../../hooks/useLocale';
-import { ShareToFriendsModal } from './ShareToFriendsModal';
-import { Avatar } from '../ui/Avatar';
+import { ShareRecipientPicker } from './ShareRecipientPicker';
+import { findUnknownAssignmentIds, findUnknownPayerIds } from '../../utils/sharePreviewAudit';
+import { TimelineAssignmentRepair } from './TimelineAssignmentRepair';
+import './ShareModal.css';
+
+const SHARE_COPY = {
+  vi: {
+    title: 'Chia sẻ & Xuất hóa đơn', eyebrow: 'HÓA ĐƠN ĐỂ CHIA SẺ', intro: 'Chia sẻ dễ dàng. Cùng nhau rõ ràng.',
+    shareWith: 'CHIA SẺ VỚI', friendsTitle: 'Mời bạn bè trong FairShare', friendsHint: 'Chọn người nhận và quản lý quyền trong bước tiếp theo.',
+    linkLabel: 'LINK CHIA SẺ', linkTitle: 'Chia sẻ bên ngoài FairShare', linkHint: 'Sử dụng link để gửi hóa đơn qua ứng dụng khác.', linkAction: 'Chia sẻ / Sao chép link',
+    exportLabel: 'XUẤT DỮ LIỆU', png: 'Ảnh hóa đơn · PNG', pngHint: 'Lưu bản tóm tắt trực quan', sheet: 'Bảng Excel · XLS', sheetHint: 'Xuất dữ liệu các khoản chi',
+    preview: 'XEM TRƯỚC HÓA ĐƠN', privacy: 'Người nhận chỉ được xem; không tự trở thành thành viên chia tiền.', memberLabel: 'Xem chi tiết của thành viên',
+    friendsTab: 'Bạn bè', groupsTab: 'Nhóm', linkTab: 'Liên kết', groupsHint: 'Chọn nhóm để chọn bạn bè trong nhóm.', reviewAssignments: 'Một số món đang tham chiếu thành viên không còn trong danh sách. Hãy kiểm tra phần phân chia trước khi chia sẻ.', exportError: 'Không thể xuất PNG. Hãy kiểm tra Console hoặc thử lại.', exportFallback: 'PNG đã được lưu không kèm hình QR ngoài ứng dụng.', missingMember: 'Thành viên chưa xác định', recipientLabel: 'Người nhận',
+  },
+  en: {
+    title: 'Share & Export', eyebrow: 'BILL TO SHARE', intro: 'Share clearly. Settle simply.',
+    shareWith: 'SHARE WITH', friendsTitle: 'Invite friends on FairShare', friendsHint: 'Choose recipients and manage access in the next step.',
+    linkLabel: 'SHAREABLE LINK', linkTitle: 'Share outside FairShare', linkHint: 'Use a link to send this bill through another app.', linkAction: 'Share / Copy link',
+    exportLabel: 'EXPORT', png: 'Receipt image · PNG', pngHint: 'Save a visual summary', sheet: 'Excel table · XLS', sheetHint: 'Export itemized expenses',
+    preview: 'RECEIPT PREVIEW', privacy: 'Recipients can view but do not become bill participants.', memberLabel: 'Preview member details',
+    friendsTab: 'Friends', groupsTab: 'Groups', linkTab: 'Link', groupsHint: 'Choose a group, then select connected friends.', reviewAssignments: 'Some items refer to members missing from the bill. Review item assignments before sharing.', exportError: 'PNG export failed. Check the Console or try again.', exportFallback: 'PNG saved without externally hosted QR images.', missingMember: 'Unknown member', recipientLabel: 'Recipient',
+  },
+  ru: {
+    title: 'Поделиться и экспорт', eyebrow: 'СЧЁТ ДЛЯ ОТПРАВКИ', intro: 'Делитесь проще. Рассчитывайтесь честно.',
+    shareWith: 'ПОДЕЛИТЬСЯ С', friendsTitle: 'Пригласить друзей FairShare', friendsHint: 'Выберите получателей и настройте доступ на следующем шаге.',
+    linkLabel: 'ССЫЛКА', linkTitle: 'Поделиться вне FairShare', linkHint: 'Отправьте ссылку через любое приложение.', linkAction: 'Поделиться / Копировать',
+    exportLabel: 'ЭКСПОРТ', png: 'Чек · PNG', pngHint: 'Визуальная сводка', sheet: 'Таблица Excel · XLS', sheetHint: 'Детализация расходов',
+    preview: 'ПРЕДПРОСМОТР ЧЕКА', privacy: 'Получатели могут просматривать счёт, но не становятся участниками.', memberLabel: 'Просмотр данных участника',
+    friendsTab: 'Друзья', groupsTab: 'Группы', linkTab: 'Ссылка', groupsHint: 'Выберите группу, затем друзей из неё.', reviewAssignments: 'Некоторые позиции ссылаются на участников, которых нет в списке. Проверьте распределение перед отправкой.', exportError: 'Не удалось экспортировать PNG. Проверьте консоль или повторите.', exportFallback: 'PNG сохранён без внешних QR-изображений.', missingMember: 'Неизвестный участник', recipientLabel: 'Получатель',
+  },
+  zh: {
+    title: '分享与导出', eyebrow: '要分享的账单', intro: '分享更简单，分账更清晰。',
+    shareWith: '分享对象', friendsTitle: '邀请 FairShare 好友', friendsHint: '在下一步选择接收者并管理访问权限。',
+    linkLabel: '分享链接', linkTitle: '分享至 FairShare 外部', linkHint: '通过其他应用发送账单链接。', linkAction: '分享 / 复制链接',
+    exportLabel: '导出', png: '账单图片 · PNG', pngHint: '保存可视化摘要', sheet: 'Excel 表格 · XLS', sheetHint: '导出详细费用',
+    preview: '账单预览', privacy: '接收者可以查看，但不会自动成为分账成员。', memberLabel: '查看成员明细',
+    friendsTab: '好友', groupsTab: '群组', linkTab: '链接', groupsHint: '选择群组，然后选择已添加的好友。', reviewAssignments: '部分项目包含已不在账单成员列表中的 ID。请先检查分配情况。', exportError: 'PNG 导出失败，请重试或查看控制台。', exportFallback: 'PNG 已保存，未包含外部 QR 图片。', missingMember: '未知成员', recipientLabel: '收款人',
+  },
+} as const;
 
 interface ShareModalProps {
   isOpen: boolean;
@@ -20,13 +59,14 @@ interface ShareModalProps {
 }
 
 export function ShareModal({ isOpen, onClose }: ShareModalProps) {
-  const { currentBill } = useBillStore();
-  const { user } = useAuthStore();
+  const { currentBill, savedGroups } = useBillStore();
+  const authUserId = useAuthStore(state => state.user?.id);
+  const accountProfile = useProfileStore(state => state.profile);
   const { locale } = useLocale();
+  const shareCopy = SHARE_COPY[locale];
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [isShareFriendsOpen, setIsShareFriendsOpen] = useState(false);
-  const [selectedMemberId, setSelectedMemberId] = useState<string>('');
+  const [exportNotice, setExportNotice] = useState('');
   
   const receiptRef = useRef<HTMLDivElement>(null);
 
@@ -44,42 +84,67 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
     ...(Array.isArray(currentBill.timelineMembers) ? currentBill.timelineMembers : []),
   ].filter((member, index, list) => list.findIndex((candidate) => candidate.id === member.id) === index);
   
-  const billSubtotal = currentBill.mode === 'TIMELINE'
-    ? expenses.reduce((sum, expense) => sum + expense.items.reduce((subtotal, item) => subtotal + item.price * item.quantity, 0), 0)
-    : currentBill.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-
-  const totalTax = currentBill.mode === 'TIMELINE'
-    ? expenses.reduce((sum, expense) => {
-        const subtotal = expense.items.reduce((value, item) => value + item.price * item.quantity, 0);
-        return sum + (subtotal * (expense.taxPercent || 0)) / 100;
-      }, 0)
-    : (billSubtotal * (currentBill.taxPercent || 0)) / 100;
-
-  const totalTip = currentBill.mode === 'TIMELINE'
-    ? expenses.reduce((sum, expense) => {
-        const subtotal = expense.items.reduce((value, item) => value + item.price * item.quantity, 0);
-        return sum + (subtotal * (expense.tipPercent || 0)) / 100;
-      }, 0)
-    : (billSubtotal * (currentBill.tipPercent || 0)) / 100;
-
-  const grandTotal = billSubtotal + totalTax + totalTip;
-  const payableBreakdowns = breakdowns.filter((breakdown) => breakdown.totalOwed > 0);
-  const activeBreakdown = payableBreakdowns.find((breakdown) => breakdown.memberId === selectedMemberId) ?? payableBreakdowns[0];
-  const activeMember = members.find((member) => member.id === activeBreakdown?.memberId);
-  const personAmount = activeBreakdown?.totalOwed ?? 0;
-
-  const hasVietQrAccount = Boolean(activeMember?.bank_name && activeMember?.account_number);
-  const dynamicVietQrUrl = hasVietQrAccount && activeMember
-    ? `https://img.vietqr.io/image/${activeMember.bank_name}-${activeMember.account_number}-compact2.png?amount=${Math.round(personAmount)}&addInfo=${encodeURIComponent(currentBill.title || 'FairShare')}&accountName=${encodeURIComponent(activeMember.account_holder || '')}`
+  const unknownAssignments = findUnknownAssignmentIds(currentBill);
+  const unknownPayers = findUnknownPayerIds(currentBill);
+  const unassignedItems = currentBill.mode === 'TIMELINE'
+    ? expenses.reduce((count, expense) => count + expense.items.filter(item => Array.isArray(item.assignedMemberIds) && item.assignedMemberIds.length === 0).length, 0)
+    : (currentBill.items || []).filter(item => !item.assignedMemberIds?.length).length;
+  const unknownPayerNotice = {
+    vi: 'Có khoản chi có người trả tiền không nằm trong danh sách thành viên. Hãy xác minh người trả tiền trước khi dùng kết quả thanh toán.',
+    en: 'A payer is missing from this bill’s members. Verify the payer before using settlement results.',
+    ru: 'Плательщик отсутствует в списке участников. Проверьте его перед использованием расчётов.',
+    zh: '有付款人不在账单成员列表中。使用结算结果前请核实付款人。',
+  }[locale];
+  const unassignedNotice = {
+    vi: `${unassignedItems} món chưa được gán người trả. Các món đó không tự chia cho cả nhóm.`,
+    en: `${unassignedItems} items have no selected participants; they are not split with the whole group.`,
+    ru: `${unassignedItems} позиций без выбранных участников. Они не делятся автоматически на всю группу.`,
+    zh: `${unassignedItems} 个项目未选择参与人，不会自动分摊给整个群组。`,
+  }[locale];
+  const billTotals = calculateBillTotals(currentBill);
+  const getMemberLabel = (id: string) => members.find(m => m.id === id)?.name?.trim() || `${shareCopy.missingMember} (${id.slice(0, 6)})`;
+  const billSubtotal = billTotals.subtotal;
+  const totalTax = billTotals.tax;
+  const totalTip = billTotals.tip;
+  const grandTotal = billTotals.total;
+  // An overview never assumes the first debtor is the viewer. With multiple
+  // transfers, an amount-specific VietQR is misleading, so show only the
+  // shared receiving account (if unique) and the itemized transfer list.
+  const singleTransfer = settlements.length === 1 ? settlements[0] : null;
+  const creditorIds = [...new Set(settlements.map(transfer => transfer.toMemberId))];
+  const paymentRecipient = creditorIds.length === 1 ? members.find(member => member.id === creditorIds[0]) : undefined;
+  const activeMember = members.find(member => member.id === singleTransfer?.fromMemberId);
+  const personAmount = singleTransfer?.amount ?? 0;
+  // Payment belongs to the settlement creditor. Account owner != payee.
+  // Guests without an explicit account link must not display a bank account.
+  const linkedRecipient = paymentRecipient as (typeof paymentRecipient & { userId?: string; user_id?: string }) | undefined;
+  const paymentRecipientAccountId = linkedRecipient?.userId || linkedRecipient?.user_id || (paymentRecipient?.id && isValidUUID(paymentRecipient.id) ? paymentRecipient.id : '');
+  const recipientHasAccount = Boolean(paymentRecipientAccountId && isValidUUID(paymentRecipientAccountId));
+  const isRecipientMyAccount = Boolean(recipientHasAccount && paymentRecipientAccountId === authUserId && accountProfile?.id === authUserId);
+  const recipientPayment = recipientHasAccount && paymentRecipient
+    ? { ...paymentRecipient, ...(isRecipientMyAccount ? {
+      bank_name: accountProfile?.bank_name || '',
+      account_number: accountProfile?.account_number || '',
+      account_holder: accountProfile?.account_holder || '',
+      phone_number: accountProfile?.phone_number || '',
+      russia_bank: accountProfile?.russia_bank || '',
+      russia_account_holder: accountProfile?.russia_account_holder || '',
+      russia_qr_url: accountProfile?.russia_qr_url || '',
+      custom_qr_url: accountProfile?.custom_qr_url || '',
+    } : {}) }
+    : null;
+  const hasVietQrAccount = Boolean(recipientPayment?.bank_name && recipientPayment?.account_number);
+  const dynamicVietQrUrl = singleTransfer && hasVietQrAccount && recipientPayment
+    ? `https://img.vietqr.io/image/${recipientPayment.bank_name}-${recipientPayment.account_number}-compact2.png?amount=${Math.round(personAmount)}&addInfo=${encodeURIComponent(currentBill.title || 'FairShare')}&accountName=${encodeURIComponent(recipientPayment.account_holder || '')}`
     : '';
-
-  const qrUrl = isVnd
-    ? (hasVietQrAccount ? dynamicVietQrUrl : activeMember?.custom_qr_url || '')
-    : activeMember?.custom_qr_url || '';
+  const qrUrl = singleTransfer ? (isVnd
+    ? (hasVietQrAccount ? dynamicVietQrUrl : recipientPayment?.custom_qr_url || '')
+    : recipientPayment?.russia_qr_url || recipientPayment?.custom_qr_url || '') : '';
 
   const getShareURL = () => `${window.location.origin}/bill/${encodeURIComponent(currentBill.id)}`;
 
   const handleShareURL = async () => {
+    if (unknownAssignments.length) return;
     const shareUrl = getShareURL();
     if (typeof navigator.share === 'function') {
       try {
@@ -99,69 +164,96 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   };
 
   const handleExportCsv = () => {
+    if (unknownAssignments.length) return;
     exportBillToCsv(currentBill, locale);
   };
 
   const handleExportImage = async () => {
-    if (!receiptRef.current) return;
-
+    if (unknownAssignments.length || !receiptRef.current || exporting) return;
+    setExportNotice('');
     setExporting(true);
     try {
-      const dataUrl = await toPng(receiptRef.current, {
+      const exportOptions = {
         backgroundColor: '#ffffff',
         pixelRatio: 2,
-      });
-
+        skipFonts: true,
+        cacheBust: true,
+        filter: (node: HTMLElement) => !(node instanceof HTMLButtonElement),
+      };
+      let dataUrl: string;
+      try {
+        dataUrl = await toPng(receiptRef.current, exportOptions);
+      } catch (firstError) {
+        // QR / external avatar hosts can disallow cross-origin image embedding.
+        // Receipt data remains exportable, even when such images are blocked.
+        console.warn('PNG with external images failed, retrying without external images:', firstError);
+        dataUrl = await toPng(receiptRef.current, {
+          ...exportOptions,
+          filter: (node: HTMLElement) => !(node instanceof HTMLButtonElement) && !(node instanceof HTMLImageElement && /^https?:/i.test(node.src)),
+        });
+        setExportNotice(shareCopy.exportFallback);
+      }
       const link = document.createElement('a');
-      link.download = `fairshare-${currentBill.title.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}.png`;
+      link.download = `fairshare-${(currentBill.title || 'bill').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')}-${Date.now()}.png`;
       link.href = dataUrl;
+      document.body.appendChild(link);
       link.click();
+      link.remove();
     } catch (err) {
-      console.error('Failed to export:', err);
+      console.error('Failed to export PNG:', err);
+      setExportNotice(shareCopy.exportError);
     } finally {
       setExporting(false);
     }
   };
 
-  const footer = (
-    <div className="space-y-3">
-      {user && (
-        <button
-          type="button"
-          onClick={() => setIsShareFriendsOpen(true)}
-          className="btn btn-secondary w-full py-2.5 text-xs flex items-center justify-center gap-2 text-accent border-accent/30 hover:border-accent hover:bg-accent/5 transition-colors font-medium cursor-pointer"
-        >
-          <Users className="w-4 h-4" />
-          <span>{t('shareToFriends', locale)}</span>
-        </button>
-      )}
-
-      <div className="grid grid-cols-2 gap-3">
-        <button type="button" onClick={handleExportCsv} className="btn btn-secondary min-w-0 cursor-pointer">
-          <Download className="w-4 h-4" />
-          {t('exportCsv', locale)}
-        </button>
-        <button type="button" onClick={handleExportImage} disabled={exporting} className="btn btn-primary min-w-0 cursor-pointer">
-          <Download className="w-4 h-4" />
-          {exporting ? t('exporting', locale) : t('downloadPng', locale)}
+  const actionPanel = (
+    <div className="fs-share-actions">
+      <div className="fs-share-section-title">{shareCopy.shareWith}</div>
+      <div className="fs-share-choose-card">
+        <ShareRecipientPicker bill={currentBill} groups={savedGroups || []} locale={locale} active={isOpen} blocked={unknownAssignments.length > 0} />
+      </div>
+      <div className="fs-share-section-title">{shareCopy.linkLabel}</div>
+      <div className="fs-share-action fs-share-link-card">
+        <span className="fs-share-icon"><Link2 size={20} aria-hidden="true" /></span>
+        <span className="fs-share-action-copy"><strong>{shareCopy.linkTitle}</strong><small>{shareCopy.linkHint}</small></span>
+        <button type="button" onClick={handleShareURL} disabled={unknownAssignments.length > 0} className="fs-share-link-button">
+          {copied ? <Check size={16} aria-hidden="true" /> : <Share2 size={16} aria-hidden="true" />}
+          <span>{copied ? t('copiedLink', locale) : shareCopy.linkAction}</span>
         </button>
       </div>
-
-      <button type="button" onClick={handleShareURL} className="btn btn-primary w-full cursor-pointer">
-        {copied ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
-        {copied ? t('copiedLink', locale) : t('shareBill', locale)}
-      </button>
+      <div className="fs-share-section-title">{shareCopy.exportLabel}</div>
+      <div className="fs-share-export-grid">
+        <button type="button" onClick={() => void handleExportImage()} disabled={exporting || unknownAssignments.length > 0} className="fs-share-export-tile">
+          <span className="fs-share-icon"><Image size={19} aria-hidden="true" /></span>
+          <span><strong>{exporting ? t('exporting', locale) : shareCopy.png}</strong><small>{shareCopy.pngHint}</small></span>
+          <Download size={16} aria-hidden="true" />
+        </button>
+        <button type="button" onClick={handleExportCsv} disabled={unknownAssignments.length > 0} className="fs-share-export-tile">
+          <span className="fs-share-icon fs-share-icon--excel"><FileSpreadsheet size={19} aria-hidden="true" /></span>
+          <span><strong>{shareCopy.sheet}</strong><small>{shareCopy.sheetHint}</small></span>
+          <Download size={16} aria-hidden="true" />
+        </button>
+      </div>
+      {exportNotice && <div className="fs-share-notice" role="status"><AlertCircle size={17} />{exportNotice}</div>}
+      <div className="fs-share-privacy"><ShieldCheck size={17} aria-hidden="true" /><span>{shareCopy.privacy}</span></div>
     </div>
   );
 
   return (
     <>
-      <Modal isOpen={isOpen} onClose={onClose} title={t('shareAndCollect', locale)} footer={footer} maxWidth="max-w-2xl">
-        <div className="mb-4 space-y-3">
-          <div>
-            <h2 className="text-xl font-semibold">{t('shareAndCollect', locale)}</h2>
-            <p className="text-xs text-ink-3">{t('shareCollectSubtitle', locale)}</p>
+      <Modal isOpen={isOpen} onClose={onClose} title={shareCopy.title} maxWidth="max-w-5xl">
+        <p className="fs-share-intro">{shareCopy.intro}</p>
+        <div className="fs-share-layout">
+          <div className="fs-share-hero">
+            <span>{shareCopy.eyebrow} · {currency}</span>
+            <div className="fs-share-hero-main"><strong>{currentBill.title || 'FairShare'}</strong><b>{formatCurrency(grandTotal, currency)}</b></div>
+            <small>{shareCopy.intro}</small>
           </div>
+          <TimelineAssignmentRepair />
+          {unassignedItems > 0 && <div className="fs-share-audit" role="status"><AlertCircle size={17} /><span>{unassignedNotice}</span></div>}
+          {unknownPayers.length > 0 && <div className="fs-share-audit" role="status"><AlertCircle size={17} /><span>{unknownPayerNotice}</span></div>}
+          <div className="fs-share-method-section">
 
           {/* HIỂN THỊ PHƯƠNG THỨC THANH TOÁN THEO TIỀN TỆ */}
           {isVnd ? (
@@ -174,50 +266,37 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
               <Smartphone className="h-4 w-4 text-accent" />
               <span>{t('methodRussiaSBP', locale)}</span>
             </div>
-          ) : activeMember?.custom_qr_url ? (
+          ) : paymentRecipient?.custom_qr_url ? (
             <div className="flex rounded-2xl border border-line bg-surface-2 p-2.5 items-center justify-center gap-2 text-xs font-semibold text-ink-2">
               <QrCode className="h-4 w-4 text-accent" />
               <span>{t('methodCustomQR', locale)}</span>
             </div>
           ) : null}
 
-          {/* Danh sách người cần thanh toán */}
-          {payableBreakdowns.length > 0 && (
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {payableBreakdowns.map((breakdown) => {
-                const member = members.find((item) => item.id === breakdown.memberId);
-                const selected = member?.id === activeMember?.id;
-                return (
-                  <button
-                    type="button"
-                    key={breakdown.memberId}
-                    onClick={() => setSelectedMemberId(breakdown.memberId)}
-                    className={`flex shrink-0 items-center gap-2 rounded-full border px-3 py-2 text-xs transition-colors cursor-pointer ${
-                      selected ? 'border-accent bg-accent/10 text-accent' : 'border-line bg-surface-2 text-ink-2'
-                    }`}
-                  >
-                    <Avatar member={member} size="sm" />
-                    {member?.name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          </div>
+          {actionPanel}
         </div>
 
+        <div className="fs-share-receipt-label">{shareCopy.preview}</div>
         {/* Hóa đơn in ảnh PNG */}
         <div
           ref={receiptRef}
-          className="paper bg-surface text-ink border border-dashed border-line rounded-xl p-6 space-y-4 receipt-font text-sm"
+          className="paper fs-share-receipt bg-surface text-ink border border-dashed border-line rounded-xl p-6 space-y-4 receipt-font text-sm"
         >
-          {activeMember && (
+          {unknownAssignments.length > 0 && <p className="fs-share-receipt-audit">{shareCopy.reviewAssignments}</p>}
+          <div className="text-center border-b border-dashed border-line pb-4">
+            <div className="text-xl font-bold break-words">{currentBill.title}</div>
+            <div className="text-ink-3 text-xs mt-1">{formatDate(currentBill.date, locale)}</div>
+          </div>
+
+          {paymentRecipient && (
             <div className="rounded-2xl border border-line bg-surface-2 p-4">
               <div className="flex items-center justify-between gap-4">
                 <div>
-                  <p className="text-xs text-ink-3">{activeMember.name}</p>
-                  <p className="mt-1 text-lg font-semibold text-accent">
-                    {t('memberPays', locale, { name: activeMember.name, amount: formatCurrency(personAmount, currentBill.currency) })}
-                  </p>
+                  <p className="text-xs text-ink-3">{shareCopy.recipientLabel}</p>
+                  <p className="mt-1 text-lg font-semibold text-accent">{getMemberLabel(paymentRecipient.id)}</p>
+                  {singleTransfer && activeMember && <p className="mt-1 text-xs">{t('memberPays', locale, { name: activeMember.name, amount: formatCurrency(personAmount, currentBill.currency) })}</p>}
+                  {!singleTransfer && <p className="mt-1 text-xs text-ink-3">{locale === 'ru' ? 'Суммы переводов приведены ниже по каждому участнику.' : locale === 'vi' ? 'Số tiền từng khoản chuyển nằm ở danh sách bên dưới.' : locale === 'zh' ? '各人的转账金额见下方明细。' : 'Individual transfer amounts are listed below.'}</p>}
                 </div>
                 {qrUrl && (
                   <img
@@ -230,56 +309,55 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
 
               {/* Thông tin chuyển khoản tương ứng */}
               <div className="mt-3 space-y-1.5 text-xs text-ink-2">
+                <p className="font-semibold">{shareCopy.recipientLabel}: {getMemberLabel(paymentRecipient.id)}</p>
                 {isVnd && hasVietQrAccount ? (
                   <>
-                    <p>{t('bankLabel', locale)}: {activeMember.bank_name}</p>
+                    <p>{t('bankLabel', locale)}: {recipientPayment?.bank_name}</p>
                     <p className="flex items-center gap-2">
-                      {t('accountNumberLabel', locale)}: {activeMember.account_number}
+                      {t('accountNumberLabel', locale)}: {recipientPayment?.account_number}
                       <button
                         type="button"
-                        onClick={() => void navigator.clipboard.writeText(activeMember.account_number || '')}
+                        onClick={() => void navigator.clipboard.writeText(recipientPayment?.account_number || '')}
                         className="text-accent hover:underline cursor-pointer"
                       >
                         {t('copyShort', locale)}
                       </button>
                     </p>
-                    <p>{t('accountHolderLabel', locale)}: {activeMember.account_holder || '—'}</p>
+                    <p>{t('accountHolderLabel', locale)}: {recipientPayment?.account_holder || '—'}</p>
                   </>
-                ) : isRub && (activeMember.phone_number || activeMember.russia_bank) ? (
+                ) : isRub && (recipientPayment?.phone_number || recipientPayment?.russia_qr_url || recipientPayment?.custom_qr_url) ? (
                   <>
-                    {activeMember.phone_number && (
+                    {recipientPayment?.phone_number && (
                       <p className="flex items-center gap-2">
-                        {t('phoneSbpLabel', locale)}: {activeMember.phone_number}
+                        {t('phoneSbpLabel', locale)}: {recipientPayment?.phone_number}
                         <button
                           type="button"
-                          onClick={() => void navigator.clipboard.writeText(activeMember.phone_number || '')}
+                          onClick={() => void navigator.clipboard.writeText(recipientPayment?.phone_number || '')}
                           className="text-accent hover:underline cursor-pointer"
                         >
                           {t('copyShort', locale)}
                         </button>
                       </p>
                     )}
-                    {activeMember.russia_bank && <p>{t('bankRuLabel', locale)}: {activeMember.russia_bank}</p>}
-                    <p>{t('accountHolderLabel', locale)}: {activeMember.account_holder || activeMember.name}</p>
+                    {recipientPayment?.russia_bank && <p>{t('bankRuLabel', locale)}: {recipientPayment?.russia_bank}</p>}
+                    <p>{t('accountHolderLabel', locale)}: {recipientPayment?.account_holder || paymentRecipient.name}</p>
                   </>
-                ) : activeMember.custom_qr_url ? (
+                ) : recipientPayment?.custom_qr_url ? (
                   <p>{t('customQrSection', locale)}</p>
                 ) : (
-                  <p className="italic text-ink-3">{t('noPaymentInfoShort', locale, { name: activeMember.name })}</p>
+                  <p className="italic text-ink-3">{!recipientHasAccount
+                    ? (locale === 'vi' ? 'Người nhận chưa có tài khoản FairShare liên kết. Chưa có thông tin thanh toán.' : locale === 'ru' ? 'У получателя нет привязанного аккаунта FairShare. Реквизиты недоступны.' : locale === 'zh' ? '收款人未关联 FairShare 账号，暂无付款信息。' : 'Recipient has no linked FairShare account; payment details unavailable.')
+                    : t('noPaymentInfoShort', locale, { name: paymentRecipient.name })}</p>
                 )}
               </div>
             </div>
           )}
 
-          <div className="text-center border-b border-dashed border-line pb-4">
-            <div className="text-xl font-bold break-words">{currentBill.title}</div>
-            <div className="text-ink-3 text-xs mt-1">{formatDate(currentBill.date, locale)}</div>
-          </div>
 
           {currentBill.mode === 'TIMELINE' ? (
             <div className="space-y-3">
               {expenses.map((expense, expenseIndex) => (
-                <div key={expense.id} className="rounded-xl border border-line/60 bg-surface-2/60 p-3">
+                <div key={expense.id} className="fs-share-expense-block rounded-xl border border-line/60 bg-surface-2/60 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="text-sm font-semibold">
                       {expense.time || '--:--'} — {expense.title || `${t('timeLabel', locale)} ${expenseIndex + 1}`}
@@ -289,7 +367,7 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
                         (() => {
                           const subtotal = expense.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
                           const serviceFee = subtotal * ((expense.tipPercent || 0) / 100);
-                          const vat = (subtotal + serviceFee) * ((expense.taxPercent || 0) / 100);
+                          const vat = subtotal * ((expense.taxPercent || 0) / 100);
                           return subtotal + serviceFee + vat;
                         })(),
                         currentBill.currency
@@ -297,7 +375,7 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
                     </span>
                   </div>
                   <div className="mt-1 text-[11px] text-ink-3">
-                    {t('payerLabel', locale)}: {members.find((member) => member.id === expense.payerId)?.name || t('noAssignment', locale)}
+                    {t('payerLabel', locale)}: {getMemberLabel(expense.payerId)}
                   </div>
                   <div className="mt-2 space-y-1">
                     {expense.items.map((item, itemIndex) => (
@@ -314,8 +392,7 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
                           <span>{t('taxLabel', locale).replace(' (%)', '')} {expense.taxPercent}%</span>
                           <span>{formatCurrency((() => {
                             const subtotal = expense.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-                            const serviceFee = subtotal * ((expense.tipPercent || 0) / 100);
-                            return (subtotal + serviceFee) * ((expense.taxPercent || 0) / 100);
+                            return subtotal * ((expense.taxPercent || 0) / 100);
                         })(), currentBill.currency)}</span>
                         </div>
                       )}
@@ -386,11 +463,10 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
           {breakdowns.length > 0 && (
             <div className="border-t border-dashed border-line pt-3 space-y-1">
               <div className="font-semibold mb-1">{t('eachPersonPays', locale)}</div>
-              {breakdowns.map((b) => {
-                const member = members.find((m) => m.id === b.memberId);
+              {breakdowns.filter(b => Math.abs(b.totalOwed) > 0.005).map((b) => {
                 return (
-                  <div key={b.memberId} className="flex justify-between">
-                    <span>{member?.name}</span>
+                  <div key={b.memberId} className="fs-share-person-row flex justify-between gap-3">
+                    <span>{getMemberLabel(b.memberId)}</span>
                     <span>{formatCurrency(b.totalOwed, currentBill.currency)}</span>
                   </div>
                 );
@@ -402,11 +478,9 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
             <div className="border-t border-dashed border-line pt-3 space-y-1">
               <div className="font-semibold mb-1">{t('settlementTitle', locale)}</div>
               {settlements.map((s, idx) => {
-                const from = members.find((m) => m.id === s.fromMemberId);
-                const to = members.find((m) => m.id === s.toMemberId);
                 return (
-                  <div key={idx} className="flex justify-between gap-3">
-                    <span>{from?.name} → {to?.name}</span>
+                  <div key={idx} className="fs-share-settlement-row flex justify-between gap-3">
+                    <span>{getMemberLabel(s.fromMemberId)} → {getMemberLabel(s.toMemberId)}</span>
                     <span className="shrink-0">{formatCurrency(s.amount, currentBill.currency)}</span>
                   </div>
                 );
@@ -418,13 +492,6 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
         </div>
       </Modal>
 
-      {currentBill && (
-        <ShareToFriendsModal
-          isOpen={isShareFriendsOpen}
-          onClose={() => setIsShareFriendsOpen(false)}
-          billId={currentBill.id}
-        />
-      )}
     </>
   );
 }

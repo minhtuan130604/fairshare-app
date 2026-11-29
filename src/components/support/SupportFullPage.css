@@ -1,0 +1,49 @@
+.support-launcher{position:fixed;bottom:84px;right:22px;z-index:40;width:48px;height:48px;display:grid;place-items:center;background:#155EEF;color:white;border-radius:50%;box-shadow:0 10px 24px #155EEF55}.dark .support-launcher{background:#84ADFF;color:#0B1220}
+/* P2.6.2: dedicated Neo Blue support page (not a floating mini-form). */
+.fs-support-overlay{position:fixed;inset:0;z-index:90;background:rgba(5,12,25,.72);display:flex;align-items:center;justify-content:center;padding:clamp(0px,3vw,24px)}
+.fs-support-page{width:min(100%,520px);height:min(100%,900px);max-height:100dvh;background:#F7F9FC;color:#101828;box-shadow:0 28px 80px #02061755;overflow:hidden;border-radius:22px;border:1px solid #D0D5DD}
+.dark .fs-support-page{background:#0B1220;color:#F2F4F7;border-color:#344054}
+.fs-support-scroll{height:100%;overflow:auto;overscroll-behavior:contain;padding:32px clamp(18px,5vw,32px) 48px}
+.fs-support-eyebrow{display:block;color:#155EEF;font-size:12px;font-weight:800;letter-spacing:.07em;margin-bottom:24px}
+.dark .fs-support-eyebrow{color:#84ADFF}
+.fs-support-heading-row{display:flex;align-items:center;gap:14px}.fs-support-heading h2{font-size:clamp(24px,6vw,32px);font-weight:750;line-height:1.15;letter-spacing:-.03em}.fs-support-heading p{color:#667085;margin:14px 0 24px;font-size:15px}.dark .fs-support-heading p{color:#B8C2D1}
+.fs-support-back,.fs-support-close{width:44px;height:44px;display:grid;place-items:center;flex-shrink:0;border:1px solid #D0D5DD;border-radius:12px}.fs-support-close{margin-left:auto}.dark .fs-support-back,.dark .fs-support-close{border-color:#526581;background:#111B2E}
+.fs-support-tabs{display:grid;grid-template-columns:1fr 1fr;padding:5px;border-radius:16px;background:#EFF4FF;gap:5px;margin-bottom:24px}.dark .fs-support-tabs{background:#293D60}.fs-support-tabs button{min-height:44px;border-radius:12px;color:#475467;font-weight:650;font-size:14px}.dark .fs-support-tabs button{color:#B8C2D1}.fs-support-tabs button.active{background:#fff;color:#155EEF;box-shadow:0 2px 6px #10182816}.dark .fs-support-tabs button.active{background:#111B2E;color:#84ADFF}
+.fs-support-intro,.fs-support-feedback-intro{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#EFF4FF;border-radius:18px;padding:20px;margin-bottom:26px;min-height:136px}.dark .fs-support-intro{background:#293D60}.fs-support-intro h3,.fs-support-feedback-intro h3{font-size:17px;font-weight:750;margin-bottom:12px}.fs-support-intro p,.fs-support-feedback-intro p{font-size:13px;color:#667085;line-height:1.45}.dark .fs-support-intro p,.dark .fs-support-feedback-intro p{color:#B8C2D1}.fs-support-intro .fs-p260-art,.fs-support-feedback-intro .fs-p260-art{display:block;width:106px;min-width:106px;height:110px}.fs-support-intro .fs-p260-art img,.fs-support-feedback-intro .fs-p260-art img{height:100%;width:100%;object-fit:contain}
+.fs-support-section-title{margin:0 0 14px}.fs-support-section-title h3{font-size:21px;font-weight:750}.fs-support-section-title p{color:#667085;font-size:13px;margin-top:8px}.dark .fs-support-section-title p{color:#B8C2D1}
+.fs-support-faq{display:grid;gap:10px}.fs-support-faq-item{border:1px solid #D0D5DD;border-radius:15px;background:#fff;overflow:hidden}.dark .fs-support-faq-item{background:#111B2E;border-color:#344C6F}.fs-support-faq-item button{display:flex;align-items:center;justify-content:space-between;text-align:left;width:100%;padding:20px 16px;gap:12px;font-size:14px;font-weight:650}.fs-support-faq-item svg{flex-shrink:0;color:#155EEF}.dark .fs-support-faq-item svg{color:#84ADFF}.fs-support-faq-item p{border-top:1px solid #EAECF0;padding:16px;color:#667085;font-size:14px;line-height:1.5}.dark .fs-support-faq-item p{border-color:#344054;color:#B8C2D1}
+.fs-support-contact{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}.fs-support-cta{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:10px 20px;border-radius:12px;background:#155EEF;color:#fff;font-weight:700}.dark .fs-support-cta{background:#84ADFF;color:#0B1220}.fs-support-cta:disabled{opacity:.55}.fs-support-secondary{display:flex;align-items:center;gap:7px;padding:12px 15px;border:1px solid #D0D5DD;border-radius:12px}.dark .fs-support-secondary{border-color:#526581}
+.fs-support-feedback-intro{border:1px solid #D0D5DD;background:#fff;min-height:168px}.dark .fs-support-feedback-intro{border-color:#344C6F;background:#111B2E}.fs-support-feedback-intro span,.fs-support-section-label,.fs-support-form label{display:block;font-size:12px;font-weight:750;letter-spacing:.045em;color:#475467;margin-bottom:16px}.dark .fs-support-feedback-intro span,.dark .fs-support-section-label,.dark .fs-support-form label{color:#B8C2D1}.fs-support-feedback-intro h3{font-size:21px}
+.fs-support-stars{display:flex;align-items:center;justify-content:space-evenly;border:1px solid #D0D5DD;border-radius:16px;background:#fff;padding:22px 4px;margin-bottom:26px;color:#EDA638}.dark .fs-support-stars{border-color:#344C6F;background:#111B2E;color:#F8D377}.fs-support-stars button{padding:8px}.fs-support-form{display:grid;gap:12px;margin:20px 0}.fs-support-form textarea{min-height:140px;padding:15px;border:1px solid #D0D5DD;border-radius:14px;background:#fff;color:#101828;resize:vertical}.dark .fs-support-form textarea{background:#111B2E;border-color:#526581;color:#F2F4F7}.fs-support-notice,.fs-support-response{padding:14px;border:1px solid #12B76A55;border-radius:12px;color:#128B56;margin-top:12px}.dark .fs-support-notice,.dark .fs-support-response{color:#32D583}
+@media(max-width:600px){.fs-support-overlay{padding:0}.fs-support-page{height:100dvh;max-height:100dvh;border-radius:0;border:none}.fs-support-scroll{padding:34px 20px 90px}.fs-support-close{display:none}}
+/* P2.6.3: compact header + unified sub-mode control, matching Split segmented controls. */
+.fs-support-scroll{padding-top:20px}
+.fs-support-eyebrow{margin-bottom:14px;font-size:11px}
+.fs-support-heading-row{gap:10px;min-height:40px}
+.fs-support-heading h2{flex:1;min-width:0;font-size:clamp(22px,5.6vw,28px);line-height:1.2}
+.fs-support-back,.fs-support-close{width:38px;height:38px;border-radius:11px}
+.fs-support-heading p{margin:8px 0 18px;font-size:14px}
+.fs-support-tabs{margin-bottom:20px}
+.fs-support-faq-item button{padding:15px 16px;min-height:52px}
+.fs-support-faq-item p{margin:0}
+.fs-support-contact{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:4px;border:1px solid #D0D5DD;background:#EFF4FF;border-radius:14px;margin:22px 0 12px}
+.dark .fs-support-contact{background:#243553;border-color:#415676}
+.fs-support-contact button{display:flex;align-items:center;justify-content:center;gap:7px;min-width:0;min-height:44px;padding:8px 9px;border-radius:11px;color:#475467;font-size:13px;font-weight:650;transition:background .15s, color .15s}
+.dark .fs-support-contact button{color:#C5D0E2}
+.fs-support-contact button.active{background:#fff;box-shadow:0 2px 6px #10182816;color:#155EEF}
+.dark .fs-support-contact button.active{background:#111B2E;color:#84ADFF}
+.fs-support-contact button:focus-visible,.fs-support-tabs button:focus-visible,.fs-support-faq-item button:focus-visible{outline:2px solid #155EEF;outline-offset:2px}
+.fs-support-form{margin:0 0 16px}
+.fs-support-form label{margin-bottom:0}
+.fs-support-form .fs-support-cta{width:100%}
+.fs-support-feedback-intro{min-height:140px;padding:16px}
+.fs-support-intro{min-height:118px;padding:16px}
+@media (max-width:600px){.fs-support-scroll{padding:18px 18px 65px}.fs-support-heading h2{font-size:clamp(21px,5.8vw,27px)}.fs-support-eyebrow{margin-bottom:10px}.fs-support-intro .fs-p260-art,.fs-support-feedback-intro .fs-p260-art{width:88px;min-width:88px;height:90px}}
+@media (max-width:355px){.fs-support-contact button{font-size:12px}.fs-support-heading h2{font-size:20px}}
+
+/* P2.7.3 — consistent secondary screen app bar, without repeating FairShare logo. */
+@media (max-width:600px){
+ .fs-support-back,.fs-support-close{width:40px;height:40px;border-radius:12px;flex-shrink:0}
+ .fs-support-heading-row{gap:12px;align-items:center}
+ .fs-support-heading h2{font-size:clamp(23px,6.1vw,28px);line-height:1.16;letter-spacing:-.025em}
+}

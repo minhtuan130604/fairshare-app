@@ -1,10 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import {
-  TrendingUp,
-  PieChart as PieIcon,
-  Users,
   Clock,
-  Sparkles,
+  BarChart3,
   ShoppingBag,
   Utensils,
   Car,
@@ -25,28 +22,11 @@ import type { BillSession } from '../../types/bill';
 import { Avatar } from '../ui/Avatar';
 import { supabase } from '../../lib/supabase';
 import { getCachedFriendProfiles } from '../../lib/socialCache';
+import './SpendingAnalyticsDashboard.css';
 
-type FilterMode = 'month' | 'week' | 'year' | 'all';
+type FilterMode = 'week' | 'month' | 'year';
 
 type DashboardCurrency = 'VND' | 'RUB';
-
-function formatMoneyLines(amounts: Record<DashboardCurrency, number>) {
-  const hasAmount = amounts.VND > 0 || amounts.RUB > 0;
-  const currencies = hasAmount
-    ? (['VND', 'RUB'] as DashboardCurrency[]).filter((currency) => amounts[currency] > 0)
-    : (['VND'] as DashboardCurrency[]);
-
-  return currencies.map((currency) => ({ currency, value: formatCurrency(amounts[currency], currency) }));
-}
-
-function CurrencyLines({ amounts, className = '' }: { amounts: Record<DashboardCurrency, number>; className?: string }) {
-  const lines = formatMoneyLines(amounts);
-  return (
-    <span className={`flex flex-col gap-0.5 ${className}`}>
-      {lines.map(({ currency, value }) => <span key={currency}>{value}</span>)}
-    </span>
-  );
-}
 
 interface CategoryMetric {
   key: string;
@@ -95,7 +75,9 @@ export function SpendingAnalyticsDashboard() {
   const { locale } = useLocale();
 
   const [filterMode, setFilterMode] = useState<FilterMode>('month');
-  const [selectedDate, setSelectedDate] = useState<Date>(new Date(2026, 9, 1)); // Tháng 10/2026
+  const [activeCurrency, setActiveCurrency] = useState<DashboardCurrency>('VND');
+  const [showCategoryDetail, setShowCategoryDetail] = useState(false);
+  const [selectedDate, setSelectedDate] = useState<Date>(() => new Date()); // Current period by default
   const [profilesMap, setProfilesMap] = useState<Record<string, { id?: string; display_name?: string; avatar_url?: string }>>({});
 
   useEffect(() => {
@@ -251,7 +233,7 @@ export function SpendingAnalyticsDashboard() {
   };
 
   const groupAvatarsMap = useMemo(() => {
-    const map: Record<string, { id?: string; display_name?: string; avatar_url?: string }> = {};
+    const map: Record<string, string> = {};
     (savedGroups || []).forEach((g: any) => {
       (g.members || []).forEach((gm: any) => {
         if (gm.name && gm.avatar_url) {
@@ -306,7 +288,7 @@ export function SpendingAnalyticsDashboard() {
     if (filterMode === 'year') {
       return locale === 'vi' ? `Năm ${y}` : locale === 'ru' ? `Год: ${y}` : `Year: ${y}`;
     }
-    return i18n.allTimeLabel;
+    return '';
   }, [filterMode, selectedDate, weekRange, locale, i18n.allTimeLabel]);
 
   const filteredBills: BillSession[] = useMemo(() => {
@@ -325,10 +307,7 @@ export function SpendingAnalyticsDashboard() {
       if (filterMode === 'week') {
         return billDate >= weekRange.monday && billDate <= weekRange.sunday;
       }
-      if (filterMode === 'year') {
-        return billDate.getFullYear() === selectedDate.getFullYear();
-      }
-      return true;
+      return billDate.getFullYear() === selectedDate.getFullYear();
     });
   }, [history, filterMode, selectedDate, weekRange]);
 
@@ -561,264 +540,193 @@ export function SpendingAnalyticsDashboard() {
     });
   }, [stats.categories, stats.spent]);
 
+  // Currency visibility is based on real data in the selected period, never a fixed VND/RUB pair.
+  // If the period is empty, the report uses a neutral empty state rather than 0 VND by default.
+  const availableCurrencies = useMemo(() =>
+    (['VND', 'RUB'] as DashboardCurrency[]).filter(currency =>
+      stats.group[currency] > 0 || stats.spent[currency] > 0
+    ), [stats.group, stats.spent]);
+  const hasPeriodData = availableCurrencies.length > 0;
+  const displayedCurrency: DashboardCurrency = availableCurrencies.includes(activeCurrency)
+    ? activeCurrency : availableCurrencies[0] || activeCurrency;
+  const activeBreakdown = breakdownByCurrency.find((entry) => entry.currency === displayedCurrency);
+  const currencyName = displayedCurrency === 'VND' ? 'Vietnamese đồng' : 'Russian ruble';
+  const reportsCopy = {
+    vi: { title:'Báo cáo', subtitle:'Chi tiêu của bạn. Những người bạn đồng hành.', share:'PHẦN CHI TIÊU CỦA BẠN', where:'CHI TIÊU THEO DANH MỤC', people:'BẠN BÈ & NHÓM', more:'Khoảng thời gian', trend:'XU HƯỚNG CHI TIÊU', noData:'Không có chi tiêu trong kỳ này', group:'Tổng hóa đơn nhóm', neutral:'Chọn kỳ khác để xem báo cáo', viewAll:'Xem tất cả', back:'Quay lại', categoriesDetail:'Chi tiêu theo danh mục' },
+    en: { title:'Reports', subtitle:'Your spending. Your people.', share:'YOUR SHARE', where:'WHERE IT WENT', people:'PEOPLE & GROUPS', more:'Other periods', trend:'SPENDING TREND', noData:'No spending in this period', group:'Total group bills', neutral:'Choose another period to view your report', viewAll:'View all', back:'Back', categoriesDetail:'Spending categories' },
+    ru: { title:'Отчёты', subtitle:'Ваши расходы. Ваши люди.', share:'ВАША ДОЛЯ', where:'КАТЕГОРИИ РАСХОДОВ', people:'ЛЮДИ И ГРУППЫ', more:'Другие периоды', trend:'ДИНАМИКА РАСХОДОВ', noData:'Нет расходов за этот период', group:'Все счета группы', neutral:'Выберите другой период для просмотра', viewAll:'Все категории', back:'Назад', categoriesDetail:'Категории расходов' },
+    zh: { title:'报表', subtitle:'您的支出，您的伙伴。', share:'您的支出份额', where:'支出分类', people:'朋友与群组', more:'其他期间', trend:'支出趋势', noData:'此期间没有支出', group:'群组账单总额', neutral:'请选择其他期间', viewAll:'查看全部', back:'返回', categoriesDetail:'支出类别' },
+  }[locale as 'vi'|'en'|'ru'|'zh'] || { title:'Reports', subtitle:'Your spending. Your people.', share:'YOUR SHARE', where:'WHERE IT WENT', people:'PEOPLE & GROUPS', more:'Other periods', trend:'SPENDING TREND', noData:'No spending in this period', group:'Total group bills', neutral:'Choose another period to view your report', viewAll:'View all', back:'Back', categoriesDetail:'Spending categories' };
+
+  // P8.4: Real per-period trend, computed from the same bills and member-share rules as the summary.
+  // Week = Monday-Sunday, month = 4 date ranges, year = January-December.
+  const trend = useMemo(() => {
+    const labels = filterMode === 'week'
+      ? (locale === 'ru' ? ['Пн','Вт','Ср','Чт','Пт','Сб','Вс']
+        : locale === 'vi' ? ['T2','T3','T4','T5','T6','T7','CN']
+        : locale === 'zh' ? ['周一','周二','周三','周四','周五','周六','周日']
+        : ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'])
+      : filterMode === 'month' ? ['W1','W2','W3','W4']
+      : Array.from({ length: 12 }, (_, i) => `${i + 1}`);
+    const values = labels.map(() => 0);
+    filteredBills.forEach(bill => {
+      const russian = bill.currency === 'RUB' ||
+        /[а-яА-ЯёЁ]/.test(bill.title || (bill as any).name || '') ||
+        bill.items?.some((item: any) => /[а-яА-ЯёЁ]/.test(item.name || ''));
+      const currency: DashboardCurrency = russian ? 'RUB' : 'VND';
+      if (currency !== displayedCurrency) return;
+      const date = new Date(bill.date);
+      if (!Number.isFinite(date.getTime())) return;
+      const bucket = filterMode === 'week' ? (date.getDay() + 6) % 7
+        : filterMode === 'month' ? Math.min(3, Math.floor((date.getDate() - 1) / 7))
+        : date.getMonth();
+      const breakdowns = calculateMemberBreakdowns(bill);
+      const myBreakdown = breakdowns.find(b => {
+        const member = bill.members.find(m => m.id === b.memberId);
+        return member ? isMe(member) : false;
+      });
+      const billTotal = calculateBillTotals(bill).total;
+      const share = myBreakdown ? myBreakdown.totalOwed : billTotal / (bill.members.length || 1);
+      if (Number.isFinite(share)) values[bucket] += share;
+    });
+    const max = Math.max(...values, 0);
+    const x = (index: number) => labels.length > 1 ? 12 + index * 296 / (labels.length - 1) : 160;
+    const y = (value: number) => max > 0 ? 65 - (value / max) * 49 : 55;
+    const points = values.map((value, index) => ({ x: x(index), y: y(value), value, label: labels[index] }));
+    return { points, polyline: points.map(p => `${p.x},${p.y}`).join(' '), max };
+  }, [filterMode, locale, filteredBills, displayedCurrency, myId, myNamesList]);
+
+  if (showCategoryDetail) return (
+    <section className="analytics-v3 analytics-v3__detail-page animate-fadeIn" aria-label={reportsCopy.categoriesDetail}>
+      <header className="analytics-v3__detail-header">
+        <button type="button" className="analytics-v3__back" onClick={() => setShowCategoryDetail(false)} aria-label={reportsCopy.back}><ChevronLeft size={19}/></button>
+        <h2>{reportsCopy.categoriesDetail}</h2>
+      </header>
+      <p className="analytics-v3__detail-subtitle">{timeLabel} · {hasPeriodData ? displayedCurrency : reportsCopy.noData}</p>
+      <div className="analytics-v3__panel analytics-v3__detail-total">
+        <span className="analytics-v3__eyebrow muted">{reportsCopy.share}</span>
+        <strong>{hasPeriodData ? formatCurrency(stats.spent[displayedCurrency], displayedCurrency) : '—'}</strong>
+      </div>
+      <h3 className="analytics-v3__detail-list-heading">{reportsCopy.where}</h3>
+      {!activeBreakdown || activeBreakdown.categories.length===0 ? <div className="analytics-v3__panel analytics-v3__empty">{i18n.noExpensePeriod(timeLabel)}</div> :
+        <div className="analytics-v3__detail-list">{activeBreakdown.categories.map(cat=>{
+          const Icon=cat.icon;
+          return <div className="analytics-v3__detail-category analytics-v3__panel" key={cat.key}>
+            <span className="analytics-v3__category-icon" style={{color:cat.color,backgroundColor:`${cat.color}17`}}><Icon size={18}/></span>
+            <div className="analytics-v3__detail-category-name"><strong>{cat.name}</strong><small>{cat.percentage.toFixed(1)}%</small></div>
+            <strong className="analytics-v3__detail-category-amount">{formatCurrency(cat.amount,cat.currency)}</strong>
+          </div>;
+        })}</div>}
+    </section>
+  );
+
   return (
-    <div className="space-y-6 animate-fadeIn pb-12">
-      {/* Header & Bộ chọn thời gian */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-line pb-4">
-        <div>
-          <h2 className="text-xl font-bold flex items-center gap-2 text-ink">
-            <Sparkles className="w-5 h-5 text-accent" />
-            <span>{i18n.title}</span>
-          </h2>
-          <p className="text-xs text-ink-3">
-            {i18n.subtitle}
-          </p>
+    <section className="analytics-v3 animate-fadeIn" aria-label={reportsCopy.title}>
+      <header className="analytics-v3__intro">
+        <div className="analytics-v3__eyebrow">FAIRSHARE / SPEND WITH PERSPECTIVE</div>
+        <div className="analytics-v3__title-row">
+          <div><h2>{reportsCopy.title}</h2><p>{reportsCopy.subtitle}</p></div>
+          <span className="analytics-v3__title-icon" aria-hidden="true"><BarChart3 size={21}/></span>
         </div>
+      </header>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 bg-surface-2 p-1 rounded-xl border border-line">
-            {(['month', 'week', 'year', 'all'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setFilterMode(mode)}
-                className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer transition ${
-                  filterMode === mode ? 'bg-accent text-white shadow-sm' : 'text-ink-3 hover:text-ink'
-                }`}
-              >
-                {mode === 'month' ? i18n.month :
-                 mode === 'week' ? i18n.week :
-                 mode === 'year' ? i18n.year :
-                 i18n.all}
-              </button>
-            ))}
-          </div>
-
-          {filterMode !== 'all' && (
-            <div className="flex items-center gap-1 bg-surface-2 px-2 py-1 rounded-xl border border-line">
-              <button
-                type="button"
-                onClick={handlePrev}
-                className="p-1 rounded-lg text-ink-3 hover:text-ink hover:bg-surface-3 transition cursor-pointer"
-                title="Previous"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-              <span className="text-xs font-bold text-ink px-2 min-w-28 text-center select-none">
-                {timeLabel}
-              </span>
-              <button
-                type="button"
-                onClick={handleNext}
-                className="p-1 rounded-lg text-ink-3 hover:text-ink hover:bg-surface-3 transition cursor-pointer"
-                title="Next"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-        </div>
+      <div className="analytics-v3__controls" role="group" aria-label={reportsCopy.more}>
+        {(['week', 'month', 'year'] as const).map(mode => (
+          <button type="button" key={mode} aria-pressed={filterMode === mode}
+            className={filterMode === mode ? 'is-active' : ''}
+            onClick={() => { setFilterMode(mode); setShowCategoryDetail(false); }}>
+            {mode === 'week' ? i18n.week : mode === 'month' ? i18n.month : i18n.year}
+          </button>
+        ))}
       </div>
 
-      {/* Thẻ Tổng quan */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="card p-5 border-accent/20 bg-gradient-to-br from-surface to-accent/5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-ink-3">
-              {i18n.netSpending}
-            </span>
-            <span className="p-2 rounded-xl bg-accent/10 text-accent">
-              <TrendingUp className="w-4 h-4" />
-            </span>
-          </div>
-          <CurrencyLines amounts={stats.spent} className="text-2xl font-black mt-2 text-accent num" />
-          <p className="text-[11px] text-ink-3 mt-1">
-            {i18n.fromBills(filteredBills.length, timeLabel)}
-          </p>
-        </div>
-
-        <div className="card p-5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-ink-3">
-              {i18n.groupSpending}
-            </span>
-            <span className="p-2 rounded-xl bg-surface-2 text-ink-2">
-              <PieIcon className="w-4 h-4" />
-            </span>
-          </div>
-          <CurrencyLines amounts={stats.group} className="text-2xl font-black mt-2 text-ink num" />
-          <p className="text-[11px] text-ink-3 mt-1">
-            {i18n.totalBeforeSplit}
-          </p>
-        </div>
+      <div className="analytics-v3__period-nav">
+        <button type="button" aria-label="Previous period" onClick={handlePrev}><ChevronLeft size={17}/></button>
+        <span>{timeLabel}</span>
+        <button type="button" aria-label="Next period" onClick={handleNext}><ChevronRight size={17}/></button>
       </div>
 
-      {/* Grid: Tách riêng các Thẻ Cơ cấu chi tiêu & Cạ cứng bạn bè */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        
-        {/* CỘT TRÁI: Chỉ hiển thị thẻ cơ cấu chi tiêu cho những loại tiền có chi tiêu thực tế */}
-        <div className="space-y-6">
-          {breakdownByCurrency.length === 0 ? (
-            <div className="card p-5">
-              <h3 className="font-bold text-sm text-ink flex items-center justify-between">
-                <span className="flex items-center gap-2">
-                  <PieIcon className="w-4 h-4 text-accent" />
-                  <span>{i18n.byCategory}</span>
-                </span>
-                <span className="text-xs text-ink-3 font-medium">{timeLabel}</span>
-              </h3>
-              <p className="text-xs text-ink-3 italic py-10 text-center">
-                {i18n.noExpensePeriod(timeLabel)}
-              </p>
-            </div>
-          ) : (
-            breakdownByCurrency.map(({ currency, categories, slices }) => (
-              <div key={currency} className="card p-5 space-y-5">
-                <h3 className="font-bold text-sm text-ink flex items-center justify-between border-b border-line/60 pb-3">
-                  <span className="flex items-center gap-2">
-                    <PieIcon className="w-4 h-4 text-accent" />
-                    <span>{currency === 'RUB' ? i18n.categoryRUB : i18n.categoryVND}</span>
-                  </span>
-                  <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-surface-2 text-ink-2 border border-line">
-                    {currency}
-                  </span>
-                </h3>
-
-                {/* Vòng tròn Donut Chart */}
-                <div className="flex items-center justify-center py-2">
-                  <div className="relative w-44 h-44">
-                    <svg viewBox="0 0 36 36" className="w-full h-full -rotate-90">
-                      {slices.map((slice) => (
-                        <circle
-                          key={slice.key}
-                          cx="18"
-                          cy="18"
-                          r="15.915"
-                          fill="transparent"
-                          stroke={slice.color}
-                          strokeWidth="3.5"
-                          strokeDasharray={`${slice.percentage} ${100 - slice.percentage}`}
-                          strokeDashoffset={100 - slice.startAngle / 3.6}
-                          className="transition-all duration-500"
-                        />
-                      ))}
-                    </svg>
-                    <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none p-1">
-                      <span className="text-[10px] text-ink-3 uppercase tracking-wider font-semibold">
-                        {i18n.totalCenter}
-                      </span>
-                      <span className="text-[11px] sm:text-xs font-black text-ink num mt-0.5 px-1 text-center whitespace-normal break-words leading-tight max-w-[7.5rem]">
-                        {formatCurrency(stats.spent[currency], currency)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Danh sách danh mục thuộc loại tiền này */}
-                <div className="space-y-3">
-                  {categories.map((cat) => {
-                    const IconComponent = cat.icon;
-                    return (
-                      <div key={cat.key} className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="flex items-center gap-2 font-medium text-ink">
-                            <span
-                              className="p-1.5 rounded-lg"
-                              style={{ backgroundColor: `${cat.color}20`, color: cat.color }}
-                            >
-                              <IconComponent className="w-3.5 h-3.5" />
-                            </span>
-                            {cat.name}
-                          </span>
-                          <div className="text-right">
-                            <span className="font-bold num text-ink">
-                              {formatCurrency(cat.amount, cat.currency)}
-                            </span>
-                            <span className="text-ink-3 ml-1.5 font-medium">
-                              ({cat.percentage.toFixed(0)}%)
-                            </span>
-                          </div>
-                        </div>
-                        <div className="h-1.5 bg-surface-2 rounded-full overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-all duration-500"
-                            style={{
-                              width: `${Math.min(cat.percentage, 100)}%`,
-                              backgroundColor: cat.color,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))
-          )}
+      <article className="analytics-v3__share">
+        <div className="analytics-v3__share-top">
+          <div><span className="analytics-v3__eyebrow muted">{reportsCopy.share} · {timeLabel}</span></div>
+          {availableCurrencies.length>1 && <div className="analytics-v3__currency-select" role="group" aria-label="Currency">
+            {availableCurrencies.map(currency=><button type="button" key={currency} aria-pressed={displayedCurrency===currency}
+              className={displayedCurrency===currency?'is-active':''} onClick={()=>setActiveCurrency(currency)}>{currency}</button>)}
+          </div>}
+          {availableCurrencies.length===1 && <span className="analytics-v3__currency-label">{displayedCurrency}</span>}
         </div>
-
-        {/* CỘT PHẢI: Cạ cứng & Bạn bè */}
-        <div className="card p-5 space-y-5">
-          <div>
-            <h3 className="font-bold text-sm text-ink flex items-center justify-between mb-3">
-              <span className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-accent" />
-                <span>{i18n.frequentBuddies}</span>
-              </span>
-              <span className="text-xs text-ink-3 font-medium">{timeLabel}</span>
-            </h3>
-
-            {socialMetrics.topFriends.length === 0 ? (
-              <p className="text-xs text-ink-3 italic py-6 text-center">
-                {i18n.noBuddies(timeLabel)}
-              </p>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                {socialMetrics.topFriends.map((friend) => (
-                  <div key={friend.name} className="flex items-center gap-2.5 p-2 rounded-xl bg-surface-2 border border-line">
-                    <Avatar member={{ name: friend.name, avatar_url: friend.avatar_url } as any} size="sm" />
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-ink truncate">{friend.name}</p>
-                      <p className="text-[10px] text-accent font-medium">{friend.count} {i18n.hangouts}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+        {hasPeriodData ? <>
+          <strong className="analytics-v3__share-amount">{formatCurrency(stats.spent[displayedCurrency],displayedCurrency)}</strong>
+          <p className="analytics-v3__share-meta">{i18n.fromBills(filteredBills.length,timeLabel)}</p>
+          <div className="analytics-v3__trend" aria-label={reportsCopy.trend}>
+            <div className="analytics-v3__trend-caption">{reportsCopy.trend}</div>
+            <svg viewBox="0 0 320 84" preserveAspectRatio="none" role="img" aria-label={`${reportsCopy.trend}: ${trend.points.map(p => `${p.label} ${formatCurrency(p.value, displayedCurrency)}`).join(', ')}`}>
+              <line x1="12" y1="66" x2="308" y2="66" stroke="currentColor" strokeOpacity=".13"/>
+              <line x1="12" y1="40" x2="308" y2="40" stroke="currentColor" strokeOpacity=".08" strokeDasharray="3 5"/>
+              <polyline points={trend.polyline} fill="none" stroke="var(--r-blue)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke"/>
+              {trend.points.map((point,index) => <circle key={index} cx={point.x} cy={point.y} r="3" fill="var(--r-blue)">
+                <title>{`${point.label}: ${formatCurrency(point.value, displayedCurrency)}`}</title>
+              </circle>)}
+            </svg>
+            <div className="analytics-v3__trend-labels">{trend.points.map((point,index)=><span key={index}>{point.label}</span>)}</div>
           </div>
+          <div className="analytics-v3__share-secondary"><span>{reportsCopy.group}</span><strong>{formatCurrency(stats.group[displayedCurrency],displayedCurrency)}</strong></div>
+        </> : <div className="analytics-v3__share-empty"><strong>{reportsCopy.noData}</strong><span>{reportsCopy.neutral}</span></div>}
+      </article>
 
-          <div className="pt-3 border-t border-line/60">
-            <h3 className="font-bold text-sm text-ink flex items-center gap-2 mb-2 text-amber-500">
-              <Clock className="w-4 h-4" />
-              <span>{i18n.haventMet}</span>
-            </h3>
-
-            {socialMetrics.distantFriends.length === 0 ? (
-              <p className="text-xs text-ink-3 italic py-2">
-                {i18n.allUpToDate}
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {socialMetrics.distantFriends.map((friend) => {
-                  const daysAgo = Math.floor((new Date().getTime() - friend.lastDate.getTime()) / (24 * 60 * 60 * 1000));
-                  return (
-                    <div key={friend.name} className="flex items-center justify-between p-2 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs">
-                      <span className="font-medium text-ink flex items-center gap-2">
-                        <Avatar member={{ name: friend.name, avatar_url: friend.avatar_url } as any} size="sm" />
-                        {friend.name}
-                      </span>
-                      <span className="text-[11px] text-amber-500 font-semibold">
-                        {i18n.daysAgo(daysAgo)}
-                      </span>
-                    </div>
-                  );
+      <div className="analytics-v3__details">
+      <section className="analytics-v3__detail-section">
+      <div className="analytics-v3__section-heading"><h3>{reportsCopy.where}</h3>
+        {activeBreakdown && activeBreakdown.categories.length>0 && <button type="button" className="analytics-v3__view-all" onClick={()=>setShowCategoryDetail(true)}>{reportsCopy.viewAll}<ChevronRight size={14}/></button>}
+      </div>
+      <article className="analytics-v3__panel analytics-v3__breakdown">
+        {!hasPeriodData || !activeBreakdown || activeBreakdown.categories.length===0 ?
+          <div className="analytics-v3__empty">{i18n.noExpensePeriod(timeLabel)}</div> :
+          <>
+            <div className="analytics-v3__breakdown-content">
+              <div className="analytics-v3__donut" aria-label={i18n.byCategory}>
+                <svg viewBox="0 0 36 36" role="img" aria-label={i18n.byCategory}>
+                  {activeBreakdown.slices.map(slice=><circle key={slice.key} cx="18" cy="18" r="15.915" fill="none" stroke={slice.color}
+                    strokeWidth="4.6" strokeDasharray={`${slice.percentage} ${100-slice.percentage}`} strokeDashoffset={100-slice.startAngle/3.6}/>)}
+                </svg>
+                <div className="analytics-v3__donut-center"><span>{currencyName}</span>
+                  <strong>{formatCurrency(stats.spent[displayedCurrency],displayedCurrency)}</strong></div>
+              </div>
+              <div className="analytics-v3__categories">
+                {activeBreakdown.categories.slice(0,4).map(cat=>{
+                  const Icon=cat.icon;
+                  return <div className="analytics-v3__category" key={cat.key}>
+                    <span className="analytics-v3__category-icon" style={{color:cat.color,backgroundColor:`${cat.color}17`}}><Icon size={16}/></span>
+                    <div className="analytics-v3__category-text"><strong>{cat.name}</strong><span>{formatCurrency(cat.amount,cat.currency)} · {cat.percentage.toFixed(0)}%</span></div>
+                    <span className="analytics-v3__category-bar" style={{backgroundColor:cat.color}} aria-hidden="true"/>
+                  </div>;
                 })}
               </div>
-            )}
-          </div>
-        </div>
+            </div>
+          </>}
+      </article>
 
+      </section>
+      <section className="analytics-v3__detail-section">
+      <div className="analytics-v3__section-heading"><h3>{reportsCopy.people}</h3></div>
+      <article className="analytics-v3__panel analytics-v3__people">
+        {socialMetrics.topFriends.length===0 ? <div className="analytics-v3__empty">{i18n.noBuddies(timeLabel)}</div> :
+          <div className="analytics-v3__people-list">{socialMetrics.topFriends.map(friend=><div className="analytics-v3__friend" key={friend.name}>
+            <Avatar member={{name:friend.name,avatar_url:friend.avatar_url} as any} size="sm"/>
+            <span className="analytics-v3__friend-name">{friend.name}</span>
+            <span className="analytics-v3__friend-count">{friend.count} {i18n.hangouts}</span>
+          </div>)}</div>}
+      </article>
+      {socialMetrics.distantFriends.length>0 && <section className="analytics-v3__distant">
+        <h3><Clock size={15}/>{i18n.haventMet}</h3>
+        {socialMetrics.distantFriends.map(friend=><div key={friend.name}>
+          <Avatar member={{name:friend.name,avatar_url:friend.avatar_url} as any} size="sm"/>
+          <span>{friend.name}</span>
+          <small>{i18n.daysAgo(Math.floor((Date.now()-friend.lastDate.getTime())/86400000))}</small>
+        </div>)}
+      </section>}
+      </section>
       </div>
-    </div>
+    </section>
   );
 }

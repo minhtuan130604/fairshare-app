@@ -1,3 +1,5 @@
+import { invalidateSocialCache } from '../lib/socialCache';
+import { bounded } from './saveQueue';
 import { create } from 'zustand';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import type { Session, User } from '@supabase/supabase-js';
@@ -17,10 +19,11 @@ interface AuthState {
   clearError: () => void;
   signInWithEmail: (email: string, password: string) => Promise<boolean>;
   signUpWithEmail: (
-    email: string,
-    password: string,
-    displayName?: string,
-  ) => Promise<boolean>;
+  email: string,
+  password: string,
+  displayName?: string,
+  username?: string,
+) => Promise<boolean>;
   signInWithGoogle: () => Promise<boolean>;
   signOut: () => Promise<void>;
 }
@@ -551,9 +554,10 @@ updatePassword: async (newPassword) => {
   /**
    * Đăng ký tài khoản mới.
    */
-  signUpWithEmail: async (email, password, displayName) => {
+  signUpWithEmail: async (email, password, displayName, username) => {
   const cleanEmail = email.trim().toLowerCase();
   const cleanDisplayName = displayName?.trim() ?? '';
+  const cleanUsername = username?.trim().toLowerCase() ?? '';
 
   if (!cleanEmail || !password) {
   set({
@@ -641,13 +645,16 @@ updatePassword: async (newPassword) => {
       email: cleanEmail,
       password,
       options: {
-        data: cleanDisplayName
-          ? {
-              display_name: cleanDisplayName,
-              full_name: cleanDisplayName,
-            }
-          : {},
-      },
+  data: {
+    ...(cleanDisplayName && {
+      display_name: cleanDisplayName,
+      full_name: cleanDisplayName,
+    }),
+    ...(cleanUsername && {
+      username: cleanUsername,
+    }),
+  },
+},
     });
 
     if (error) {
@@ -757,77 +764,23 @@ updatePassword: async (newPassword) => {
    * Đăng xuất.
    */
   signOut: async () => {
-    // Xóa dữ liệu người dùng ngay cả khi auth provider trả lỗi hoặc đang chuyển tài khoản.
-    const clearUserStores = () => {
-      useProfileStore.getState().clearProfile();
-      useBillStore.getState().resetSessionState();
-      useNotificationStore.setState({ notifications: [], isLoading: false });
-    };
-
-    // Đăng xuất Local Auth.
-    if (!isSupabaseConfigured) {
-      try {
-        window.localStorage.removeItem(LOCAL_SESSION_KEY);
-        window.localStorage.removeItem('fairshare-profile-storage');
-        clearUserStores();
-
-        set({
-          user: null,
-          session: null,
-          isLoading: false,
-          error: null,
-        });
-      } catch (error: unknown) {
-        set({
-          isLoading: false,
-          error: getErrorMessage(error),
-        });
-      }
-
-      return;
-    }
-
-    if (!supabase) {
-      set({
-        isLoading: false,
-        error: SUPABASE_CONFIG_ERROR,
-      });
-      return;
-    }
-
-    set({ isLoading: true, error: null });
-
+    // Invalidate immediately, before the provider can hang or emit a delayed event.
+    set({ user: null, session: null, isLoading: true, error: null });
+    const generation = authGeneration;
+    useProfileStore.getState().clearProfile();
+    useBillStore.getState().resetSessionState();
+    useNotificationStore.setState({ notifications: [], isLoading: false });
     try {
-      const { error } = await supabase.auth.signOut();
-
-      if (error) {
-        set({
-          isLoading: false,
-          error: error.message,
-        });
-        return;
+      window.localStorage.removeItem(LOCAL_SESSION_KEY);
+      window.localStorage.removeItem('fairshare-profile-storage');
+      if (isSupabaseConfigured && supabase) {
+        const { error } = await bounded(supabase.auth.signOut());
+        if (error) throw new Error(error.message);
       }
-
-      // Dọn sạch cache thông tin tài khoản cũ tránh giữ lại dữ liệu khi đổi tài khoản
-      try {
-        window.localStorage.removeItem(LOCAL_SESSION_KEY);
-        window.localStorage.removeItem('fairshare-profile-storage');
-        clearUserStores();
-      } catch {
-        // Bỏ qua nếu localStorage bị hạn chế quyền truy cập
-      }
-
-      set({
-        user: null,
-        session: null,
-        isLoading: false,
-        error: null,
-      });
-    } catch (error: unknown) {
-      set({
-        isLoading: false,
-        error: getErrorMessage(error),
-      });
+      if (generation === authGeneration) set({ isLoading: false });
+    } catch (error) {
+      // Stay locally signed out. Provider revocation/rollback is not implied.
+      if (generation === authGeneration) set({ isLoading: false, error: getErrorMessage(error) });
     }
   },
 }));
@@ -836,10 +789,24 @@ updatePassword: async (newPassword) => {
  * Khôi phục và theo dõi phiên Supabase.
  */
 
+let authGeneration = 0;
+useAuthStore.subscribe((state, previous) => {
+  if (state.user?.id === previous.user?.id) return;
+  authGeneration++;
+  invalidateSocialCache();
+  if (previous.user?.id) {
+    useProfileStore.getState().clearProfile();
+    useBillStore.getState().resetSessionState(previous.user.id);
+    useNotificationStore.setState({ notifications: [], isLoading: false });
+  }
+  try {
+    sessionStorage.removeItem('fairshare_last_synced_user');
+    sessionStorage.removeItem('fairshare_last_synced_time');
+  } catch { /* Storage may be disabled. */ }
+});
+
 if (isSupabaseConfigured && supabase) {
-  let authTransitionTimeout:
-    | ReturnType<typeof window.setTimeout>
-    | undefined;
+  let authTransitionTimeout: number | undefined;
 
   const hasRecoveryParam = () =>
     new URLSearchParams(window.location.search).get('reset-password') === '1';
@@ -863,7 +830,9 @@ if (isSupabaseConfigured && supabase) {
     ]);
   };
 
+  let authEventGeneration = 0;
   supabase.auth.onAuthStateChange((event, session) => {
+    authEventGeneration++;
     // 1. Người dùng mở liên kết khôi phục mật khẩu từ email.
     if (event === 'PASSWORD_RECOVERY' || (hasRecoveryParam() && session?.user)) {
       if (authTransitionTimeout !== undefined) {
@@ -959,9 +928,12 @@ if (isSupabaseConfigured && supabase) {
   });
 
   // 5. Khôi phục phiên đăng nhập đã lưu khi ứng dụng khởi động lần đầu.
+  const startupGeneration = authGeneration;
+  const startupEvent = authEventGeneration;
   void supabase.auth
     .getSession()
     .then(({ data, error }) => {
+      if (startupGeneration !== authGeneration || startupEvent !== authEventGeneration) return;
       if (error) {
         useAuthStore.setState({
           isLoading: false,
@@ -986,6 +958,7 @@ if (isSupabaseConfigured && supabase) {
       }
     })
     .catch((error: unknown) => {
+      if (startupGeneration !== authGeneration || startupEvent !== authEventGeneration) return;
       useAuthStore.setState({
         isLoading: false,
         error: getErrorMessage(error),

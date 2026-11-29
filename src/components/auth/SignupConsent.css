@@ -1,0 +1,15 @@
+.fs-signup-consent{display:flex;align-items:flex-start;gap:10px;text-align:left;padding:10px 11px;background:#F7F9FC;border:1px solid #D0D5DD;border-radius:12px;color:#475467;font-size:12px;line-height:1.65}
+.dark .fs-signup-consent{background:#18253D;border-color:#526581;color:#C1CAD8}
+.fs-signup-consent input{appearance:auto;accent-color:#155EEF;flex:0 0 16px;width:16px;height:16px;margin-top:2px;cursor:pointer}
+.fs-signup-consent label{cursor:pointer;min-width:0}
+.fs-signup-consent a,.fs-auth-policy-links a{font-weight:750;color:#155EEF;text-decoration:underline;text-underline-offset:2px}
+.dark .fs-signup-consent a,.dark .fs-auth-policy-links a{color:#84ADFF}
+.fs-signup-consent a:hover,.fs-auth-policy-links a:hover{text-decoration-thickness:2px}
+.fs-signup-consent a:focus-visible,.fs-auth-policy-links a:focus-visible{outline:2px solid #155EEF;outline-offset:2px}
+.fs-auth-policy-links{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:7px;font-size:11px;line-height:1.5;margin:6px auto 0;color:#667085;text-align:center}
+.dark .fs-auth-policy-links{color:#B8C2D1}
+
+/* P2.6.7: Predictable two-column alignment, even when policy text wraps. */
+.fs-signup-consent{display:grid!important;grid-template-columns:20px minmax(0,1fr);align-items:start!important;column-gap:11px;padding:12px 13px;}
+.fs-signup-consent input[type="checkbox"]{display:block;width:18px!important;height:18px!important;min-height:18px!important;margin:2px 0 0!important;justify-self:start;align-self:start;}
+.fs-signup-consent label{display:block;min-width:0;margin:0;line-height:1.55;}

@@ -1,13 +1,37 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { BillSession, BillExpense, BillMode, Member, ExpenseItem, CurrencyCode, MemberGroup, BillCategory } from '../types/bill';
+import { isBillReadOnly, type BillSession, type BillExpense, type BillMode, type Member, type ExpenseItem, type CurrencyCode, type MemberGroup, type BillCategory } from '../types/bill';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from './useAuthStore';
+import { SaveQueue, bounded } from './saveQueue';
 import { isValidUUID } from '../utils/isValidUUID';
+import { readDefaultCurrency } from '../utils/currencyPreference';
+import { rememberLocalBillWrite } from '../utils/realtimeBillSnapshot';
+import { calculateBillTotals } from '../utils/calculations';
 
 import { useProfileStore } from './useProfileStore';
+import { findTimelineAssignmentIssues, repairTimelineAssignments as applyTimelineRepair } from '../utils/timelineAssignmentRepair';
+
+export type BillSaveResult = {
+  status: 'saved' | 'error' | 'cancelled' | 'superseded' | 'skipped';
+  ownerId?: string;
+  billId?: string;
+  revision?: string;
+  error?: string;
+};
+export type BillSaveState = Omit<BillSaveResult, 'status'> & {
+  requestId: number;
+  status: BillSaveResult['status'] | 'queued' | 'saving';
+};
+export const billSaveRevision = (bill: BillSession) => JSON.stringify({
+  ...bill, currency: bill.currency || 'VND',
+  mode: bill.expenses?.length ? 'TIMELINE' : (bill.mode || 'SINGLE'),
+  expenses: Array.isArray(bill.expenses) ? bill.expenses : [],
+});
 
 interface BillState {
+  cloudSave: BillSaveState | null;
+  cloudSaves: Record<string, BillSaveState>;
   currentBill: BillSession | null;
   history: BillSession[];
   savedGroups: MemberGroup[];
@@ -16,11 +40,15 @@ interface BillState {
   isSyncing: boolean;
   syncError: string | null;
   addMemberToGroup: (groupId: string, member: Omit<Member, 'id'>) => void;
+  linkGroupMemberAccount: (groupId: string, index: number, accountId: string) => void;
   toggleTransferSettled: (transferKey: string) => void;
   updateTransferConfirmation: (transferKey: string, role: 'payer' | 'receiver') => Promise<void>;
   updateBillCategory: (category: BillCategory) => void;
   // Actions
-  initializeNewBill: () => void;
+  initializeNewBill: (mode?: BillMode) => void;
+  createFreshBill: (mode?: BillMode) => Promise<BillSaveResult>;
+  switchWorkspaceMode: (mode: BillMode) => Promise<BillSaveResult>;
+  workspaceDrafts: Partial<Record<BillMode, BillSession>>;
   updateBillTitle: (title: string) => void;
   updateCurrency: (currency: CurrencyCode) => void;
   updatePayer: (memberId: string) => void;
@@ -33,6 +61,7 @@ interface BillState {
   clearAllExpenses: () => void;
   addItemToExpense: (expenseId: string, item: Omit<ExpenseItem, 'id'>) => void;
   updateExpenseItem: (expenseId: string, itemId: string, updates: Partial<ExpenseItem>) => void;
+  repairTimelineAssignments: (selectedMemberIds: string[]) => boolean;
   removeExpenseItem: (expenseId: string, itemId: string) => void;
   ensureCurrentUserMember: () => void;
   syncProfileToMember: () => void;
@@ -41,10 +70,12 @@ interface BillState {
   removeMember: (memberId: string) => void;
   updateMember: (memberId: string, updates: Partial<Member>) => void;
   // Member Group actions (localStorage)
-  saveCurrentMembersAsGroup: (name: string, members?: Omit<Member, 'id'>[]) => void;
+  saveCurrentMembersAsGroup: (name: string, members?: Omit<Member, 'id'>[], avatarUrl?: string) => void;
+  updateGroupDetails: (groupId: string, updates: { name?: string; avatar_url?: string }) => void;
   applyGroupToBill: (groupId: string) => void;
   deleteGroup: (groupId: string) => void;
   removeMemberFromGroup: (groupId: string, memberName: string) => void;
+  updateGroupAvatar: (groupId: string, url: string) => void;
   // Cloud Sync cho Nhóm & Chia sẻ bạn bè
   syncGroupsToCloud: (groups?: MemberGroup[], force?: boolean) => Promise<void>;
   fetchUserGroups: () => Promise<void>;
@@ -58,12 +89,14 @@ interface BillState {
   assignAllMembersToItem: (itemId: string) => void;
   deleteSharedBill: (shareId: string) => Promise<void>;
   // History
-  saveBillToHistory: () => Promise<void>;
+  saveBillToHistory: () => Promise<BillSaveResult>;
   loadBillFromHistory: (billId: string) => void | Promise<void>;
   deleteBillFromHistory: (billId: string) => Promise<void>;
   // Cloud Sync
   fetchUserBills: (force?: boolean) => Promise<void>;
-  saveBillToCloud: (bill?: BillSession) => Promise<void>;
+  saveBillToCloud: (bill?: BillSession) => Promise<BillSaveResult>;
+  flushPendingSaves: () => Promise<BillSaveResult[]>;
+  syncHistory: () => Promise<boolean>;
   deleteBillFromCloud: (billId: string) => Promise<void>;
   // Global Update
   updateGlobalDisplayName: (newName: string) => Promise<void>;
@@ -71,7 +104,7 @@ interface BillState {
   toggleTheme: () => void;
   // Reset
   resetCurrentBill: () => void;
-  resetSessionState: () => void;
+  resetSessionState: (ownerId?: string) => void;
   // Cloud links replace the former base64-in-query URL sharing.
   importBillFromURL: (encodedData: string) => boolean;
 }
@@ -103,6 +136,7 @@ const getCurrentUserMember = (): Member => {
   const defaultMemberId = user?.id || profile?.id || USER_SELF_ID;
   return {
     id: defaultMemberId,
+    userId: user?.id || undefined,
     name: defaultMemberName,
     avatarColor: AVATAR_COLORS[0],
     avatar_url: profile?.avatar_url || '',
@@ -117,11 +151,11 @@ const getCurrentUserMember = (): Member => {
   };
 };
 
-const createEmptyBill = (): BillSession => ({
+const createEmptyBill = (mode: BillMode = 'SINGLE'): BillSession => ({
   id: generateId(),
   title: '',
   date: new Date().toISOString(),
-  currency: 'VND',
+  currency: readDefaultCurrency(),
   category: 'dining',
   members: [],
   items: [],
@@ -129,16 +163,20 @@ const createEmptyBill = (): BillSession => ({
   taxPercent: 0,
   tipPercent: 0,
   splitMode: 'ITEMIZED',
-  mode: 'SINGLE',
+  mode,
   expenses: [],
   timelineMembers: [],
+  user_id: useAuthStore.getState().user?.id,
 });
 
 const isValidHistoryBill = (bill: BillSession): boolean => {
   const normalizedTitle = bill.title?.trim().toLowerCase();
   const hasTitle = Boolean(normalizedTitle && normalizedTitle !== 'hóa đơn' && normalizedTitle !== 'hoa don');
   const hasValidTotal = createBillSummary(bill).total > 0;
-  return Boolean(bill.id && (hasTitle || hasValidTotal));
+  // Preserve manually created members, zero-priced items and empty Timeline legs.
+  // An untouched initial bill with only its owner is still not pushed to cloud.
+  const hasManualContent = Boolean(bill.items?.length || bill.expenses?.length || (bill.members?.length || 0) > 1);
+  return Boolean(bill.id && (hasTitle || hasValidTotal || hasManualContent));
 };
 
 const normalizeHistoryBills = (bills: BillSession[]): BillSession[] => {
@@ -157,19 +195,7 @@ const BASE64_DATA_URL_RE = /^data:image\/[^;]+;base64,/i;
 function createBillSummary(bill: BillSession) {
   const clean = stripBase64Images(bill);
   const mode = clean.mode || (clean.expenses?.length ? 'TIMELINE' : 'SINGLE');
-  const total = mode === 'TIMELINE'
-    ? (clean.expenses || []).reduce((sum, expense) => {
-      const subtotal = (expense.items || []).reduce((itemsTotal, item) => itemsTotal + (Number(item.price) || 0) * (Number(item.quantity) || 0), 0);
-      const tip = subtotal * ((Number(expense.tipPercent) || 0) / 100);
-      const tax = (subtotal + tip) * ((Number(expense.taxPercent) || 0) / 100);
-      return sum + subtotal + tip + tax;
-    }, 0)
-    : (() => {
-      const subtotal = (clean.items || []).reduce((sum, item) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 0), 0);
-      const tip = subtotal * ((Number(clean.tipPercent) || 0) / 100);
-      const tax = (subtotal + tip) * ((Number(clean.taxPercent) || 0) / 100);
-      return subtotal + tip + tax;
-    })();
+  const total = calculateBillTotals(clean).total;
   const members = mode === 'TIMELINE' ? clean.timelineMembers || clean.members || [] : clean.members || [];
   return {
     title: clean.title || 'Hóa đơn',
@@ -228,16 +254,143 @@ const safeLocalStorage = createJSONStorage(() => {
   };
 });
 
-// Biến timer phục vụ cơ chế Debounce đồng bộ Cloud
-// Đặt 2 biến này ngay phía trên export const useBillStore = create<BillState>()(
-let cloudSyncTimeout: ReturnType<typeof setTimeout> | null = null;
-let lastLocalMutationTime = 0; // Khóa chống dội ngược từ Realtime Supabase
+const saveQueue = new SaveQueue();
+let saveRequestId = 0;
+let saveSession = 0;
+let billMutationRevision = 0;
+let billAcknowledgementRevision = 0;
+let loadGeneration = 0;
+let fetchGeneration = 0;
+let remoteUpdate = false;
+const dirtyBills = new Map<string, BillSession>();
+const billRecovery = new Map<string, unknown[]>();
+let groupsRevision = 0;
+export const captureGroupsRevision = () => groupsRevision;
+export const captureBillSession = () => saveSession;
+export const isBillSessionCurrent = (session: number, owner: string) => sessionValid(session, owner);
+export const hydrateGroups = (groups: MemberGroup[], revision: number) => {
+  if (groupsRevision !== revision) {
+    useBillStore.setState({ syncError: 'Cloud groups conflict with local groups; local groups retained.' });
+    return;
+  }
+  groupsRevision++;
+  hydrate(() => useBillStore.setState({ savedGroups: sanitizeGroups(groups) }));
+};
+const sessionValid = (session: number, owner: string | undefined) =>
+  session === saveSession && useAuthStore.getState().user?.id === owner;
+const hydrate = (apply: () => void) => {
+  remoteUpdate = true;
+  try { apply(); } finally { remoteUpdate = false; }
+};
+export const applyRemoteBillUpdate = (update: (state: BillState) => Partial<BillState>) =>
+  hydrate(() => useBillStore.setState(update));
+
+/**
+ * Consume a complete Realtime UPDATE for an owned, INACTIVE history bill.
+ * Does not touch currentBill, dirty saves or the payment ledger. Reject any
+ * partial event or locally modified bill; the caller will do the normal cloud
+ * refresh in that case. No extra HTTP request is made on the accepted path.
+ */
+export function applyInactiveOwnedBillRealtime(event: unknown, ownerId: string): boolean {
+  if (!event || typeof event !== 'object') return false;
+  const row = (event as { new?: unknown }).new;
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+  const data = (row as Record<string, unknown>);
+  const billId = data.id;
+  if (typeof billId !== 'string' || data.user_id !== ownerId) return false;
+  const raw = data.data;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const document = raw as Record<string, unknown>;
+  if (!Array.isArray(document.items) || !Array.isArray(document.members) ||
+      (document.expenses !== undefined && !Array.isArray(document.expenses)) ||
+      !Object.prototype.hasOwnProperty.call(data, 'transfer_confirmations') ||
+      !Object.prototype.hasOwnProperty.call(data, 'settled_transfers') ||
+      !Array.isArray(data.settled_transfers) ||
+      !data.transfer_confirmations || typeof data.transfer_confirmations !== 'object' ||
+      Array.isArray(data.transfer_confirmations)) return false;
+  if (isFetchingBills) return false;
+  const state = useBillStore.getState();
+  if (state.currentBill?.id === billId) return false;
+  const key = ownerId + ':' + billId;
+  if (dirtyBills.has(key) || saveQueue.busy(key)) return false;
+  const prior = state.history.find(bill => bill.id === billId);
+  if (!prior || prior.isSharedBill ||
+      (prior.user_id && prior.user_id !== ownerId)) return false;
+  if (useAuthStore.getState().user?.id !== ownerId) return false;
+
+  const refreshed: BillSession = {
+    ...(document as unknown as BillSession),
+    id: billId,
+    user_id: ownerId,
+    title: typeof document.title === 'string' && document.title.trim()
+      ? document.title : (typeof data.title === 'string' ? data.title : 'Hóa đơn'),
+    date: typeof document.date === 'string' ? document.date :
+      (typeof data.created_at === 'string' ? data.created_at : prior.date),
+    currency: (document.currency || (data.summary && typeof data.summary === 'object'
+      ? (data.summary as Record<string, unknown>).currency : undefined) || 'VND') as BillSession['currency'],
+    mode: Array.isArray(document.expenses) && document.expenses.length > 0
+      ? 'TIMELINE' : (document.mode === 'TIMELINE' ? 'TIMELINE' : 'SINGLE'),
+    items: document.items as BillSession['items'],
+    expenses: Array.isArray(document.expenses) ? document.expenses as BillSession['expenses'] : [],
+    members: document.members as BillSession['members'],
+    timelineMembers: Array.isArray(document.timelineMembers) ? document.timelineMembers as BillSession['timelineMembers'] : [],
+    transfer_confirmations: data.transfer_confirmations as BillSession['transfer_confirmations'],
+    settled_transfers: data.settled_transfers as BillSession['settled_transfers'],
+    isSharedBill: false,
+  };
+  // Recheck synchronously before applying; hydration must not create dirty bills
+  // or enqueue a cloud save from the store subscription.
+  if (useBillStore.getState().currentBill?.id === billId ||
+      dirtyBills.has(key) || saveQueue.busy(key) ||
+      useAuthStore.getState().user?.id !== ownerId) return false;
+  persistedBillFingerprints.delete(key);
+  hydrate(() => useBillStore.setState(current => ({
+    history: current.history.map(bill => bill.id === billId ? refreshed : bill),
+  })));
+  return true;
+}
+
+
+/** Capture when a read/subscription starts, not when its callback finally arrives. */
+export const captureBillHydrationGuard = () => {
+  const session = saveSession;
+  const owner = useAuthStore.getState().user?.id;
+  const mutation = billMutationRevision;
+  const navigation = loadGeneration;
+  const groups = groupsRevision;
+  return () => {
+    if (!sessionValid(session, owner) || navigation !== loadGeneration) return false;
+    const active = useBillStore.getState().currentBill;
+    if (mutation !== billMutationRevision || groups !== groupsRevision ||
+        (active && owner && dirtyBills.has(owner + ':' + active.id))) {
+      useBillStore.setState({ syncError: 'Remote update conflicts with local changes; local data retained.' });
+      return false;
+    }
+    return true;
+  };
+};
 const persistedBillFingerprints = new Map<string, string>();
 const lastSyncedGroupsByUser = new Map<string, string>();
 const GROUPS_FETCH_COOLDOWN_MS = 30 * 1000;
 const FETCH_BILLS_COOLDOWN_MS = 30 * 1000;
 const BILLS_SYNC_TIME_KEY = 'fairshare_last_bills_fetch_time';
 const GROUPS_SYNC_TIME_KEY = 'fairshare_last_groups_fetch_time';
+const GROUPS_PENDING_KEY_PREFIX = 'fairshare_groups_pending:';
+let groupsWriteQueue: Promise<void> = Promise.resolve();
+const readPendingGroups = (userId: string): MemberGroup[] | null => {
+  try {
+    const raw = localStorage.getItem(GROUPS_PENDING_KEY_PREFIX + userId);
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? sanitizeGroups(parsed as MemberGroup[]) : null;
+  } catch { return null; }
+};
+const setGroupsPending = (userId: string, snapshot: MemberGroup[] | null) => {
+  try {
+    if (snapshot !== null) localStorage.setItem(GROUPS_PENDING_KEY_PREFIX + userId, JSON.stringify(stripBase64Images(snapshot)));
+    else localStorage.removeItem(GROUPS_PENDING_KEY_PREFIX + userId);
+  } catch { /* Storage might be unavailable; in-memory group state is retained. */ }
+};
 let lastFetchGroupsTime = 0;
 let isFetchingGroupsInProgress = false;
 let lastFetchBillsTime = 0;
@@ -263,7 +416,10 @@ const setSessionSyncTime = (key: string, userId: string): void => {
 export const useBillStore = create<BillState>()(
   persist(
     (set, get) => ({
+      cloudSave: null,
+      cloudSaves: {},
       currentBill: null,
+      workspaceDrafts: {},
       history: [],
       savedGroups: [],
       sharedBills: [],
@@ -275,7 +431,7 @@ export const useBillStore = create<BillState>()(
         const { savedGroups } = get();
         const updated = savedGroups.map((g) => {
           if (g.id !== groupId) return g;
-          if (g.members.some((m) => m.name.toLowerCase() === member.name.toLowerCase())) {
+          if (g.members.some((m) => member.userId ? m.userId === member.userId : !m.userId && m.name.toLowerCase() === member.name.toLowerCase())) {
             return g;
           }
           return {
@@ -283,6 +439,37 @@ export const useBillStore = create<BillState>()(
             members: [...g.members, member],
           };
         });
+        set({ savedGroups: updated });
+        void get().syncGroupsToCloud(updated);
+      },
+
+      linkGroupMemberAccount: (groupId: string, index: number, accountId: string) => {
+        if (!isValidUUID(accountId)) return;
+        const groups = get().savedGroups;
+        const target = groups.find(group => group.id === groupId);
+        if (!target || !target.members[index] || target.members[index].userId === accountId) return;
+        if (target.members.some((member, i) => i !== index && member.userId === accountId)) return;
+        const updated = groups.map(group => group.id !== groupId ? group : {
+          ...group,
+          members: group.members.map((member, i) => i === index ? { ...member, userId: accountId } : member),
+        });
+        set({ savedGroups: updated });
+        void get().syncGroupsToCloud(updated);
+      },
+
+      updateGroupDetails: (groupId: string, updates: { name?: string; avatar_url?: string }) => {
+        const name = updates.name?.trim();
+        if (updates.name !== undefined && !name) return;
+        const current = get().savedGroups;
+        if (!current.some(group => group.id === groupId)) return;
+        const updated = current.map(group => group.id === groupId ? { ...group, ...(name !== undefined ? { name: name.slice(0, 80) } : {}), ...(updates.avatar_url !== undefined ? { avatar_url: updates.avatar_url } : {}) } : group);
+        set({ savedGroups: updated });
+        void get().syncGroupsToCloud(updated);
+      },
+
+      updateGroupAvatar: (groupId: string, url: string) => {
+        if (!get().savedGroups.some(g => g.id === groupId)) return;
+        const updated = get().savedGroups.map(g => g.id === groupId ? { ...g, avatar_url: url } : g);
         set({ savedGroups: updated });
         void get().syncGroupsToCloud(updated);
       },
@@ -304,6 +491,8 @@ export const useBillStore = create<BillState>()(
 
       shareBillWithFriends: async (billId: string, friendUserIds: string[]) => {
         const user = useAuthStore.getState().user;
+        const session = saveSession;
+        const valid = () => sessionValid(session, user?.id);
         const currentBill = get().currentBill;
         if (!user || !supabase) {
           set({ isSyncing: false, syncError: 'Vui lòng đăng nhập để chia sẻ hóa đơn.' });
@@ -339,26 +528,26 @@ export const useBillStore = create<BillState>()(
         try {
           const cloudBillId = currentBill.id || billId;
           const billToStore: BillSession = { ...currentBill, id: cloudBillId };
-          const updatedAt = new Date().toISOString();
 
-          const { error: upsertError } = await supabase.from('bills').upsert({
-            id: cloudBillId,
-            user_id: user.id,
-            title: billToStore.title || 'Hóa đơn',
-            data: stripBase64Images(billToStore),
-            summary: createBillSummary(billToStore),
-            transfer_confirmations: billToStore.transfer_confirmations || {},
-            settled_transfers: billToStore.settled_transfers || [],
-            updated_at: updatedAt,
-          });
+          const { error: upsertError } = await bounded(
+            supabase.rpc('fairshare_save_bill', {
+              p_bill_id: cloudBillId,
+              p_title: billToStore.title || 'Hóa đơn',
+              // Preserve legacy embedded QR/avatar until images are migrated to Storage.
+              p_data: billToStore,
+              p_summary: createBillSummary(billToStore),
+            })
+          );
+          if (!valid()) return false;
           if (upsertError) throw upsertError;
 
-          const { data: existingShares } = await supabase
+          const { data: existingShares } = await bounded(supabase
             .from('bill_shares')
             .select('receiver_id')
             .eq('bill_id', cloudBillId)
             .eq('sender_id', user.id)
-            .in('receiver_id', receiverIds);
+            .in('receiver_id', receiverIds));
+          if (!valid()) return false;
           const alreadySharedWith = new Set(
             (existingShares ?? []).map((row) => row.receiver_id as string)
           );
@@ -370,10 +559,11 @@ export const useBillStore = create<BillState>()(
               receiver_id: receiverId,
             }));
           if (newShares.length > 0) {
-            const { data: insertedShares, error: shareInsertError } = await supabase
+            const { data: insertedShares, error: shareInsertError } = await bounded(supabase
               .from('bill_shares')
               .insert(newShares)
-              .select('id, receiver_id');
+              .select('id, receiver_id'));
+          if (!valid()) return false;
             if (shareInsertError) throw shareInsertError;
 
             const senderName =
@@ -389,15 +579,17 @@ export const useBillStore = create<BillState>()(
               created_at: new Date().toISOString(),
             }));
             if (notifications.length > 0) {
-              const { error: notificationError } = await supabase
+              const { error: notificationError } = await bounded(supabase
                 .from('notifications')
-                .insert(notifications);
+                .insert(notifications));
+          if (!valid()) return false;
               if (notificationError) throw notificationError;
             }
           }
           set({ isSyncing: false, syncError: null });
           return true;
         } catch (err: unknown) {
+          if (!valid()) return false;
           const message =
             err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
               ? err.message
@@ -453,6 +645,7 @@ export const useBillStore = create<BillState>()(
       updateTransferConfirmation: async (transferKey: string, role: 'payer' | 'receiver') => {
         const { currentBill } = get();
         if (!currentBill || !supabase) return;
+        const confirmationSession = saveSession;
 
         const current = currentBill.transfer_confirmations?.[transferKey] ?? {
           payerConfirmed: false,
@@ -539,6 +732,26 @@ export const useBillStore = create<BillState>()(
             .eq('id', currentBill.id);
           if (billUpdateError) throw billUpdateError;
 
+          // A successful direct UPDATE already persisted this exact revision.
+          // Do not send the identical bill again through the autosave queue.
+          // Never acknowledge an older snapshot when the bill was edited meanwhile.
+          const writerId = useAuthStore.getState().user?.id;
+          if (writerId && sessionValid(confirmationSession, writerId)) {
+            const saveKey = `${writerId}:${updatedBill.id}`;
+            const savedRevision = billSaveRevision(updatedBill);
+            const liveBill = get().currentBill;
+            if (liveBill?.id === updatedBill.id &&
+                billSaveRevision(liveBill) === savedRevision &&
+                !saveQueue.busy(saveKey)) {
+              persistedBillFingerprints.set(saveKey, savedRevision);
+              if (dirtyBills.has(saveKey) &&
+                  billSaveRevision(dirtyBills.get(saveKey)!) === savedRevision) {
+                dirtyBills.delete(saveKey);
+              }
+              billAcknowledgementRevision++;
+            }
+          }
+
           // Bắn thông báo hoặc dọn thông báo khi người chuyển thay đổi trạng thái.
           if (role === 'payer') {
             const currentUser = useAuthStore.getState().user;
@@ -579,20 +792,57 @@ export const useBillStore = create<BillState>()(
         }
       },
 
-      // Nhóm được lưu trong state/localStorage. Không ghi ngược member_groups vào
-      // profiles tự động; profiles chỉ được ghi bởi thao tác Lưu hồ sơ.
-      syncGroupsToCloud: async () => {},
+      // Persist only the member_groups column; do not upsert or overwrite profile fields.
+      // Serialize writes to avoid older group snapshots arriving after newer edits.
+      syncGroupsToCloud: async (groups?: MemberGroup[]) => {
+        const userId = useAuthStore.getState().user?.id;
+        if (!userId || !supabase) return;
+        const client = supabase;
+        const snapshot = sanitizeGroups(groups ?? get().savedGroups);
+        const snapshotRevision = groupsRevision;
+        const ownerSession = saveSession;
+        setGroupsPending(userId, snapshot);
+        const job = async () => {
+          if (!sessionValid(ownerSession, userId)) return;
+          try {
+            const { data, error } = await bounded(client
+              .from('profiles')
+              .update({ member_groups: stripBase64Images(snapshot) })
+              .eq('id', userId)
+              .select('id')
+              .maybeSingle());
+            if (error) throw error;
+            if (!data) throw new Error('Unable to save groups: profile row not found or access denied');
+            if (!sessionValid(ownerSession, userId)) return;
+            lastSyncedGroupsByUser.set(userId, JSON.stringify(snapshot));
+            if (groupsRevision === snapshotRevision) {
+              setGroupsPending(userId, null);
+              set({ syncError: null });
+            }
+          } catch (err) {
+            console.error('Lỗi lưu nhóm lên cloud:', err);
+            if (sessionValid(ownerSession, userId)) {
+              set({ syncError: 'Unable to sync saved groups. Local changes have been retained.' });
+            }
+          }
+        };
+        groupsWriteQueue = groupsWriteQueue.then(job, job);
+        await groupsWriteQueue;
+      },
 
       deleteSharedBill: async (shareId: string) => {
         if (!supabase || !shareId) return;
+        const session = saveSession;
+        const owner = useAuthStore.getState().user?.id;
         const { sharedBills } = get();
         set({ sharedBills: sharedBills.filter((b) => b.shareId !== shareId) });
+        const mutation = billMutationRevision;
         try {
-          const { error } = await supabase.from('bill_shares').delete().eq('id', shareId);
+          const { error } = await bounded(supabase.from('bill_shares').delete().eq('id', shareId));
           if (error) throw error;
         } catch (err) {
           console.error('Lỗi xóa hóa đơn được chia sẻ:', err);
-          set({ sharedBills });
+          if (sessionValid(session, owner) && mutation === billMutationRevision) set({ sharedBills });
         }
       },
 
@@ -600,6 +850,9 @@ export const useBillStore = create<BillState>()(
         const user = useAuthStore.getState().user;
         if (!user || !supabase) return;
 
+        const session = saveSession;
+        const revision = captureGroupsRevision();
+        const valid = () => sessionValid(session, user.id);
         const now = Date.now();
         if (isFetchingGroupsInProgress) return;
         if (now - lastFetchGroupsTime < GROUPS_FETCH_COOLDOWN_MS) return;
@@ -608,27 +861,40 @@ export const useBillStore = create<BillState>()(
         isFetchingGroupsInProgress = true;
         setSessionSyncTime(GROUPS_SYNC_TIME_KEY, user.id);
         try {
-          const { data, error } = await supabase
+          const { data, error } = await bounded(supabase
             .from('profiles')
             .select('member_groups')
             .eq('id', user.id)
-            .single();
+            .single());
+          if (!valid()) return;
           if (error) throw error;
           const rawCloudGroups = Array.isArray(data?.member_groups)
             ? (data.member_groups as MemberGroup[])
             : [];
           const cloudGroups = sanitizeGroups(rawCloudGroups);
           lastSyncedGroupsByUser.set(user.id, JSON.stringify(rawCloudGroups));
-          const localGroups = sanitizeGroups(get().savedGroups);
-          const groupMap = new Map<string, MemberGroup>();
-          localGroups.forEach((g) => groupMap.set(g.id, g));
-          cloudGroups.forEach((g) => groupMap.set(g.id, g));
-          set({ savedGroups: Array.from(groupMap.values()) });
+          const localGroups = get().savedGroups;
+          const pendingSnapshot = readPendingGroups(user.id);
+          // A pending snapshot survives a session reset (which clears fairshare-storage),
+          // including a deliberate deletion that leaves an empty group list.
+          if (pendingSnapshot !== null) {
+            if (localGroups.length === 0 && pendingSnapshot.length > 0) {
+              hydrateGroups(pendingSnapshot, revision);
+            }
+            void get().syncGroupsToCloud(pendingSnapshot);
+            return;
+          }
+          // Cloud can be empty/stale after a failed save; recover local groups.
+          if (cloudGroups.length === 0 && localGroups.length > 0) {
+            void get().syncGroupsToCloud(localGroups);
+            return;
+          }
+          hydrateGroups(cloudGroups, revision);
         } catch (err) {
           console.error('Lỗi tải nhóm từ cloud:', err);
         } finally {
-          isFetchingGroupsInProgress = false;
-          lastFetchGroupsTime = Date.now();
+          if (valid()) isFetchingGroupsInProgress = false;
+          if (valid()) lastFetchGroupsTime = Date.now();
         }
       },
 
@@ -786,7 +1052,9 @@ export const useBillStore = create<BillState>()(
 
       setBillMode: (mode: BillMode) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isBillReadOnly(currentBill, useAuthStore.getState().user?.id)) return;
+        // Existing timeline legs cannot be hidden by switching to SINGLE.
+        if (mode === 'SINGLE' && Array.isArray(currentBill.expenses) && currentBill.expenses.length > 0) return;
 
         // Nếu chuyển sang TIMELINE và chưa có chặng nào, tạo chặng khởi đầu với đúng người trả trước hiện tại
         if (mode === 'TIMELINE' && (!Array.isArray(currentBill.expenses) || currentBill.expenses.length === 0)) {
@@ -910,16 +1178,62 @@ export const useBillStore = create<BillState>()(
         }
       },
 
-      initializeNewBill: () => {
-        const defaultMember = getCurrentUserMember();
-        const emptyBill = createEmptyBill();
-        set({
-          currentBill: {
-            ...emptyBill,
-            members: [defaultMember],
-            paidByMemberId: defaultMember.id,
-          },
-        });
+      createFreshBill: async (modeOverride?: BillMode): Promise<BillSaveResult> => {
+        const previous = get().currentBill;
+        const userId = useAuthStore.getState().user?.id;
+        const mode: BillMode = modeOverride || (previous?.mode === 'TIMELINE' || previous?.expenses?.length ? 'TIMELINE' : 'SINGLE');
+        // Switching the visible workspace must NOT wait for a network roundtrip.
+        // Save the outgoing snapshot to local History in the same synchronous state commit.
+        // The existing per-bill cloud queue then persists this exact snapshot independently.
+        const shouldArchive = Boolean(previous && !previous.isSharedBill &&
+          (!previous.user_id || previous.user_id === userId) && isValidHistoryBill(previous));
+        const me = getCurrentUserMember();
+        const blank: BillSession = { ...createEmptyBill(mode), members: [me], paidByMemberId: me.id };
+        loadGeneration++;
+        set(state => ({
+          currentBill: blank,
+          history: shouldArchive && previous ? withBillInHistory(state, previous) : state.history,
+          workspaceDrafts: { ...state.workspaceDrafts, [mode]: blank },
+        }));
+        // "saved" here means the local transition completed; cloud sync is queued.
+        // Failed remote writes remain in dirtyBills for a later retry (syncHistory).
+        return { status: 'saved', billId: blank.id };
+      },
+
+      switchWorkspaceMode: async (mode: BillMode): Promise<BillSaveResult> => {
+        const previous = get().currentBill;
+        const owner = useAuthStore.getState().user?.id;
+        if (!previous || previous.isSharedBill || (previous.user_id && previous.user_id !== owner) || isBillReadOnly(previous, owner)) return { status: 'cancelled' };
+        const previousMode: BillMode = previous.mode === 'TIMELINE' || previous.expenses?.length ? 'TIMELINE' : 'SINGLE';
+        if (previousMode === mode) return { status: 'skipped', billId: previous.id };
+        // Switch immediately. The outgoing revision is preserved in local History
+        // in the SAME state commit; the existing dirtyBills subscriber queues the
+        // cloud write after navigation. Never block workspace navigation on network.
+        // A failed cloud save remains dirty and reports syncError, not data loss.
+        // Two independent workspaces: never mutate or hide a bill's Timeline expenses.
+        const draft = get().workspaceDrafts[mode];
+        const target = draft && !draft.isSharedBill && draft.user_id === owner &&
+          (draft.mode === 'TIMELINE' || draft.expenses?.length ? 'TIMELINE' : 'SINGLE') === mode
+          ? draft : null;
+        const me = getCurrentUserMember();
+        const next: BillSession = target || { ...createEmptyBill(mode), members: [me], paidByMemberId: me.id };
+        loadGeneration++;
+        set(state => ({
+          currentBill: next,
+          history: isValidHistoryBill(previous) ? withBillInHistory(state, previous) : state.history,
+          workspaceDrafts: { ...state.workspaceDrafts, [previousMode]: previous, [mode]: next },
+        }));
+        return { status: 'saved', billId: next.id };
+      },
+
+      initializeNewBill: (mode: BillMode = 'SINGLE') => {
+        loadGeneration++;
+        const me = getCurrentUserMember();
+        const blank: BillSession = { ...createEmptyBill(mode), members: [me], paidByMemberId: me.id };
+        set(state => ({
+          currentBill: blank,
+          workspaceDrafts: { ...state.workspaceDrafts, [mode]: blank },
+        }));
       },
 
       updateBillTitle: (title: string) => {
@@ -1068,6 +1382,22 @@ export const useBillStore = create<BillState>()(
         void get().saveBillToCloud(updatedBill);
       },
 
+      repairTimelineAssignments: (selectedMemberIds: string[]) => {
+        const { currentBill } = get();
+        const accountId = useAuthStore.getState().user?.id;
+        if (!currentBill || currentBill.mode !== 'TIMELINE' || currentBill.isSharedBill || isBillReadOnly(currentBill, accountId)) return false;
+        // Reported/confirmed transfers use keys derived from old allocations.
+        // Never silently invalidate them during a repair.
+        if ((currentBill.settled_transfers || []).length > 0 ||
+            Object.values(currentBill.transfer_confirmations || {}).some(record => record.payerConfirmed || record.receiverConfirmed)) return false;
+        if (!findTimelineAssignmentIssues(currentBill).length) return false;
+        const repaired = applyTimelineRepair(currentBill, selectedMemberIds);
+        if (repaired === currentBill) return false;
+        set((state) => ({ currentBill: repaired, history: withBillInHistory(state, repaired) }));
+        void get().saveBillToCloud(repaired);
+        return true;
+      },
+
       removeExpenseItem: (expenseId: string, itemId: string) => {
         const { currentBill } = get();
         if (!currentBill) return;
@@ -1092,30 +1422,22 @@ export const useBillStore = create<BillState>()(
         if (!currentBill) return;
         const safeMembers = Array.isArray(currentBill.members) ? currentBill.members : [];
         const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
-        const user = useAuthStore.getState().user;
-        const profile = useProfileStore.getState().profile;
-        const myName = (profile?.display_name || user?.user_metadata?.display_name || '').trim().toLowerCase();
-        const isAddingMe = myName && name.trim().toLowerCase() === myName;
+        const proposed = name.trim();
+        const me = getCurrentUserMember();
+        const norm = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        if (!proposed || norm(proposed) === norm(me.name) ||
+            safeMembers.some(member => norm(member.name) === norm(proposed) ||
+              member.id === me.id && norm(proposed) === norm(me.name))) return;
+        // Text input always creates a guest; verified friends are linked through
+        // an explicit account selection (never a matching display name).
         const newMember: Member = {
-          id: isAddingMe ? (user?.id || profile?.id || generateId()) : generateId(),
+          id: generateId(),
           name: name.trim(),
           avatarColor: AVATAR_COLORS[safeMembers.length % AVATAR_COLORS.length],
-          ...(isAddingMe && profile
-            ? {
-                avatar_url: profile.avatar_url || user?.user_metadata?.avatar_url || '',
-                bank_name: profile.bank_name || '',
-                account_number: profile.account_number || '',
-                account_holder: profile.account_holder || '',
-                phone_number: profile.phone_number || '',
-                russia_bank: profile.russia_bank || '',
-                russia_account_holder: profile.russia_account_holder || '',
-                russia_qr_url: profile.russia_qr_url || '',
-                custom_qr_url: profile.custom_qr_url || '',
-              }
-            : {}),
         };
         const updatedMembers = [...safeMembers, newMember];
-        const updatedItems = safeItems.map((item) => {
+        // Adding a new Timeline member must never retroactively assign old items.
+        const updatedItems = currentBill.mode === 'TIMELINE' ? safeItems : safeItems.map((item) => {
           const assigned = Array.isArray(item.assignedMemberIds) ? item.assignedMemberIds : [];
           const wasAssignedToAll = safeMembers.length > 0 && assigned.length === safeMembers.length;
           const isUnassigned = assigned.length === 0;
@@ -1139,43 +1461,62 @@ export const useBillStore = create<BillState>()(
       removeMember: (memberId: string) => {
         const { currentBill } = get();
         if (!currentBill) return;
+        const me = getCurrentUserMember();
+        if (memberId === me.id || memberId === USER_SELF_ID ||
+            currentBill.members.some(member => member.id === memberId && member.userId === me.userId && me.userId)) return;
+        // A payer must be reassigned before removal, or money is orphaned.
+        if (currentBill.mode === 'TIMELINE' && (currentBill.expenses || []).some(expense => expense.payerId === memberId)) return;
         const safeMembers = Array.isArray(currentBill.members) ? currentBill.members : [];
-        const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
-        const updatedMembers = safeMembers.filter((m) => m.id !== memberId);
-        const updatedItems = safeItems.map((item) => ({
-          ...item,
-          assignedMemberIds: (item.assignedMemberIds || []).filter((id) => id !== memberId),
-        }));
+        const updatedMembers = safeMembers.filter(m => m.id !== memberId);
         const updatedBill = {
           ...currentBill,
           members: updatedMembers,
-          items: updatedItems,
-          paidByMemberId:
-            currentBill.paidByMemberId === memberId
-              ? updatedMembers[0]?.id || ''
-              : currentBill.paidByMemberId,
+          timelineMembers: (currentBill.timelineMembers || []).filter(m => m.id !== memberId),
+          items: (currentBill.items || []).map(item => ({
+            ...item,
+            assignedMemberIds: (item.assignedMemberIds || []).filter(id => id !== memberId),
+          })),
+          // Do not leave a removed member's ID in Timeline allocations.
+          expenses: (currentBill.expenses || []).map(expense => ({
+            ...expense,
+            participantIds: (expense.participantIds || []).filter(id => id !== memberId),
+            items: (expense.items || []).map(item => ({
+              ...item,
+              assignedMemberIds: (item.assignedMemberIds || []).filter(id => id !== memberId),
+            })),
+          })),
+          paidByMemberId: currentBill.paidByMemberId === memberId ? (updatedMembers[0]?.id || '') : currentBill.paidByMemberId,
         };
-        set((state) => ({ currentBill: updatedBill, history: withBillInHistory(state, updatedBill) }));
+        set(state => ({ currentBill: updatedBill, history: withBillInHistory(state, updatedBill) }));
+        void get().saveBillToCloud(updatedBill);
       },
 
       updateMember: (memberId: string, updates: Partial<Member>) => {
         const { currentBill } = get();
         if (!currentBill) return;
         const safeMembers = Array.isArray(currentBill.members) ? currentBill.members : [];
+        // One verified account may be represented by only one member per bill.
+        // Never change bill member IDs: item allocations and settlement keys use them.
+        if (updates.userId && (
+          !isValidUUID(updates.userId) ||
+          safeMembers.some(member => member.id !== memberId && member.userId === updates.userId)
+        )) return;
         const updatedBill = {
           ...currentBill,
           members: safeMembers.map((m) =>
             m.id === memberId ? { ...m, ...updates } : m
           ),
+          timelineMembers: (currentBill.timelineMembers || []).map(m => m.id === memberId ? { ...m, ...updates } : m),
         };
         set((state) => ({ currentBill: updatedBill, history: withBillInHistory(state, updatedBill) }));
       },
 
-      saveCurrentMembersAsGroup: (name: string, selectedMembers?: Omit<Member, 'id'>[]) => {
+      saveCurrentMembersAsGroup: (name: string, selectedMembers?: Omit<Member, 'id'>[], avatarUrl?: string) => {
         const { currentBill, savedGroups } = get();
         if (!name.trim()) return;
         const groupMembers: Omit<Member, 'id'>[] = selectedMembers ?? (currentBill?.members || []).map((m) => ({
           name: m.name,
+          userId: m.userId || (useAuthStore.getState().user?.id === m.id ? m.id : undefined),
           avatarColor: m.avatarColor,
           avatar_url: m.avatar_url,
           bank_name: m.bank_name,
@@ -1192,6 +1533,7 @@ export const useBillStore = create<BillState>()(
         const newGroup: MemberGroup = {
           id: generateId(),
           name: name.trim(),
+          ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
           members: groupMembers,
           createdAt: new Date().toISOString(),
         };
@@ -1208,22 +1550,29 @@ export const useBillStore = create<BillState>()(
         const user = useAuthStore.getState().user;
         const profile = useProfileStore.getState().profile;
         const myId = user?.id || profile?.id || USER_SELF_ID;
-        const myName = (profile?.display_name || user?.user_metadata?.display_name || '').trim().toLowerCase();
         const myLatestAvatar = profile?.avatar_url || user?.user_metadata?.avatar_url || user?.user_metadata?.picture || '';
         const safeMembers = Array.isArray(currentBill.members) ? currentBill.members : [];
         const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
         const currentMemberNames = new Set(
-          safeMembers.map((m) => (m.name || '').trim().toLowerCase())
+          safeMembers.filter(m => !m.userId).map((m) => (m.name || '').trim().toLowerCase())
         );
+        const currentMemberAccounts = new Set(safeMembers.map(m => m.userId).filter(Boolean));
         const newMembersToAdd: Member[] = [];
         group.members.forEach((gm, idx) => {
           const rawName = (gm.name || '').trim();
           if (!rawName) return;
-          if (currentMemberNames.has(rawName.toLowerCase())) return;
-          const isMe = myName && rawName.toLowerCase() === myName;
+          const verifiedId = isValidUUID(gm.userId || '') ? gm.userId : undefined;
+          const norm = (name: string) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+          const ownDisplayName = profile?.display_name || user?.user_metadata?.display_name || user?.email?.split('@')[0] || '';
+          // Only suppress a duplicate self entry; never infer an account link by display name.
+          if (verifiedId === user?.id || (!verifiedId && ownDisplayName && norm(rawName) === norm(ownDisplayName))) return;
+          if (verifiedId && currentMemberAccounts.has(verifiedId)) return;
+          if (!verifiedId && currentMemberNames.has(rawName.toLowerCase())) return;
+          const isMe = Boolean(verifiedId && user?.id && verifiedId === user.id);
           newMembersToAdd.push({
             id: isMe ? myId : generateId(),
             name: isMe && profile?.display_name ? profile.display_name : rawName,
+            userId: isMe ? (user?.id || undefined) : (isValidUUID(gm.userId || '') ? gm.userId : undefined),
             avatarColor:
               gm.avatarColor ||
               AVATAR_COLORS[(safeMembers.length + idx) % AVATAR_COLORS.length],
@@ -1238,11 +1587,12 @@ export const useBillStore = create<BillState>()(
             russia_qr_url: isMe ? (profile?.russia_qr_url || '') : (gm.russia_qr_url || ''),
             bankInfo: gm.bankInfo,
           });
-          currentMemberNames.add(rawName.toLowerCase());
+          if (verifiedId) currentMemberAccounts.add(verifiedId);
+          else currentMemberNames.add(rawName.toLowerCase());
         });
 
         const syncedExistingMembers = safeMembers.map((m) => {
-          const isMe = m.id === myId || m.id === USER_SELF_ID || (myName && m.name.trim().toLowerCase() === myName);
+          const isMe = m.id === myId || m.id === USER_SELF_ID || Boolean(user?.id && m.userId === user.id);
           if (!isMe) return m;
           return {
             ...m,
@@ -1250,7 +1600,7 @@ export const useBillStore = create<BillState>()(
           };
         });
         const updatedMembers = [...syncedExistingMembers, ...newMembersToAdd];
-        const updatedItems = safeItems.map((item) => {
+        const updatedItems = currentBill.mode === 'TIMELINE' ? safeItems : safeItems.map((item) => {
           const assigned = Array.isArray(item.assignedMemberIds) ? item.assignedMemberIds : [];
           const wasAssignedToAll = safeMembers.length > 0 && assigned.length === safeMembers.length;
           const isUnassigned = assigned.length === 0;
@@ -1333,7 +1683,6 @@ export const useBillStore = create<BillState>()(
       },
 
       toggleMemberOnItem: (itemId: string, memberId: string) => {
-        lastLocalMutationTime = Date.now(); // Đánh dấu vừa thao tác cục bộ
         const { currentBill } = get();
         if (!currentBill) return;
         const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
@@ -1372,9 +1721,9 @@ export const useBillStore = create<BillState>()(
         void get().saveBillToCloud(updatedBill);
       },
 
-      saveBillToHistory: async () => {
+      saveBillToHistory: async (): Promise<BillSaveResult> => {
         const { currentBill, history } = get();
-        if (!currentBill) return;
+        if (!currentBill) return { status: 'skipped' };
         const existingIndex = history.findIndex((b) => b.id === currentBill.id);
         const updatedHistory =
           existingIndex >= 0
@@ -1383,58 +1732,89 @@ export const useBillStore = create<BillState>()(
         set({ history: updatedHistory });
         const user = useAuthStore.getState().user;
         if (user) {
-          await get().saveBillToCloud(currentBill);
+          return get().saveBillToCloud(currentBill);
         }
+        return { status: 'skipped', billId: currentBill.id };
       },
 
       loadBillFromHistory: async (billId: string) => {
+        const departing = get().currentBill;
+        const departingOwner = useAuthStore.getState().user?.id;
+        if (departing && departingOwner && dirtyBills.has(departingOwner + ':' + departing.id)) {
+          void get().saveBillToCloud(dirtyBills.get(departingOwner + ':' + departing.id));
+        }
+        const generation = ++loadGeneration;
+        const session = saveSession;
+        const owner = useAuthStore.getState().user?.id;
+        const mutation = billMutationRevision;
+        const valid = () => generation === loadGeneration && sessionValid(session, owner) && mutation === billMutationRevision;
         const { history, sharedBills } = get();
+        const localDirty = owner ? dirtyBills.get(owner + ':' + billId) : undefined;
+        if (localDirty) {
+          hydrate(() => set({ currentBill: localDirty }));
+          return;
+        }
         const bill = history.find((b) => b.id === billId)
           || sharedBills.find((b) => b.id === billId || b.shareId === billId);
-        if (bill) {
+        // History rows from fairshare_list_history_light are financial projections.
+        // Never open or save a projection as if it were the complete bill.
+        if (bill && !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
           const userId = useAuthStore.getState().user?.id;
           const ownerId = bill.user_id || (history.some((item) => item.id === bill.id) ? userId : undefined);
           const isOwnedBill = Boolean(userId && ownerId === userId);
-          set({
+          hydrate(() => set({
             currentBill: {
               ...bill,
               user_id: ownerId,
               isSharedBill: isOwnedBill ? false : Boolean(bill.isSharedBill && ownerId && userId && ownerId !== userId),
-              mode: bill.mode || (bill.expenses && bill.expenses.length > 0 ? 'TIMELINE' : 'SINGLE'),
+              mode: (bill.expenses && bill.expenses.length > 0) ? 'TIMELINE' : (bill.mode || 'SINGLE'),
               expenses: Array.isArray(bill.expenses) ? bill.expenses : [],
               items: Array.isArray(bill.items) ? bill.items : [],
               members: Array.isArray(bill.members) ? bill.members : [],
             },
-          });
+          }));
           return;
         }
 
         const user = useAuthStore.getState().user;
         if (!user || !supabase) return;
-        const { data: ownedBill, error: ownedError } = await supabase.from('bills').select('*').eq('id', billId).maybeSingle();
-        if (ownedError) return;
-        let data = ownedBill;
-        let shareId: string | undefined;
-        if (!data) {
-          const { data: shareRow, error: shareError } = await supabase.from('bill_shares')
-            .select('id, bill:bills (*)').eq('id', billId).eq('receiver_id', user.id).maybeSingle();
-          if (shareError) return;
-          data = shareRow?.bill as any;
-          shareId = shareRow?.id;
+        try {
+          const { data: ownedBill, error: ownedError } = await bounded(supabase.from('bills').select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers').eq('id', billId).maybeSingle());
+          if (!valid() || ownedError) return;
+          let data = ownedBill;
+          let shareId: string | undefined;
+          if (!data) {
+            // The history list uses a bill ID, but bill_shares.id is a distinct UUID.
+            const sharedListRow = sharedBills.find(b => b.id === billId || b.shareId === billId);
+            const actualShareId = sharedListRow?.shareId || billId;
+            const { data: shareRow, error: shareError } = await bounded(supabase.from('bill_shares')
+              .select('id, bill:bills (id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers)').eq('id', actualShareId).eq('receiver_id', user.id).maybeSingle());
+            if (!valid() || shareError) return;
+            data = shareRow?.bill as any;
+            shareId = shareRow?.id;
+          }
+          if (!valid() || !data) return;
+          const raw = (data as any).data || data;
+          const loadedBill: BillSession = {
+            ...(raw as BillSession),
+            mode: Array.isArray((raw as BillSession).expenses) && (raw as BillSession).expenses!.length > 0
+              ? 'TIMELINE'
+              : ((raw as BillSession).mode || 'SINGLE'),
+            id: data.id,
+            user_id: data.user_id,
+            isSharedBill: data.user_id !== user.id,
+            shareId: data.user_id !== user.id ? (shareId || billId) : undefined,
+          };
+          hydrate(() => set((state) => ({
+            currentBill: loadedBill,
+            history: loadedBill.isSharedBill ? state.history : withBillInHistory(state, loadedBill),
+            sharedBills: loadedBill.isSharedBill
+              ? state.sharedBills.map(b => b.id === loadedBill.id ? { ...loadedBill, sharedBy: b.sharedBy, shareId: b.shareId } : b)
+              : state.sharedBills,
+          })));
+        } catch (error) {
+          if (valid()) set({ syncError: error instanceof Error ? error.message : 'Bill load failed' });
         }
-        if (!data) return;
-        const raw = (data as any).data || data;
-        const loadedBill: BillSession = {
-          ...(raw as BillSession),
-          id: data.id,
-          user_id: data.user_id,
-          isSharedBill: data.user_id !== user.id,
-          shareId: data.user_id !== user.id ? (shareId || billId) : undefined,
-        };
-        set((state) => ({
-          currentBill: loadedBill,
-          history: loadedBill.isSharedBill ? state.history : withBillInHistory(state, loadedBill),
-        }));
       },
 
       deleteBillFromHistory: async (billId: string) => {
@@ -1458,10 +1838,12 @@ export const useBillStore = create<BillState>()(
         if (!force && hasHistory && now - getSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id) < FETCH_BILLS_COOLDOWN_MS) return;
 
         // Không chặn thao tác Đồng bộ chủ động bởi khóa chống dội ngược.
-        if (!force && hasHistory && Date.now() - lastLocalMutationTime < 4000) {
-          return;
-        }
-
+        const session = saveSession;
+        const generation = ++fetchGeneration;
+        const mutation = billMutationRevision;
+        const acknowledgement = billAcknowledgementRevision;
+        const navigation = loadGeneration;
+        const valid = () => sessionValid(session, user.id) && generation === fetchGeneration;
         isFetchingBills = true;
         setSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id);
           // The bill payload is authoritative. Keep summary only as optional metadata.
@@ -1474,7 +1856,7 @@ export const useBillStore = create<BillState>()(
               title: raw.title || row?.title || 'Hóa đơn',
               date: raw.date || row?.created_at || new Date().toISOString(),
               currency: raw.currency || row?.summary?.currency || 'VND',
-              mode: raw.mode || (Array.isArray(raw.expenses) && raw.expenses.length > 0 ? 'TIMELINE' : 'SINGLE'),
+              mode: Array.isArray(raw.expenses) && raw.expenses.length > 0 ? 'TIMELINE' : (raw.mode || 'SINGLE'),
               items: Array.isArray(raw.items) ? raw.items : [],
               expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
               members: Array.isArray(raw.members) ? raw.members : [],
@@ -1485,18 +1867,40 @@ export const useBillStore = create<BillState>()(
           };
 
         try {
-          const { data: myBillsData, error: myError } = await supabase
-            .from('bills')
-            .select('*')
-            .eq('user_id', user.id)
-            .order('created_at', { ascending: false });
-          if (myError) throw myError;
-
-          const { data: sharedData, error: sharedError } = await supabase
-            .from('bill_shares')
-            .select('id, bill:bills (*), sender:profiles!sender_id (display_name)')
-            .eq('receiver_id', user.id);
-          if (sharedError) throw sharedError;
+          // One compact RPC replaces two full-JSON queries. It retains all fields
+          // needed by History, Reports and the payment-notification counter, but
+          // omits image/payment-media blobs and other non-financial details.
+          // Older deployments keep the existing, full-data read path.
+          let myBillsData: any[];
+          let sharedData: any[];
+          const { data: projected, error: projectionError } = await bounded(
+            supabase.rpc('fairshare_list_history_light')
+          );
+          if (!valid()) return;
+          if (!projectionError && projected && typeof projected === 'object' &&
+              Array.isArray((projected as any).owned) && Array.isArray((projected as any).received)) {
+            myBillsData = (projected as any).owned;
+            sharedData = (projected as any).received;
+          } else if (projectionError?.code === 'PGRST202' || projectionError?.code === '42883') {
+            // Migration SQL is not installed yet. Preserve previous behavior.
+            const { data: ownedRows, error: myError } = await bounded(supabase
+              .from('bills')
+              .select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers')
+              .eq('user_id', user.id)
+              .order('created_at', { ascending: false }));
+            if (!valid()) return;
+            if (myError) throw myError;
+            const { data: receivedRows, error: sharedError } = await bounded(supabase
+              .from('bill_shares')
+              .select('id, bill:bills (id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers), sender:profiles!sender_id (display_name)')
+              .eq('receiver_id', user.id));
+            if (!valid()) return;
+            if (sharedError) throw sharedError;
+            myBillsData = ownedRows || [];
+            sharedData = receivedRows || [];
+          } else {
+            throw projectionError || new Error('Invalid history projection response');
+          }
 
           const myBills = normalizeHistoryBills((myBillsData || [])
             .map((row) => ({ ...normalizeBillRow(row), user_id: user.id, isSharedBill: false })))
@@ -1512,22 +1916,25 @@ export const useBillStore = create<BillState>()(
               isSharedBill: item.bill.user_id !== user.id,
             }));
 
-          // Keep the active bill untouched if a local edit happened during the fetch.
-          if (Date.now() - lastLocalMutationTime < 4000) {
-            set({ history: myBills, sharedBills: sharedBillsList, isSyncing: false });
+          if (mutation !== billMutationRevision || acknowledgement !== billAcknowledgementRevision) {
+            set({ syncError: 'Cloud refresh conflicted with local changes; local data retained.' });
             return;
           }
-
+          const protectedBills = [...dirtyBills.entries()].filter(([key]) => key.startsWith(user.id + ':')).map(([, bill]) => bill);
+          const conflict = protectedBills.length > 0;
+          const protectedIds = new Set(protectedBills.map(bill => bill.id));
+          const safeHistory = [...protectedBills, ...myBills.filter(bill => !protectedIds.has(bill.id))];
           const activeBill = get().currentBill;
           let refreshedCurrentBill = activeBill;
-          if (activeBill) {
+          if (activeBill && navigation === loadGeneration && !protectedIds.has(activeBill.id)) {
             const matchedCloudBill =
               myBills.find((b) => b.id === activeBill.id) ||
               sharedBillsList.find((b) => b.id === activeBill.id);
-            if (matchedCloudBill) {
+            // Do not replace an editable full bill with a read-only list projection.
+            if (matchedCloudBill && !(matchedCloudBill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
               refreshedCurrentBill = {
                 ...matchedCloudBill,
-                currency: activeBill.currency || matchedCloudBill.currency,
+                currency: matchedCloudBill.currency,
                 transfer_confirmations:
                   matchedCloudBill.transfer_confirmations ?? activeBill.transfer_confirmations ?? {},
                 settled_transfers:
@@ -1536,87 +1943,102 @@ export const useBillStore = create<BillState>()(
             }
           }
 
-          set({
-            history: myBills,
+          hydrate(() => set({
+            history: safeHistory,
+            syncError: conflict ? 'Cloud refresh conflicted with unsaved local changes; local data retained.' : null,
             sharedBills: sharedBillsList,
             currentBill: refreshedCurrentBill,
             isSyncing: false,
-          });
+          }));
         } catch (err) {
+          if (!valid()) return;
           set({
             isSyncing: false,
             syncError: err instanceof Error ? err.message : 'Lỗi đồng bộ',
           });
         } finally {
           isFetchingBills = false;
-          lastFetchBillsTime = Date.now();
+          if (valid()) lastFetchBillsTime = Date.now();
         }
       },
 
-      saveBillToCloud: async (billToSave?: BillSession) => {
+      saveBillToCloud: async (billToSave?: BillSession): Promise<BillSaveResult> => {
         const targetBill = billToSave || get().currentBill;
         const user = useAuthStore.getState().user;
-        if (!user || !supabase || !targetBill || targetBill.isSharedBill) return;
-        if ((!targetBill.items || targetBill.items.length === 0) && (!targetBill.members || targetBill.members.length <= 1)) return;
-        const fingerprint = (bill: BillSession) => JSON.stringify({ id: bill.id, user_id: user.id, title: bill.title || 'Hóa đơn', data: { ...bill, currency: bill.currency || 'VND', mode: bill.mode || (bill.expenses?.length ? 'TIMELINE' : 'SINGLE'), expenses: Array.isArray(bill.expenses) ? bill.expenses : [] }, transfer_confirmations: bill.transfer_confirmations || {}, settled_transfers: bill.settled_transfers || [] });
-        const initialFingerprint = fingerprint(targetBill);
-        if (persistedBillFingerprints.get(`${user.id}:${targetBill.id}`) === initialFingerprint) return;
-        lastLocalMutationTime = Date.now(); // Gia hạn khóa chống ghi đè
+        if (!user || !supabase || !targetBill || targetBill.isSharedBill || (targetBill.user_id && targetBill.user_id !== user.id)) return { status: 'skipped' };
+        if (!isValidHistoryBill(targetBill)) return { status: 'skipped' };
+        // Capture exactly the requested revision; never acknowledge a different payload.
+        const cleanBill: BillSession = JSON.parse(billSaveRevision(targetBill));
+        const revision = billSaveRevision(cleanBill);
+        const key = user.id + ':' + cleanBill.id;
+        const identity = { ownerId: user.id, billId: cleanBill.id, revision };
+        const requestId = ++saveRequestId;
+        const session = saveSession;
+        const valid = () => sessionValid(session, user.id);
+        if (!saveQueue.busy(key) && persistedBillFingerprints.get(key) === revision) {
+          if (dirtyBills.has(key) && billSaveRevision(dirtyBills.get(key)!) === revision) dirtyBills.delete(key);
+          return { ...identity, status: 'saved' };
+        }
+        dirtyBills.set(key, cleanBill);
+        const result = await saveQueue.enqueue(key, {
+          revision, valid,
+          notify: result => {
+            if (!valid()) return;
+            if ((get().cloudSaves[key]?.requestId || 0) <= requestId) {
+              set(state => ({ cloudSaves: { ...state.cloudSaves, [key]: { ...identity, requestId, ...result } } }));
+            }
+            if (result.status === 'saved') {
+              billAcknowledgementRevision++;
+              persistedBillFingerprints.set(key, revision);
+              if (dirtyBills.has(key) && billSaveRevision(dirtyBills.get(key)!) === revision) dirtyBills.delete(key);
+            }
+            const active = get().currentBill;
+            if (active?.id === cleanBill.id && billSaveRevision(active) === revision) {
+              const error = 'error' in result ? result.error : undefined;
+              set({ cloudSave: { ...identity, requestId, ...result }, syncError: error || null });
+            }
+          },
+          write: async () => {
+              // One financial authority for autosave, share, History and Reports.
+              const summary = createBillSummary(cleanBill);
 
-        if (cloudSyncTimeout) clearTimeout(cloudSyncTimeout);
+              // Legacy embedded images must survive edits until a verified Storage migration.
+              const persistedData = cleanBill;
+              // Realtime can deliver our own UPDATE before this RPC resolves.
+              rememberLocalBillWrite(user.id, cleanBill.id, persistedData, cleanBill.title || 'Hóa đơn');
+              const { error } = await supabase!.rpc('fairshare_save_bill', {
+                p_bill_id: cleanBill.id,
+                p_title: cleanBill.title || 'Hóa đơn',
+                p_data: persistedData,
+                p_summary: summary,
+              });
+              return { error };
+          },
+        });
+        return { ...identity, ...result };
+      },
 
-        cloudSyncTimeout = setTimeout(async () => {
-          if (!supabase) return;
-          try {
-            lastLocalMutationTime = Date.now();
-            // Lưu ngầm trong nền (Silent Background Sync), KHÔNG bật/tắt isSyncing liên tục để tránh nháy thông báo sao lưu
-            const latestBill = get().currentBill?.id === targetBill.id ? get().currentBill! : targetBill;
-            const cleanBill: BillSession = {
-              ...latestBill,
-              currency: latestBill.currency || 'VND',
-              mode: latestBill.mode || (latestBill.expenses && latestBill.expenses.length > 0 ? 'TIMELINE' : 'SINGLE'),
-              expenses: Array.isArray(latestBill.expenses) ? latestBill.expenses : [],
-            };
-            const timelineExpenses = cleanBill.expenses || [];
-            const billsToSummarize: BillSession[] = cleanBill.mode === 'TIMELINE' && timelineExpenses.length > 0
-              ? timelineExpenses.map((expense) => ({
-                ...cleanBill,
-                items: expense.items || [],
-                taxPercent: expense.taxPercent,
-                tipPercent: expense.tipPercent,
-              }))
-              : [cleanBill];
-            const total = billsToSummarize.reduce((sum, billPart) => {
-              const subtotal = (billPart.items || []).reduce((itemSum, item) =>
-                itemSum + (Number(item.price) || 0) * (Number(item.quantity) || 0), 0);
-              const serviceFee = subtotal * ((Number(billPart.tipPercent) || 0) / 100);
-              const vat = (subtotal + serviceFee) * ((Number(billPart.taxPercent) || 0) / 100);
-              return sum + subtotal + serviceFee + vat;
-            }, 0);
-            const summary = {
-              title: cleanBill.title || 'Hóa đơn',
-              currency: cleanBill.currency,
-              total,
-              memberCount: (cleanBill.mode === 'TIMELINE' ? cleanBill.timelineMembers || cleanBill.members : cleanBill.members).length,
-            };
-            const finalFingerprint = fingerprint(cleanBill);
-            if (persistedBillFingerprints.get(`${user.id}:${cleanBill.id}`) === finalFingerprint) return;
-            const { error } = await supabase.from('bills').upsert({
-              id: cleanBill.id,
-              user_id: user.id,
-              title: cleanBill.title || 'Hóa đơn',
-              data: stripBase64Images(cleanBill),
-              summary,
-              transfer_confirmations: cleanBill.transfer_confirmations || {},
-              settled_transfers: cleanBill.settled_transfers || [],
-              updated_at: new Date().toISOString(),
-            });
-            if (error) throw error;
-            persistedBillFingerprints.set(`${user.id}:${cleanBill.id}`, finalFingerprint);
-          } catch (err) {
-            console.error('Lỗi lưu cloud ngầm:', err);
-          }
-        }, 800);
+      flushPendingSaves: async () => {
+        const owner = useAuthStore.getState().user?.id;
+        if (!owner) return [{ status: 'skipped' }];
+        const pending = [...dirtyBills.entries()].filter(([key]) => key.startsWith(owner + ':'))
+          .map(([, bill]) => get().saveBillToCloud(bill));
+        saveQueue.flush();
+        return Promise.all(pending);
+      },
+
+      syncHistory: async () => {
+        const owner = useAuthStore.getState().user?.id;
+        const session = saveSession;
+        if (!owner) return false;
+        const results = await get().flushPendingSaves();
+        if (!sessionValid(session, owner)) return false;
+        if (results.some(result => result.status !== 'saved')) {
+          set({ syncError: results.find(result => result.error)?.error || 'Some local changes were not acknowledged; refresh stopped.' });
+          return false;
+        }
+        await get().fetchUserBills(true);
+        return sessionValid(session, owner) && !get().syncError;
       },
 
       updateGlobalDisplayName: async (newName: string) => {
@@ -1685,12 +2107,16 @@ export const useBillStore = create<BillState>()(
 
       deleteBillFromCloud: async (billId: string) => {
         if (!supabase) return;
+        const owner = useAuthStore.getState().user?.id;
+        const session = saveSession;
         set({ isSyncing: true, syncError: null });
         try {
-          const { error } = await supabase.from('bills').delete().eq('id', billId);
+          const { error } = await bounded(supabase.from('bills').delete().eq('id', billId));
+          if (!sessionValid(session, owner)) return;
           if (error) throw error;
           set({ isSyncing: false });
         } catch (err) {
+          if (!sessionValid(session, owner)) return;
           set({
             syncError:
               'Lỗi xóa cloud: ' +
@@ -1705,31 +2131,54 @@ export const useBillStore = create<BillState>()(
       },
 
       resetCurrentBill: () => {
-        const defaultMember = getCurrentUserMember();
-        const emptyBill = createEmptyBill();
-        set({
-          currentBill: {
-            ...emptyBill,
-            members: [defaultMember],
-            paidByMemberId: defaultMember.id,
-          },
-        });
+        loadGeneration++;
+        const me = getCurrentUserMember();
+        const previous = get().currentBill;
+        const mode: BillMode = previous?.mode === 'TIMELINE' || previous?.expenses?.length ? 'TIMELINE' : 'SINGLE';
+        const blank: BillSession = { ...createEmptyBill(mode), members: [me], paidByMemberId: me.id };
+        set(state => ({ currentBill: blank, workspaceDrafts: { ...state.workspaceDrafts, [mode]: blank } }));
       },
 
-      resetSessionState: () => {
-        if (cloudSyncTimeout) {
-          clearTimeout(cloudSyncTimeout);
-          cloudSyncTimeout = null;
+      resetSessionState: (ownerId?: string) => {
+        const owner = ownerId || get().currentBill?.user_id || useAuthStore.getState().user?.id;
+        if (get().currentBill || get().history.length || dirtyBills.size || get().savedGroups.length) {
+          const recovery = { currentBill: get().currentBill, history: get().history, savedGroups: get().savedGroups, dirtyBills: [...dirtyBills] };
+          const key = 'fairshare_bill_recovery:' + (owner || 'local');
+          let previous = billRecovery.get(key) || [];
+          try {
+            const stored = JSON.parse(localStorage.getItem(key) || 'null');
+            if (stored) previous = Array.isArray(stored) ? stored : [stored];
+          } catch { /* Keep the in-memory recovery if storage is unavailable. */ }
+          const snapshots = [...previous, recovery];
+          billRecovery.set(key, snapshots);
+          try { localStorage.setItem(key, JSON.stringify(snapshots)); }
+          catch { console.warn('Bill recovery storage unavailable; retaining in memory.'); }
         }
-        lastLocalMutationTime = 0;
-        set({
+        saveSession++;
+        groupsRevision++;
+        loadGeneration++; fetchGeneration++;
+        saveQueue.cancel();
+        dirtyBills.clear();
+        persistedBillFingerprints.clear(); lastSyncedGroupsByUser.clear();
+        lastFetchBillsTime = 0; lastFetchGroupsTime = 0;
+        isFetchingBills = false; isFetchingGroupsInProgress = false;
+        try {
+          for (let i = sessionStorage.length - 1; i >= 0; i--) {
+            const key = sessionStorage.key(i);
+            if (key?.startsWith(BILLS_SYNC_TIME_KEY) || key?.startsWith(GROUPS_SYNC_TIME_KEY)) sessionStorage.removeItem(key);
+          }
+        } catch { /* In-memory session guards remain authoritative. */ }
+        hydrate(() => set({
+          cloudSave: null,
+          cloudSaves: {},
           currentBill: null,
+          workspaceDrafts: {},
           history: [],
           savedGroups: [],
           sharedBills: [],
           isSyncing: false,
           syncError: null,
-        });
+        }));
         try {
           window.localStorage.removeItem('fairshare-storage');
         } catch {
@@ -1738,6 +2187,7 @@ export const useBillStore = create<BillState>()(
       },
 
       importBillFromURL: (encodedData: string) => {
+        loadGeneration++;
         try {
           const json = decodeURIComponent(escape(atob(encodedData)));
           const bill = JSON.parse(json) as BillSession;
@@ -1763,6 +2213,7 @@ export const useBillStore = create<BillState>()(
       storage: safeLocalStorage,
       partialize: (state) => ({
         currentBill: sanitizeBillForLocalStorage(state.currentBill),
+        workspaceDrafts: Object.fromEntries(Object.entries(state.workspaceDrafts).map(([mode, draft]) => [mode, sanitizeBillForLocalStorage(draft)])),
         currency: state.currentBill?.currency ?? 'VND',
         history: state.history.slice(0, 5).map((bill) => sanitizeBillForLocalStorage(bill)),
         savedGroups: stripBase64Images(state.savedGroups),
@@ -1773,10 +2224,11 @@ export const useBillStore = create<BillState>()(
         if (Array.isArray(state.savedGroups)) {
           state.savedGroups = sanitizeGroups(state.savedGroups);
         }
+        if (!state.workspaceDrafts || typeof state.workspaceDrafts !== 'object') state.workspaceDrafts = {};
         if (Array.isArray(state.history)) {
           state.history = state.history.map((b) => ({
             ...b,
-            mode: b?.mode || (Array.isArray(b?.expenses) && b.expenses.length > 0 ? 'TIMELINE' : 'SINGLE'),
+            mode: Array.isArray(b?.expenses) && b.expenses.length > 0 ? 'TIMELINE' : (b?.mode || 'SINGLE'),
             expenses: Array.isArray(b?.expenses) ? b.expenses : [],
             items: Array.isArray(b?.items) ? b.items : [],
             members: Array.isArray(b?.members) ? b.members : [],
@@ -1818,3 +2270,47 @@ export const useBillStore = create<BillState>()(
     }
   )
 );
+// Track committed edits, including mutations whose save is scheduled by the hook.
+useBillStore.subscribe((state, previous) => {
+  if (remoteUpdate) return;
+  if (state.savedGroups !== previous.savedGroups && JSON.stringify(state.savedGroups) !== JSON.stringify(previous.savedGroups)) {
+    groupsRevision++;
+  }
+  if (state.currentBill?.id !== previous.currentBill?.id) loadGeneration++;
+  if (state.currentBill === previous.currentBill && state.history === previous.history && state.sharedBills === previous.sharedBills) return;
+  billMutationRevision++;
+  const owner = useAuthStore.getState().user?.id;
+  if (!owner) return;
+  const changed = state.history.filter(bill => {
+    // List projections must never enter dirtyBills/SaveQueue: they intentionally
+    // omit avatar, banking and payment-media fields from the authoritative bill.
+    if ((bill as BillSession & { __historyProjection?: boolean }).__historyProjection) return false;
+    const old = previous.history.find(candidate => candidate.id === bill.id);
+    return !old || billSaveRevision(old) !== billSaveRevision(bill);
+  });
+  if (state.currentBill && previous.currentBill?.id === state.currentBill.id &&
+      billSaveRevision(state.currentBill) !== billSaveRevision(previous.currentBill)) changed.push(state.currentBill);
+  for (const bill of changed) {
+    if (!bill.isSharedBill && (!bill.user_id || bill.user_id === owner)) dirtyBills.set(owner + ':' + bill.id, JSON.parse(billSaveRevision(bill)));
+  }
+  const old = previous.currentBill;
+  if (old && state.currentBill && old.id !== state.currentBill.id && dirtyBills.has(owner + ':' + old.id)) {
+    // Defer the network queue until after the navigation render, not during the click.
+    // Capture the bill ID, then re-read the freshest dirty revision for this account.
+    const outgoingKey = owner + ':' + old.id;
+    setTimeout(() => {
+      if (useAuthStore.getState().user?.id !== owner) return;
+      const snapshot = dirtyBills.get(outgoingKey);
+      if (!snapshot) return;
+      void useBillStore.getState().saveBillToCloud(snapshot).then(result => {
+        if (result.status === 'error' && useAuthStore.getState().user?.id === owner) {
+          useBillStore.setState({ syncError: result.error || 'Background bill sync failed. Previous bill is in local History; retry sync.' });
+        }
+      }).catch(error => {
+        if (useAuthStore.getState().user?.id === owner) {
+          useBillStore.setState({ syncError: error instanceof Error ? error.message : 'Background bill sync failed.' });
+        }
+      });
+    }, 0);
+  }
+});

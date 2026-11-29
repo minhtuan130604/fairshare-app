@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+/// <reference types="vitest/globals" />
 import { calculateMemberBreakdowns, calculateSettlements } from './calculations';
 import type { BillSession } from '../types/bill';
 
@@ -175,13 +175,13 @@ describe('Bill Calculations', () => {
       mode: 'TIMELINE',
       items: [],
       expenses: [
-        { id: 'lunch', time: '12:00', title: 'Lunch', payerId: 'm1', participantIds: ['m1', 'm2', 'm3'], items: [{ id: 'lunch-item', name: 'Lunch', price: 300000, quantity: 1, assignedMemberIds: [] }], taxPercent: 0, tipPercent: 0 },
-        { id: 'milk-tea', time: '14:30', title: 'Milk tea', payerId: 'm2', participantIds: ['m1', 'm2'], items: [{ id: 'milk-tea-item', name: 'Milk tea', price: 120000, quantity: 1, assignedMemberIds: [] }], taxPercent: 0, tipPercent: 0 },
-        { id: 'photo', time: '16:00', title: 'Photobooth', payerId: 'm3', participantIds: ['m1', 'm2', 'm3'], items: [{ id: 'photo-item', name: 'Photobooth', price: 180000, quantity: 1, assignedMemberIds: [] }], taxPercent: 0, tipPercent: 0 },
+        { id: 'lunch', time: '12:00', title: 'Lunch', payerId: 'm1', participantIds: ['m1', 'm2', 'm3'], items: [{ id: 'lunch-item', name: 'Lunch', price: 300000, quantity: 1, assignedMemberIds: ['m1', 'm2', 'm3'] }], taxPercent: 0, tipPercent: 0 },
+        { id: 'milk-tea', time: '14:30', title: 'Milk tea', payerId: 'm2', participantIds: ['m1', 'm2'], items: [{ id: 'milk-tea-item', name: 'Milk tea', price: 120000, quantity: 1, assignedMemberIds: ['m1', 'm2'] }], taxPercent: 0, tipPercent: 0 },
+        { id: 'photo', time: '16:00', title: 'Photobooth', payerId: 'm3', participantIds: ['m1', 'm2', 'm3'], items: [{ id: 'photo-item', name: 'Photobooth', price: 180000, quantity: 1, assignedMemberIds: ['m1', 'm2', 'm3'] }], taxPercent: 0, tipPercent: 0 },
       ],
     };
     const breakdowns = calculateMemberBreakdowns(timelineBill);
-    expect(breakdowns).toHaveLength(4);
+    expect(breakdowns).toHaveLength(3);
     expect(breakdowns.find((b) => b.memberId === 'm1')?.netBalance).toBeCloseTo(80000, 5);
     expect(breakdowns.find((b) => b.memberId === 'm2')?.netBalance).toBeCloseTo(-100000, 5);
     expect(breakdowns.find((b) => b.memberId === 'm3')?.netBalance).toBeCloseTo(20000, 5);
@@ -189,6 +189,36 @@ describe('Bill Calculations', () => {
       { fromMemberId: 'm2', toMemberId: 'm1', amount: 80000 },
       { fromMemberId: 'm2', toMemberId: 'm3', amount: 20000 },
     ]);
+  });
+
+  it('does not charge unticked timeline participants and never invents absent names from the stage list', () => {
+    const bill: BillSession = {
+      ...mockBill, mode: 'TIMELINE', items: [],
+      expenses: [{
+        id: 'e1', title: 'Dinner', time: '19:00', payerId: 'm1',
+        participantIds: ['m1', 'm2', 'm3', 'old-guest'],
+        items: [
+          { id: 'a', name: 'Shared by two', price: 200, quantity: 1, assignedMemberIds: ['m1', 'm2'] },
+          { id: 'b', name: 'Not assigned', price: 100, quantity: 1, assignedMemberIds: [] },
+        ], taxPercent: 0, tipPercent: 0,
+      }],
+    };
+    const breakdowns = calculateMemberBreakdowns(bill);
+    expect(breakdowns.find(b => b.memberId === 'm1')?.totalOwed).toBe(100);
+    expect(breakdowns.find(b => b.memberId === 'm2')?.totalOwed).toBe(100);
+    expect(breakdowns.find(b => b.memberId === 'm3')?.totalOwed).toBe(0);
+    expect(breakdowns.some(b => b.memberId === 'old-guest')).toBe(false);
+  });
+
+  it('keeps participant fallback only for legacy timeline records without an assignment field', () => {
+    const bill: BillSession = { ...mockBill, mode: 'TIMELINE', items: [], expenses: [{
+      id: 'legacy', title: 'Legacy', time: '10:00', payerId: 'm1', participantIds: ['m1', 'm2'],
+      items: [{ id: 'legacy-item', name: 'Legacy item', price: 100, quantity: 1 } as BillSession['items'][number]],
+      taxPercent: 0, tipPercent: 0,
+    }] };
+    const rows = calculateMemberBreakdowns(bill);
+    expect(rows.find(r => r.memberId === 'm1')?.totalOwed).toBe(50);
+    expect(rows.find(r => r.memberId === 'm2')?.totalOwed).toBe(50);
   });
 
   it('merges main and timeline members for timeline breakdowns', () => {
@@ -204,7 +234,7 @@ describe('Bill Calculations', () => {
         title: 'Group lunch',
         payerId: 'm1',
         participantIds: ['m1', 'm2', 'm3', 'm4'],
-        items: [{ id: 'timeline-item', name: 'Lunch', price: 400, quantity: 1, assignedMemberIds: [] }],
+        items: [{ id: 'timeline-item', name: 'Lunch', price: 400, quantity: 1, assignedMemberIds: ['m1', 'm2', 'm3', 'm4'] }],
         taxPercent: 0,
         tipPercent: 0,
       }],

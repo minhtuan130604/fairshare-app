@@ -1,6 +1,7 @@
 
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { CheckCircle2, Pencil, Plus } from 'lucide-react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { CheckCircle2, Dices, Pencil, Plus } from 'lucide-react';
+import { HomePage } from './pages/HomePage';
 import { HistoryPage } from './pages/HistoryPage';
 import { GroupsPage } from './pages/GroupsPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -10,11 +11,18 @@ const SpendingAnalyticsDashboard = lazy(() => import('./components/analytics/Spe
 
 import { OnboardingGuide } from './components/layout/OnboardingGuide';
 import { EmptyBillState } from './components/layout/EmptyBillState';
-import { useBillStore } from './store/useBillStore';
+import { useBillStore, captureBillHydrationGuard, applyRemoteBillUpdate } from './store/useBillStore';
 import { useAuthStore } from './store/useAuthStore';
 import { LandingPage } from './components/auth/LandingPage';
+import { AuthModal } from './components/auth/AuthModal';
+import { GuestTrial } from './components/guest/GuestTrial';
+import { LegalPage } from './pages/LegalPage';
 import { ResetPasswordPage } from './components/auth/ResetPasswordPage';
-import { Header } from './components/layout/Header';
+import { AppShell } from './components/layout/AppShell';
+import { SingleBillWorkspace } from './components/singleBill/SingleBillWorkspace';
+import { GroupBillsOverview } from './components/groupBills/GroupBillsOverview';
+import { shouldRenderNeoSingleBill } from './components/singleBill/previewState';
+import './components/layout/AppShell.css';
 import { Footer } from './components/layout/Footer';
 import { SupportWidget } from './components/support/SupportWidget';
 import { BillControls } from './components/layout/BillControls';
@@ -34,11 +42,14 @@ import { useAutoSaveBill } from './hooks/useAutoSaveBill';
 import { MobileNav } from './components/layout/MobileNav';
 import { useRealtimeBills } from './hooks/useRealtimeBills';
 import { supabase } from './lib/supabase';
+import { checkAdminAccountWithQuery, createBootstrapController } from './appInitialization';
 import { PublicBillPage } from './pages/PublicBillPage';
 
 import type { ActivePage } from './components/layout/Header';
 
 import { isBillReadOnly } from './types/bill';
+import './components/layout/Workspace.css';
+import './components/groupBills/GroupBillsScreen.css';
 
 type Tab = 'members' | 'items' | 'summary';
 
@@ -59,6 +70,7 @@ function AppContent() {
     importBillFromURL,
     loadBillFromHistory,
     initializeNewBill,
+    createFreshBill,
     updateBillTitle,
   } = useBillStore();
 
@@ -74,8 +86,14 @@ function AppContent() {
   const [isScanOpen, setIsScanOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<Tab>('items');
   const [activePage, setActivePage] = useState<ActivePage>('workspace');
+  const previousActivePageRef = useRef<ActivePage>(activePage);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [isSwitchAccountOpen, setIsSwitchAccountOpen] = useState(false);
+  const [guestTrialOpen, setGuestTrialOpen] = useState(false);
   const [isAdminAccount, setIsAdminAccount] = useState<boolean | null>(null);
+  const [adminUserId, setAdminUserId] = useState<string | undefined>();
+  const [bootstrapError, setBootstrapError] = useState(false);
+  const bootstrapControllerRef = useRef<ReturnType<typeof createBootstrapController> | null>(null);
 
   const [isResetPasswordRoute, setIsResetPasswordRoute] = useState(
     () => new URLSearchParams(window.location.search).get('reset-password') === '1',
@@ -83,18 +101,23 @@ function AppContent() {
 
   // Lắng nghe Realtime trực tiếp cho hóa đơn đang mở
   const currentBillId = currentBill?.id;
+  // Keep the mutation guard fresh without tearing down Realtime on every edit.
+  const hydrationGuardRef = useRef(captureBillHydrationGuard());
+  hydrationGuardRef.current = captureBillHydrationGuard();
   useEffect(() => {
     if (!currentBillId || !supabase) return;
 
     const client = supabase;
+    let active = true;
     const channel = client
       .channel(`bill-transfer-${currentBillId}`)
       .on(
         'broadcast',
         { event: 'transfer_confirmation_updated' },
         ({ payload }: { payload: any }) => {
+          if (!active || !hydrationGuardRef.current()) return;
           if (payload?.billId !== currentBillId) return;
-          useBillStore.setState((state) => {
+          applyRemoteBillUpdate((state) => {
             if (!state.currentBill || state.currentBill.id !== currentBillId) return state;
             const nextBill = {
               ...state.currentBill,
@@ -118,6 +141,7 @@ function AppContent() {
           filter: `id=eq.${currentBillId}`,
         },
         (payload: any) => {
+          if (!active || !hydrationGuardRef.current()) return;
           const raw = payload.new?.data || payload.new || {};
           const newConfirmations =
             raw.transfer_confirmations || payload.new?.transfer_confirmations;
@@ -127,7 +151,7 @@ function AppContent() {
 
 
           if (newConfirmations !== undefined || newSettled !== undefined) {
-            useBillStore.setState((state) => {
+            applyRemoteBillUpdate((state) => {
               if (!state.currentBill || state.currentBill.id !== currentBillId) return state;
               const nextBill = {
                 ...state.currentBill,
@@ -146,46 +170,67 @@ function AppContent() {
       .subscribe();
 
     return () => {
+      active = false;
       void client.removeChannel(channel);
     };
-  }, [currentBillId]);
+  }, [currentBillId, userId]);
 
 
-  // Kiểm tra quyền hạn Admin
+  // Admin is optional for the standard workspace and must fail closed.
   useEffect(() => {
-    if (!userId || !supabase) {
-      setIsAdminAccount(false);
+    if (!userId) {
+      bootstrapControllerRef.current?.invalidate();
       return;
     }
 
-    let mounted = true;
-    void (async () => {
-      try {
-        const { data } = await supabase
-          .from('app_admins')
-          .select('role')
-          .eq('user_id', userId)
-          .maybeSingle();
+    const controller = createBootstrapController({
+      checkAdmin: (accountId) => checkAdminAccountWithQuery(
+        (adminUserId) => supabase
+          ? supabase.from('app_admins').select('role').eq('user_id', adminUserId).maybeSingle()
+          : Promise.resolve({ data: null }),
+        accountId,
+      ),
+      initializeBill: () => initializeNewBill(),
+      getCurrentUserId: () => useAuthStore.getState().user?.id,
+    });
+    bootstrapControllerRef.current = controller;
+    setBootstrapError(false);
 
-        if (mounted) {
-          setIsAdminAccount(Boolean(data));
-        }
-      } catch {
-        if (mounted) setIsAdminAccount(false);
+    void controller.start(userId).then((result) => {
+      if (result.status === 'stale' || useAuthStore.getState().user?.id !== userId) return;
+      if (result.status === 'error') {
+        setBootstrapError(true);
+        return;
       }
-    })();
+      setIsAdminAccount(result.isAdmin);
+      setAdminUserId(userId);
+    });
 
-    return () => {
-      mounted = false;
-    };
-  }, [userId]);
+    return () => controller.invalidate();
+  }, [initializeNewBill, userId]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', theme === 'dark' ? '#0f1715' : '#ffffff');
+      ?.setAttribute('content', theme === 'dark' ? '#0b1220' : '#f7f9fc');
   }, [theme]);
+
+  useLayoutEffect(() => {
+    const wasHistory = previousActivePageRef.current === 'history';
+    previousActivePageRef.current = activePage;
+    if (!wasHistory || activePage !== 'workspace') return;
+
+    const resetDocumentScroll = () => {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    };
+
+    resetDocumentScroll();
+    const frame = window.requestAnimationFrame(resetDocumentScroll);
+    return () => window.cancelAnimationFrame(frame);
+  }, [activePage]);
 
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
@@ -206,11 +251,6 @@ function AppContent() {
     }
   }, [importBillFromURL, loadBillFromHistory, userId]);
 
-  useEffect(() => {
-  if (userId && !isAdminAccount && !currentBill) {
-    initializeNewBill();
-  }
-}, [userId, isAdminAccount, currentBill, initializeNewBill]);
 
   const publicBillMatch = window.location.pathname.match(/^\/bill\/([^/]+)\/?$/);
   if (publicBillMatch) {
@@ -227,7 +267,9 @@ function AppContent() {
   }
 
   if (!user) {
-    if (isTransitioning) {
+    // Keep an active guest bill mounted while the sign-in form is submitting.
+    // Otherwise an unsuccessful login unmounts GuestTrial and loses local items.
+    if (isTransitioning && !guestTrialOpen) {
       return (
         <div className="min-h-screen bg-canvas text-ink flex flex-col items-center justify-center gap-5">
           <div className="relative flex h-16 w-16 items-center justify-center">
@@ -241,10 +283,32 @@ function AppContent() {
         </div>
       );
     }
-    return <LandingPage />;
+    if (guestTrialOpen) return <GuestTrial onExit={() => setGuestTrialOpen(false)} />;
+    return <LandingPage onTryGuest={() => setGuestTrialOpen(true)} />;
   }
 
-  if (isTransitioning || isAdminAccount === null) {
+  if (bootstrapError) {
+    return (
+      <div className="min-h-screen bg-canvas text-ink flex flex-col items-center justify-center gap-4 px-6 text-center">
+        <h2 className="text-lg font-semibold">{t('workspaceInitFailed', locale)}</h2>
+        <p className="text-sm text-ink-2">{t('workspaceInitRetry', locale)}</p>
+        <button type="button" className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white" onClick={() => {
+          setBootstrapError(false);
+          setIsAdminAccount(null);
+          bootstrapControllerRef.current?.invalidate();
+          if (userId) void bootstrapControllerRef.current?.start(userId).then((result) => {
+            if (result.status === 'error') setBootstrapError(true);
+            else if (result.status === 'ready') {
+              setIsAdminAccount(result.isAdmin);
+              setAdminUserId(userId);
+            }
+          });
+        }}>{t('retry', locale)}</button>
+      </div>
+    );
+  }
+
+  if (isTransitioning || isAdminAccount === null || adminUserId !== userId) {
     return (
       <div className="min-h-screen bg-canvas text-ink flex flex-col items-center justify-center gap-5">
         <div className="relative flex h-16 w-16 items-center justify-center">
@@ -273,11 +337,22 @@ function AppContent() {
 
   if (!currentBill) {
     return (
-      <>
-        <div className="min-h-screen bg-canvas text-ink flex items-center justify-center">
-          <p className="text-ink-2">{t('loading', locale)}</p>
-        </div>
-      </>
+      <div className="min-h-screen bg-canvas text-ink flex flex-col items-center justify-center gap-4 px-6 text-center">
+        <h2 className="text-lg font-semibold">{t('workspaceInitFailed', locale)}</h2>
+        <p className="text-sm text-ink-2">{t('workspaceInitRetry', locale)}</p>
+        <button type="button" className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white" onClick={() => {
+          if (!userId || !bootstrapControllerRef.current) return;
+          setBootstrapError(false);
+          bootstrapControllerRef.current.invalidate();
+          void bootstrapControllerRef.current.start(userId).then((result) => {
+            if (result.status === 'error') setBootstrapError(true);
+            else if (result.status === 'ready') {
+              setIsAdminAccount(result.isAdmin);
+              setAdminUserId(userId);
+            }
+          });
+        }}>{t('retry', locale)}</button>
+      </div>
     );
   }
 
@@ -285,16 +360,32 @@ function AppContent() {
   const openRoulette = () => setIsRouletteOpen(true);
   const openScan = () => setIsScanOpen(true);
   const handleNavigate = (page: ActivePage) => setActivePage(page);
+  const handleNewBill = () => {
+    // createFreshBill commits the new workspace synchronously; remote save is deferred.
+    // Do not await cloud I/O (or even a Promise microtask) before updating navigation.
+    const navigation = createFreshBill();
+    setMobileTab('items');
+    handleNavigate('workspace');
+    void navigation.catch(() => {
+      window.alert(locale === 'vi' ? 'Không tạo được hóa đơn mới. Hãy kiểm tra History và thử lại.' :
+        locale === 'ru' ? 'Не удалось создать новый счёт. Проверьте историю.' :
+        locale === 'zh' ? '无法创建新账单，请检查历史记录。' :
+        'Could not create a new bill. Check History and try again.');
+    });
+  };
+  // Neo Blue is shared between owners and read-only viewers; backend rights remain separate.
+  // Explicit legacy fallback remains available with ?neo-blue=0.
+  const useNeoSingleBill = shouldRenderNeoSingleBill(currentBill, user?.id, new URLSearchParams(window.location.search).get('neo-blue'));
+  const isTimelineViewer = currentBill.mode === 'TIMELINE' || Boolean(currentBill.expenses?.length);
 
   return (
     <>
-      <div className="min-h-screen bg-canvas text-ink flex flex-col relative">
-      <Header activePage={activePage} onNavigate={handleNavigate} />
+      <AppShell activePage={activePage} onNavigate={handleNavigate} neoSingleBill={activePage === 'workspace' && (useNeoSingleBill || isTimelineViewer)} onShare={openShare} onNewBill={() => { void handleNewBill(); }}>
 
       {/* Trạng thái lưu cloud */}
-      {(saveStatus || isSyncing) && (
-        <div className="fixed bottom-6 left-6 z-40 bg-card/95 backdrop-blur border border-line text-xs px-3.5 py-2 rounded-full shadow-xl flex items-center gap-2 text-ink-2 pointer-events-none animate-fadeIn">
-          {(saveStatus === 'saving' || (!saveStatus && isSyncing)) && (
+      {(saveStatus !== 'idle' || isSyncing) && (
+        <div className="workspace-save-status fixed bottom-6 left-6 z-40 max-w-[calc(100%-3rem)] bg-surface/95 backdrop-blur border border-line text-xs px-3.5 py-2 rounded-full shadow-sm flex items-center gap-2 text-ink-2 pointer-events-none animate-fadeIn">
+          {(saveStatus === 'saving' || (saveStatus === 'idle' && isSyncing)) && (
             <>
               <span className="inline-block w-2 h-2 rounded-full bg-accent animate-ping" />
               <span>{t('savingToCloud', locale)}</span>
@@ -302,30 +393,43 @@ function AppContent() {
           )}
           {saveStatus === 'saved' && !isSyncing && (
             <>
-              <span className="text-emerald-500 font-bold">✓</span>
+              <span className="text-accent font-bold">✓</span>
               <span>{t('savedToCloud', locale)}</span>
             </>
           )}
-          {saveStatus === 'unsaved' && !isSyncing && (
+          {(saveStatus === 'unsaved' || saveStatus === 'queued' || saveStatus === 'superseded' || saveStatus === 'cancelled') && !isSyncing && (
             <>
-              <span className="inline-block w-2 h-2 rounded-full bg-amber-500" />
+              <span className="inline-block w-2 h-2 shrink-0 rounded-full bg-warn" />
               <span>{t('unsavedChanges', locale)}</span>
             </>
           )}
           {saveStatus === 'error' && (
             <>
-              <span className="text-rose-500 font-bold">✕</span>
+              <span className="text-danger font-bold">✕</span>
               <span>{t('saveError', locale)}</span>
             </>
           )}
         </div>
       )}
 
-      <div className="flex-1 pb-24 lg:pb-8">
+      <MobileNav
+        activeTab={mobileTab}
+        showWorkspaceSections={!useNeoSingleBill && !isTimelineViewer}
+        onTabChange={(tab) => { setActivePage('workspace'); setMobileTab(tab); }}
+        onShareClick={openShare}
+        onOpenProfile={() => handleNavigate('profile')}
+        activePage={activePage}
+        onNavigate={(page) => { handleNavigate(page); if (page === 'workspace') setMobileTab('items'); }}
+      />
+
+      <div className="workspace-content flex-1 pb-24 lg:pb-8">
+        {activePage === 'home' && <HomePage onNavigate={handleNavigate} onScan={() => { if (currentBill.isSharedBill || isBillReadOnly(currentBill, user?.id)) initializeNewBill(); handleNavigate('workspace'); openScan(); }} onNewBill={() => { void handleNewBill(); }} />}
+
         {activePage === 'history' && (
           <HistoryPage
             onBack={() => setActivePage('workspace')}
             onOpenBill={() => setActivePage('workspace')}
+            onReports={() => setActivePage('analytics')}
           />
         )}
 
@@ -340,18 +444,21 @@ function AppContent() {
         )}
 
         {activePage === 'profile' && (
-          <ProfilePage onBack={() => setActivePage('workspace')} />
+          <ProfilePage onBack={() => setActivePage('workspace')} onOpenSupport={() => setIsFeedbackOpen(true)} onSwitchAccount={() => setIsSwitchAccountOpen(true)} />
         )}
 
         {activePage === 'workspace' && (
-          <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
-            <OnboardingGuide />
-
-            <section className="mb-6 mt-7">
-              <p className="text-[11px] font-semibold tracking-[0.24em] text-ink-3">
+          <main className={`workspace-main mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8 lg:py-6${useNeoSingleBill ? ' single-bill-main' : ''}${isTimelineViewer ? ' group-bills-neo' : ''}`}>
+            {useNeoSingleBill ? <>
+              <SingleBillWorkspace key={currentBill.id} onScan={openScan} onShare={openShare}
+                onRoulette={openRoulette} onProfile={() => handleNavigate('profile')} />
+            </> : <>
+            {!isTimelineViewer && <OnboardingGuide />}
+            {!isTimelineViewer && <section className="mb-3 mt-4">
+              <p className="text-[10px] font-bold tracking-[0.16em] text-accent">
                 {workspaceCopy.workspace}
               </p>
-              <div className="group mt-2 flex items-center gap-3">
+              <div className="group mt-1 flex items-center gap-2 rounded-xl border border-transparent px-2 py-1.5 -mx-2 transition-colors focus-within:border-accent/40 focus-within:bg-surface">
                 <input
                   type="text"
                   value={currentBill.title}
@@ -359,52 +466,68 @@ function AppContent() {
                   placeholder={t('billTitlePlaceholder', locale)}
                   disabled={isBillReadOnly(currentBill, user?.id)}
                   aria-label={workspaceCopy.editTitle}
-                  className="min-w-0 flex-1 bg-transparent text-3xl font-semibold tracking-tight text-ink outline-none placeholder:text-ink-3/60 sm:text-4xl"
+                  className="min-w-0 flex-1 bg-transparent text-2xl font-extrabold tracking-tight text-ink outline-none placeholder:text-ink-2 disabled:cursor-default sm:text-3xl"
                 />
                 <Pencil
                   aria-hidden="true"
-                  className="h-4 w-4 shrink-0 text-ink-3 opacity-50 transition-opacity group-focus-within:opacity-0"
+                  className="h-3.5 w-3.5 shrink-0 text-ink-2 transition-colors group-focus-within:text-accent"
                 />
               </div>
               {Boolean(currentBill?.isSharedBill && currentBill?.user_id && user?.id && currentBill.user_id !== user.id) && (
-                <p className="mt-2 text-xs text-amber-500/90">{t('readOnlyBillNotice', locale)}</p>
+                <p className="mt-2 text-xs text-warn">{t('readOnlyBillNotice', locale)}</p>
               )}
-            </section>
+            </section>}
 
-            <div className="mt-4">
-              <BillControls />
-            </div>
+            {isTimelineViewer ? (
+              <div className="group-bills-toolbar">
+                <BillControls compact />
+              </div>
+            ) : (
+              <div className="mt-3"><BillControls /></div>
+            )}
+            {isTimelineViewer && <GroupBillsOverview onNewBill={() => { void handleNewBill(); }} />}
 
             {/* GIAO DIỆN DESKTOP (lg:grid) */}
-            <div className="mt-5 hidden items-start gap-5 lg:grid lg:grid-cols-2">
-              <div className="space-y-5">
-                {currentBill.mode === 'TIMELINE' ? (
-                  <TimelineExpenseList />
+            <div className="workspace-columns mt-4 hidden items-start gap-4 lg:grid">
+              <div className="workspace-entry min-w-0 space-y-4">
+                {isTimelineViewer ? (
+                  <>
+                    <TimelineExpenseList />
+                    <button type="button" className="group-bills-roulette" onClick={openRoulette}>
+                      <Dices size={18} aria-hidden="true" /> {t('rouletteTitle', locale)}
+                    </button>
+                  </>
                 ) : (
                   <>
+                    <details open className="workspace-members group rounded-2xl border border-line bg-surface">
+                      <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-ink">
+                        {t('membersNav', locale)}
+                      </summary>
+                      <MemberManager />
+                    </details>
                     {currentBill.items.length === 0 && (
                       <EmptyBillState
                         onScan={openScan}
                         onSelectItemsTab={() => setMobileTab('items')}
                       />
                     )}
-                    <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-[#0f1715]/80 p-4 shadow-lg shadow-black/10 backdrop-blur-md">
-                      <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-400" />
+                    <div className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
+                      <CheckCircle2 aria-hidden="true" className="h-5 w-5 shrink-0 text-accent" />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-semibold text-ink">
                           {currentBill.title || workspaceCopy.billTitlePlaceholder}
                         </p>
-                        <p className="mt-1 text-xs text-ink-3">
+                        <p className="mt-1 text-xs text-ink-2">
                           {currentBill.items.length} {workspaceCopy.items}{' '}
                           <span aria-hidden="true">•</span> {workspaceCopy.aiReady}
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={initializeNewBill}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-400/20 bg-emerald-400/10 px-3 py-2 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-400/20 cursor-pointer"
+                        onClick={() => { void handleNewBill(); }}
+                        className="inline-flex min-h-11 max-w-[50%] shrink-0 items-center gap-1.5 rounded-xl border border-accent/15 bg-accent-soft px-3 py-2 text-xs font-semibold text-accent transition hover:border-accent/40 cursor-pointer"
                       >
-                        <Plus className="h-3.5 w-3.5" />
+                        <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                         {workspaceCopy.newBill}
                       </button>
                     </div>
@@ -414,32 +537,31 @@ function AppContent() {
 
                     {/* 2. Danh sách món ăn */}
                     <ItemList />
-
-                    {/* 3. Tờ hóa đơn LiveReceiptCard */}
-                    <LiveReceiptCard />
-
-                    {/* 4. Quản lý thành viên */}
-                    <details className="group rounded-2xl border border-white/10 bg-[#0f1715]/80 p-4 backdrop-blur-md">
-                      <summary className="cursor-pointer list-none text-sm font-semibold text-emerald-100">
-                        {t('membersNav', locale)}
-                      </summary>
-                      <div className="mt-4">
-                        <MemberManager />
-                      </div>
-                    </details>
                   </>
                 )}
               </div>
 
-              {/* Cột phải: Chuyển khoản & Thao tác */}
-              <div className="space-y-5">
-                <DebtSettlementFlow />
-                <ActionButtons onShare={openShare} onRoulette={openRoulette} />
+              {/* Timeline: settlement remains visible; full receipt and breakdown live in Share & Export. */}
+              <div className="workspace-summary min-w-0 space-y-4">
+                {!isTimelineViewer && <LiveReceiptCard />}
+                <DebtSettlementFlow showEmptyTimelineCard={isTimelineViewer} />
+                {!isTimelineViewer && <ActionButtons onShare={openShare} onRoulette={openRoulette} />}
               </div>
             </div>
 
-            {/* GIAO DIỆN MOBILE (lg:hidden) */}
-            <div className="mt-5 space-y-6 lg:hidden">
+            {/* Group Bills has a single continuous mobile flow as in the approved Figma pilot. */}
+            {isTimelineViewer ? (
+              <div className="group-bills-mobile-flow mt-4 space-y-4 lg:hidden">
+                <TimelineExpenseList />
+                <div className="workspace-summary space-y-4">
+                  <DebtSettlementFlow />
+                  <button type="button" className="group-bills-roulette" onClick={openRoulette}>
+                    <Dices size={18} aria-hidden="true" /> {t('rouletteTitle', locale)}
+                  </button>
+                </div>
+              </div>
+            ) : (
+            <div className="mt-4 space-y-4 lg:hidden">
               {mobileTab === 'items' &&
                 currentBill.mode === 'SINGLE' &&
                 currentBill.items.length === 0 && (
@@ -450,70 +572,55 @@ function AppContent() {
                 )}
 
               {mobileTab === 'members' && (
-                <div className="space-y-6">
+                <div className="space-y-4">
                   <MemberManager />
                 </div>
               )}
 
               {mobileTab === 'items' && (
-                <div className="space-y-6">
-                  <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-[#0f1715]/80 p-4 shadow-lg shadow-black/10 backdrop-blur-md">
-                    <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-400" />
+                <div className="space-y-4">
+                  <div className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
+                    <CheckCircle2 aria-hidden="true" className="h-5 w-5 shrink-0 text-accent" />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-semibold text-ink">
                         {currentBill.title || workspaceCopy.billTitlePlaceholder}
                       </p>
-                      <p className="mt-1 text-xs text-ink-3">
+                      <p className="mt-1 text-xs text-ink-2">
                         {currentBill.items.length} {workspaceCopy.items}{' '}
                         <span aria-hidden="true">•</span> {workspaceCopy.aiReady}
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={initializeNewBill}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-emerald-400/20 bg-emerald-400/10 px-3 py-2 text-xs font-semibold text-emerald-300 cursor-pointer"
+                      onClick={() => { void handleNewBill(); }}
+                      className="inline-flex min-h-11 max-w-[50%] shrink-0 items-center gap-1.5 rounded-xl border border-accent/15 bg-accent-soft px-3 py-2 text-xs font-semibold text-accent transition hover:border-accent/40 cursor-pointer"
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                       {workspaceCopy.newBill}
                     </button>
                   </div>
 
-                  {currentBill.mode === 'TIMELINE' ? (
-                    <TimelineExpenseList />
-                  ) : (
-                    <>
-                      <QuickAddForm onScan={openScan} />
-                      <ItemList />
-                    </>
-                  )}
+                  <QuickAddForm onScan={openScan} />
+                  <ItemList />
                 </div>
               )}
 
               {mobileTab === 'summary' && (
-                <div className="space-y-6">
+                <div className="workspace-summary space-y-4">
                   <LiveReceiptCard />
                   <DebtSettlementFlow />
                   <ActionButtons onShare={openShare} onRoulette={openRoulette} />
                 </div>
               )}
             </div>
+            )}
+            </>}
           </main>
         )}
       </div>
 
-      {/* Thanh điều hướng cố định mép dưới chỉ dành cho Mobile */}
-     <MobileNav
-        activeTab={mobileTab}
-        onTabChange={(tab) => {
-          setActivePage('workspace');
-          setMobileTab(tab);
-        }}
-        onShareClick={openShare}
-        onOpenProfile={() => setActivePage('profile')}
-      />
-
       {/* Ẩn Footer trên mobile để không bị MobileNav che khuất; chỉ hiện trên Desktop */}
-      <div className="hidden lg:block">
+      <div className={activePage === 'workspace' && (useNeoSingleBill || isTimelineViewer) ? 'hidden' : 'hidden lg:block'}>
         <Footer onOpenFeedback={() => setIsFeedbackOpen(true)} />
       </div>
 
@@ -528,18 +635,23 @@ function AppContent() {
         isOpen={isRouletteOpen}
         onClose={() => setIsRouletteOpen(false)}
       />
-      </div>
+      </AppShell>
+      <AuthModal
+        isOpen={isSwitchAccountOpen}
+        onClose={() => setIsSwitchAccountOpen(false)}
+        initialMode="login"
+        switchAccountMode
+      />
     </>
   );
 }
 
 export function App() {
-  //throw new Error("Test crash app");
-  return (
-    <>
-      <AppContent />
-    </>
-  );
+  const legalPath = window.location.pathname.replace(/\/+$/, '');
+  if (legalPath === '/privacy' || legalPath === '/terms') {
+    return <LegalPage kind={legalPath === '/privacy' ? 'privacy' : 'terms'} />;
+  }
+  return <AppContent />;
 }
 
 export default App;

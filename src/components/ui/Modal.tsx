@@ -10,9 +10,10 @@ interface ModalProps {
   children: ReactNode;
   footer?: ReactNode;
   maxWidth?: string;
+  variant?: 'default' | 'auth';
 }
 
-export function Modal({ isOpen, onClose, title, children, footer, maxWidth = 'max-w-lg' }: ModalProps) {
+export function Modal({ isOpen, onClose, title, children, footer, maxWidth = 'max-w-lg', variant = 'default' }: ModalProps) {
   const { locale } = useLocale();
 
   useEffect(() => {
@@ -46,15 +47,15 @@ export function Modal({ isOpen, onClose, title, children, footer, maxWidth = 'ma
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 16 }}
             transition={{ duration: 0.18 }}
-            className={`relative w-full ${maxWidth} max-h-[90vh] flex flex-col bg-surface border border-line rounded-2xl shadow-2xl overflow-hidden`}
+            className={`relative w-full ${maxWidth} max-h-[90vh] flex flex-col bg-surface border border-line rounded-2xl shadow-2xl overflow-hidden ${variant === 'auth' ? 'fs-auth-dialog' : ''}`}
           >
-            <div className="flex items-center justify-between px-5 py-4 border-b border-line">
+            {variant !== 'auth' && <div className="flex items-center justify-between px-5 py-4 border-b border-line">
               <h3 className="text-lg font-semibold">{title}</h3>
               <button onClick={onClose} className="icon-btn" aria-label={t('close', locale)}>
                 <X className="w-5 h-5" />
               </button>
-            </div>
-            <div className="flex-1 overflow-y-auto thin-scroll p-5">{children}</div>
+            </div>}
+            <div className={`flex-1 overflow-y-auto thin-scroll p-5 ${variant === 'auth' ? 'fs-auth-dialog-body' : ''}`}>{children}</div>
             {footer && <div className="px-5 py-4 border-t border-line">{footer}</div>}
           </motion.div>
         </div>

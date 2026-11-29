@@ -1,0 +1,83 @@
+/* Neo Blue 2.1 semantic tokens. Keep theme values centralized here. */
+:root {
+  color-scheme: light;
+
+  --fs-canvas: #f7f9fc;
+  --fs-surface: #ffffff;
+  --fs-elevated: #f0f4fa;
+  --fs-selected: #eff4ff;
+  --fs-primary: #155eef;
+  --fs-primary-hover: color-mix(in srgb, var(--fs-primary) 88%, var(--fs-text-primary));
+  --fs-on-primary: #ffffff;
+  --fs-text-primary: #101828;
+  --fs-text-secondary: #475467;
+  --fs-border: #d0d5dd;
+  --fs-success: #12b76a;
+  --fs-success-text: #067647;
+  --fs-error: #b42318;
+  --fs-disabled: #e5e7eb;
+  --fs-disabled-text: #667085;
+  --fs-pending-background: #fff7e8;
+  --fs-pending-text: #9a6700;
+  --fs-reported-background: #eff4ff;
+  --fs-confirmed-background: #ecfdf3;
+  --fs-error-background: #fef3f2;
+
+  /* Existing application variables retained as compatibility aliases. */
+  --canvas: var(--fs-canvas);
+  --surface: var(--fs-surface);
+  --surface-2: var(--fs-elevated);
+  --line: var(--fs-border);
+  --ink: var(--fs-text-primary);
+  --ink-2: var(--fs-text-secondary);
+  --accent: var(--fs-primary);
+  --accent-strong: var(--fs-primary-hover);
+  --accent-ink: var(--fs-on-primary);
+  --accent-soft: var(--fs-selected);
+  --danger: var(--fs-error);
+  --danger-soft: var(--fs-error-background);
+
+  /* Approved layout metrics from the design handoff. */
+  --fs-space-1: 4px;
+  --fs-space-2: 8px;
+  --fs-space-3: 12px;
+  --fs-space-4: 16px;
+  --fs-space-5: 20px;
+  --fs-space-6: 24px;
+  --fs-space-8: 32px;
+  --fs-space-10: 40px;
+  --fs-space-12: 48px;
+  --fs-space-16: 64px;
+  --fs-radius-sm: 8px;
+  --fs-radius-md: 12px;
+  --fs-radius-lg: 16px;
+  --fs-radius-xl: 24px;
+  --fs-radius-full: 999px;
+  --fs-control-height: 48px;
+  --fs-dialog-shadow: 0 20px 48px rgb(16 24 40 / 0.18);
+}
+
+.dark {
+  color-scheme: dark;
+
+  --fs-canvas: #0b1220;
+  --fs-surface: #111b2e;
+  --fs-elevated: #18253d;
+  --fs-selected: #243a60;
+  --fs-primary: #84adff;
+  --fs-primary-hover: color-mix(in srgb, var(--fs-primary) 88%, var(--fs-text-primary));
+  --fs-on-primary: #0b1220;
+  --fs-text-primary: #f2f4f7;
+  --fs-text-secondary: #b8c2d1;
+  --fs-border: #526581;
+  --fs-success: #32d583;
+  --fs-success-text: #32d583;
+  --fs-error: #fda29b;
+  --fs-disabled: #344054;
+  --fs-disabled-text: #d0d5dd;
+  --fs-pending-background: #483515;
+  --fs-pending-text: #f8d377;
+  --fs-reported-background: #243a60;
+  --fs-confirmed-background: #193b2b;
+  --fs-error-background: #4a2527;
+}

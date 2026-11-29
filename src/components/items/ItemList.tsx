@@ -1,15 +1,19 @@
 import { ShoppingBag, Trash2 } from 'lucide-react';
+import { useState } from 'react';
+import { Modal } from '../ui/Modal';
 import { useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
-import { isBillReadOnly } from '../../types/bill';
+import { isBillReadOnly, type Member } from '../../types/bill';
 import { ItemCard } from './ItemCard';
 import { AnimatePresence } from 'framer-motion';
 import { useLocale, t } from '../../hooks/useLocale';
+import './ItemList.css';
 
-export function ItemList() {
+export function ItemList({ workspace = false, workspaceMembers }: { workspace?: boolean; workspaceMembers?: Member[] } = {}) {
   const { user } = useAuthStore();
-  const { currentBill, removeItem } = useBillStore();
+  const { currentBill, clearAllItems } = useBillStore();
   const { locale } = useLocale();
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 
   if (!currentBill) return null;
 
@@ -22,44 +26,26 @@ export function ItemList() {
 
   const isReadOnly = isBillReadOnly(currentBill, user?.id);
 
-  const clearAllLabel =
-    locale === 'en'
-      ? 'Delete all items'
-      : locale === 'ru'
-        ? 'Удалить все позиции'
-        : locale === 'zh'
-          ? '删除所有项目'
-          : 'Xóa tất cả món';
-
+  const clearAllLabel = t('itemDeleteAll', locale);
 
   const handleClearAll = () => {
     if (itemCount === 0 || isReadOnly) return;
 
-    const message =
-      locale === 'en'
-        ? `Delete all ${itemCount} items from this bill?`
-        : locale === 'ru'
-          ? `Удалить все ${itemCount} позиций из текущего счёта?`
-          : locale === 'zh'
-            ? `确定要从此账单中删除所有 ${itemCount} 个项目吗？`
-            : `Cậu có chắc muốn xóa tất cả ${itemCount} món trong hóa đơn hiện tại không?`;
-
-    if (!window.confirm(message)) return;
-
-    items.forEach((item) => removeItem(item.id));
+    setConfirmClearOpen(true);
   };
 
   return (
-    <section className="card p-5">
-      <div className="mb-4">
-        <div className="flex items-center justify-between gap-2">
+    <section className={`item-list card p-4 sm:p-5${workspace ? " item-list--workspace" : ""}`}>
+      <div className="mb-4" hidden={workspace && unassigned === 0}>
+        <div className="item-list-heading" hidden={workspace}>
+          <ShoppingBag size={20} aria-hidden="true" />
           <h2 className="text-base font-semibold">
             {t('itemsTitle', locale, { count: itemCount })}
           </h2>
 
         </div>
 
-        <p className="text-sm text-ink-3">
+        <p className="item-list-hint" data-warning={unassigned > 0}>
           {unassigned > 0
             ? t('unassignedItemsHint', locale, { count: unassigned })
             : t('itemAssignmentHint', locale)}
@@ -74,17 +60,17 @@ export function ItemList() {
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="item-list-rows">
           <AnimatePresence initial={false}>
-            {items.map((item) => (
-              <ItemCard key={item.id} itemId={item.id} />
+            {items.map((item, index) => (
+              <ItemCard key={item.id} itemId={item.id} workspaceIndex={workspace ? index : undefined} workspaceMembers={workspaceMembers} />
             ))}
           </AnimatePresence>
         </div>
       )}
 
       {/* Chỉ hiển thị nút xóa tất cả món nếu không phải hóa đơn chỉ xem */}
-      {!isReadOnly && (
+      {!isReadOnly && (!workspace || itemCount > 0) && (
         <div className="mt-4 border-t border-line pt-4">
           <button
             type="button"
@@ -102,6 +88,34 @@ export function ItemList() {
           </button>
         </div>
       )}
+      <Modal
+        isOpen={confirmClearOpen && itemCount > 0 && !isReadOnly}
+        onClose={() => setConfirmClearOpen(false)}
+        title={clearAllLabel}
+        maxWidth="max-w-md"
+        footer={
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <button type="button" className="rounded-xl border border-line bg-surface px-5 py-2.5 text-sm font-semibold text-ink-1 hover:bg-surface-2" onClick={() => setConfirmClearOpen(false)}>
+              {locale === 'vi' ? 'Hủy' : locale === 'ru' ? 'Отмена' : locale === 'zh' ? '取消' : 'Cancel'}
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-danger px-5 py-2.5 text-sm font-semibold text-white hover:opacity-90"
+              onClick={() => {
+                if (itemCount > 0 && !isReadOnly) clearAllItems();
+                setConfirmClearOpen(false);
+              }}
+            >
+              <Trash2 size={16} aria-hidden="true" />
+              {clearAllLabel} ({itemCount})
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm leading-6 text-ink-2">
+          {t('itemConfirmDeleteAll', locale, { count: itemCount })}
+        </p>
+      </Modal>
     </section>
   );
 }

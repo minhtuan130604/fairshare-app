@@ -1,0 +1,52 @@
+/* P2.6.2: Figma-based Neo Blue authentication and recovery shells. */
+.fs-auth-dialog{max-width:440px!important;border-radius:26px!important;position:relative;background:#fff!important;border-color:#D0D5DD!important;box-shadow:0 28px 80px #02061766!important}
+.dark .fs-auth-dialog{background:#111B2E!important;border-color:#526581!important}
+.fs-auth-dialog-body{padding:30px 24px 24px!important}.fs-auth-close{position:absolute;z-index:2;right:16px;top:15px;width:42px;height:42px;border-radius:12px;background:#F0F4FA;color:#475467;font-size:26px;line-height:1}.dark .fs-auth-close{background:#243A60;color:#F2F4F7}
+.fs-auth-brand{display:flex;justify-content:center;margin:0 auto 20px}.fs-auth-brand img{width:58px;height:58px;object-fit:contain;border-radius:16px}.fs-auth-copy{text-align:center;margin:0 auto 25px}.fs-auth-copy h2{font-size:23px;font-weight:800;letter-spacing:-.03em}.fs-auth-copy p{font-size:13px;color:#667085;line-height:1.55;margin-top:12px}.dark .fs-auth-copy p{color:#B8C2D1}
+.fs-auth-dialog .field{min-height:52px;border-radius:12px;background:#F0F4FA;border:1px solid #D0D5DD;color:#101828}.dark .fs-auth-dialog .field{background:#18253D;border-color:#526581;color:#F2F4F7}.fs-auth-dialog .btn-primary{background:#155EEF!important;color:white!important;min-height:52px;border-radius:12px}.dark .fs-auth-dialog .btn-primary{background:#84ADFF!important;color:#0B1220!important}.fs-auth-dialog .btn-secondary{min-height:48px;border-radius:12px;border:1px solid #D0D5DD;background:#fff;color:#101828}.dark .fs-auth-dialog .btn-secondary{background:#18253D;color:#F2F4F7;border-color:#526581}
+.fs-auth-dialog .grid.grid-cols-2{background:#EFF4FF!important;border:1px solid #D0D5DD;border-radius:14px}.dark .fs-auth-dialog .grid.grid-cols-2{background:#243A60!important;border-color:#526581}.fs-auth-dialog .grid.grid-cols-2 button{min-height:42px}.fs-auth-dialog .grid.grid-cols-2 button.bg-surface{background:#fff!important;color:#155EEF!important}.dark .fs-auth-dialog .grid.grid-cols-2 button.bg-surface{background:#111B2E!important;color:#84ADFF!important}
+.fs-auth-register-footer{display:flex;justify-content:center;margin:14px 0 0}.fs-auth-register-footer .fs-p260-art{width:66px;height:60px}
+.fs-reset-page{background:#F7F9FC!important;min-height:100dvh;flex-direction:column;justify-content:flex-start;padding:64px 20px!important}.dark .fs-reset-page{background:#0B1220!important}
+.fs-reset-card{background:#fff!important;border:1px solid #D0D5DD!important;border-radius:22px!important;box-shadow:none!important;padding:26px!important;margin:0 auto}.dark .fs-reset-card{background:#111B2E!important;border-color:#526581!important}.fs-reset-hero{height:94px;width:94px;margin:-6px auto 22px}.fs-reset-hero .fs-p260-art{width:100%;height:100%}.fs-reset-card h1{font-size:25px;letter-spacing:-.03em}.fs-reset-card .field{min-height:50px;background:#F0F4FA;border:1px solid #D0D5DD;border-radius:12px;color:#101828}.dark .fs-reset-card .field{background:#18253D;color:#F2F4F7;border-color:#526581}.fs-reset-card .btn-primary{min-height:50px;border-radius:12px;background:#155EEF!important;color:#fff!important}.dark .fs-reset-card .btn-primary{background:#84ADFF!important;color:#0B1220!important}
+@media (max-width:480px){.fs-auth-dialog{max-height:calc(100dvh - 24px)!important}.fs-auth-dialog-body{padding:24px 20px!important}.fs-reset-page{padding-top:42px!important}}
+/* P2.6.3 — Figma-aligned Auth layout: clean Neo Blue surfaces and compact hierarchy. */
+.fs-auth-dialog{width:min(100%,440px);max-height:calc(100dvh - 24px)!important;}
+.fs-auth-dialog-body{padding:26px 26px 24px!important;}
+.fs-auth-brand{margin:0 auto 15px;}
+.fs-auth-copy{margin:0 auto 22px;max-width:330px;}
+.fs-auth-copy h2{font-size:clamp(22px,5vw,25px);line-height:1.22;color:#101828;}
+.dark .fs-auth-copy h2{color:#F2F4F7;}
+.fs-auth-copy p{margin-top:8px;font-size:13px;line-height:1.5;}
+.fs-auth-dialog .fs-auth-form-flow{display:grid;gap:14px;}
+.fs-auth-dialog .fs-auth-tabs{margin-bottom:3px;}
+.fs-auth-dialog .fs-auth-main-form{display:grid;gap:12px;}
+.fs-auth-dialog .field{min-height:50px;outline-offset:3px;}
+.fs-auth-dialog .field::placeholder{color:#667085;opacity:1;}
+.dark .fs-auth-dialog .field::placeholder{color:#B8C2D1;}
+.fs-auth-dialog .field:focus{border-color:#155EEF;box-shadow:0 0 0 3px #155EEF22;}
+.dark .fs-auth-dialog .field:focus{border-color:#84ADFF;box-shadow:0 0 0 3px #84ADFF20;}
+.fs-auth-dialog .btn-primary,.fs-auth-dialog .btn-secondary{gap:9px;min-height:50px;font-weight:650;}
+.fs-auth-eye{position:absolute;right:7px;top:50%;transform:translateY(-50%);width:38px;height:38px;display:grid;place-items:center;color:#667085;border-radius:10px;}
+.dark .fs-auth-eye{color:#B8C2D1;}
+.fs-auth-eye:hover{background:#E4ECFA;}.dark .fs-auth-eye:hover{background:#293D60;}
+.fs-auth-forgot-link{width:max-content;margin:-4px 0 0 auto;display:block;font-size:13px;font-weight:650;color:#155EEF;}
+.dark .fs-auth-forgot-link{color:#84ADFF;}
+.fs-auth-pip .fs-p260-art{width:100%;height:100%;}
+.fs-auth-trust{color:#667085;text-align:center;font-size:11px;line-height:1.5;padding-top:6px;}
+.dark .fs-auth-trust{color:#B8C2D1;}
+.fs-auth-forgot-form,.fs-auth-recovery-state{display:grid;gap:14px;}
+.fs-auth-forgot-form .btn-primary,.fs-auth-recovery-state .btn-primary{min-height:52px;}
+.fs-auth-check-icon{width:76px;height:76px;border-radius:20px;margin:0 auto 8px;display:grid;place-items:center;color:#155EEF;background:#EFF4FF;}
+.dark .fs-auth-check-icon{background:#243553;color:#84ADFF;}
+.fs-auth-error{display:flex;align-items:flex-start;gap:8px;color:#B42318;font-size:13px;}
+.dark .fs-auth-error{color:#FDA29B;}
+.fs-auth-dialog button:focus-visible{outline:2px solid #155EEF;outline-offset:2px;}
+.dark .fs-auth-dialog button:focus-visible{outline-color:#84ADFF;}
+.fs-reset-page{padding:28px 20px 60px!important;align-items:center;}
+.fs-reset-page .fs-reset-brand{display:flex;align-items:center;gap:10px;max-width:440px;width:100%;font-size:17px;font-weight:750;margin:0 auto 28px;color:#101828;}
+.dark .fs-reset-page .fs-reset-brand{color:#F2F4F7;}
+.fs-reset-card{max-width:440px;padding:24px!important;}
+.fs-reset-hero{margin:0 auto 18px;height:76px;width:76px;}
+.fs-reset-card h1{font-size:24px;line-height:1.2;}
+.fs-reset-card .field{min-height:52px;}
+@media (max-width:480px){.fs-auth-dialog-body{padding:24px 20px 22px!important}.fs-auth-close{top:12px;right:12px;width:36px;height:36px}.fs-reset-page{padding-top:24px!important}}

@@ -1,14 +1,17 @@
-import { Check, ChevronDown, ChevronRight, Clock3, Plus, ScanLine, Trash2, Users, Tag } from 'lucide-react';
-import { useState, useRef, useEffect, type FormEvent } from 'react';
+import { AlertCircle, Pencil, Check, ChevronDown, Clock3, Plus, ScanLine, Trash2, Users, Tag } from 'lucide-react';
+import { useId, useState, useRef, useEffect, type FormEvent } from 'react';
 import { useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { isBillReadOnly } from '../../types/bill';
 import { useLocale, t } from '../../hooks/useLocale';
-import { formatCurrency } from '../../utils/formatters';
+import { formatCurrency, formatShortDate } from '../../utils/formatters';
 import { Avatar } from '../ui/Avatar';
 import { ScanReceiptModal } from './ScanReceiptModal';
 import { CategorySelector } from '../bill/CategorySelector';
+import { CategoryPickerTrigger } from '../bill/CategoryPickerSheet';
 import type { BillExpense, ExpenseItem } from '../../types/bill';
+import './TimelineExpenseList.css';
+import { TimelineAssignmentRepair } from '../summary/TimelineAssignmentRepair';
 
 interface DraftItem {
   name: string;
@@ -22,6 +25,9 @@ function ExpenseItemRow({ expense, item }: { expense: BillExpense; item: Expense
   const { currentBill, updateExpenseItem, removeExpenseItem } = useBillStore();
   const { user } = useAuthStore();
   const { locale } = useLocale();
+  const panelId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [editDraft, setEditDraft] = useState<Pick<DraftItem, 'name' | 'price' | 'quantity'> | null>(null);
   if (!currentBill) return null;
 
   // Timeline members can be stored separately, while participantIds may refer to
@@ -67,66 +73,80 @@ function ExpenseItemRow({ expense, item }: { expense: BillExpense; item: Expense
     return cat;
   };
 
-  const itemCat = (item as any).category;
+  const itemCat = (item as ExpenseItem & { category?: string }).category;
+  const assignedMembers = allMembers.filter((member) => assigned.includes(member.id));
+  const isUnassigned = assigned.length === 0;
+  const unknownAssignedIds = assigned.filter(id => !allMembers.some(member => member.id === id));
+  const knownAssignedIds = assigned.filter(id => allMembers.some(member => member.id === id));
+  const money = (value: number) => formatCurrency(value, currentBill.currency, locale);
+  const validDraft = editDraft && editDraft.name.trim().length > 0 && editDraft.price.trim() !== '' &&
+    Number.isFinite(Number(editDraft.price)) && Number(editDraft.price) >= 0 &&
+    Number.isFinite(Number(editDraft.quantity)) && Number(editDraft.quantity) > 0;
+
+  const saveEdit = (event: FormEvent) => {
+    event.preventDefault();
+    if (isReadOnly || !editDraft || !validDraft) return;
+    updateExpenseItem(expense.id, item.id, {
+      name: editDraft.name.trim(), price: Number(editDraft.price), quantity: Number(editDraft.quantity),
+    });
+    setEditDraft(null);
+  };
 
   return (
-    <div className="rounded-xl border border-line bg-surface-2/60 p-3">
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <input
-              value={item.name}
-              onChange={(e) => updateExpenseItem(expense.id, item.id, { name: e.target.value })}
-              disabled={isReadOnly}
-              aria-label="Tên món"
-              className="field h-9 w-full px-2 text-sm font-medium"
-            />
-            {itemCat && (
-              <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-accent-soft text-accent text-[11px] font-medium border border-accent/20">
-                <Tag className="w-3 h-3" />
-                {getCategoryLabel(itemCat)}
+    <article className="timeline-item" data-unassigned={isUnassigned} data-expanded={expanded}>
+      <h3>
+        <button type="button" className="timeline-item-summary" aria-expanded={expanded} aria-controls={panelId}
+          onClick={() => setExpanded((previous) => !previous)}>
+          <span className="timeline-item-name" title={item.name}>{item.name}</span>
+          <span className="timeline-item-breakdown num">{item.quantity} × {money(item.price)}</span>
+          <strong className="timeline-item-total num">{money(total)}</strong>
+          <span className="timeline-item-preview">
+            {isUnassigned ? (
+              <span className="timeline-item-warning" title={t('unassignedWarning', locale)}>
+                <AlertCircle size={14} aria-hidden="true" />{t('itemUnassigned', locale)}
+              </span>
+            ) : (
+              <span className="timeline-item-avatars" role="img"
+                aria-label={t('itemAssignedTo', locale, { names: assignedMembers.map((member) => member.name).join(', '), count: assigned.length })}>
+                <span aria-hidden="true" className="timeline-item-avatar-stack">
+                  {assignedMembers.slice(0, 3).map((member) => <Avatar key={member.id} member={member} size="sm" className="!bg-accent-soft !text-accent" />)}
+                </span>
+                <span className="timeline-item-count"><Users size={12} aria-hidden="true" />{assigned.length}</span>
               </span>
             )}
+          </span>
+          <ChevronDown size={18} className="timeline-item-chevron" aria-hidden="true" />
+        </button>
+      </h3>
+      <div id={panelId} hidden={!expanded} className="timeline-item-details">
+        {itemCat && <span className="timeline-item-category"><Tag size={12} aria-hidden="true" />{getCategoryLabel(itemCat)}</span>}
+        {isUnassigned && <p className="timeline-item-warning-detail"><AlertCircle size={16} aria-hidden="true" />{t('unassignedWarning', locale)}</p>}
+        {unknownAssignedIds.length > 0 && (
+          <div role="alert" className="timeline-item-warning-detail flex flex-wrap items-center gap-2">
+            <AlertCircle size={16} aria-hidden="true" />
+            <span>{locale === 'vi' ? `${unknownAssignedIds.length} thành viên không còn tên vẫn đang được tính tiền.` : locale === 'ru' ? `${unknownAssignedIds.length} участников без имени всё ещё учитываются в расчёте.` : locale === 'zh' ? `${unknownAssignedIds.length} 名没有姓名的成员仍计入分账。` : `${unknownAssignedIds.length} unnamed members are still included in the split.`}</span>
+            {!isReadOnly && (
+              <button type="button" className="underline font-semibold text-accent" disabled={knownAssignedIds.length === 0}
+                title={knownAssignedIds.length === 0 ? (locale === 'ru' ? 'Сначала выберите действительного участника' : 'Select a valid participant first') : undefined}
+                onClick={() => {
+                  if (window.confirm(locale === 'vi' ? 'Xóa các ID thành viên không còn trong danh sách khỏi món này? Số tiền phải trả sẽ được tính lại.' : locale === 'ru' ? 'Удалить неизвестных участников из этой позиции? Суммы будут пересчитаны.' : locale === 'zh' ? '从此项目移除未知成员 ID？金额将重新计算。' : 'Remove missing member IDs from this item? Shares will be recalculated.')) {
+                    updateExpenseItem(expense.id, item.id, { assignedMemberIds: knownAssignedIds });
+                  }
+                }}>
+                {locale === 'vi' ? 'Xóa ID không hợp lệ' : locale === 'ru' ? 'Удалить неизвестных' : locale === 'zh' ? '移除未知 ID' : 'Remove unknown IDs'}
+              </button>
+            )}
           </div>
-          <p className="mt-1 text-xs text-ink-3 num">
-            {item.quantity} × {formatCurrency(item.price, currentBill.currency)} = {formatCurrency(total, currentBill.currency)}
-          </p>
+        )}
+        <div className="timeline-item-toolbar">
+          <p>{t('shareToCount', locale, { assigned: assigned.length, total: members.length })}</p>
+          {!isReadOnly && members.length > 0 && <div className="timeline-item-actions">
+            <button type="button" onClick={selectAll} disabled={members.every((member) => assigned.includes(member.id))}>{t('selectAllItems', locale)}</button>
+            <button type="button" onClick={deselectAll} disabled={isUnassigned}>{t('deselectAllItems', locale)}</button>
+          </div>}
         </div>
-        {!isReadOnly && (
-          <button
-            type="button"
-            onClick={() => removeExpenseItem(expense.id, item.id)}
-            className="icon-btn shrink-0 hover:bg-danger-soft hover:text-danger cursor-pointer"
-            aria-label="Xóa món"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
-        )}
-      </div>
-
-      <div className="mt-3 flex items-center justify-between gap-2 border-t border-line/60 pt-2">
-        <span className="text-[11px] font-medium text-ink-3">{t('participantsLabel', locale)}</span>
-        {!isReadOnly && (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={selectAll}
-              className="rounded bg-surface-1 hover:bg-surface-3 px-1.5 py-0.5 text-[11px] text-ink-2 cursor-pointer"
-            >
-              {t('selectAllItems', locale)}
-            </button>
-            <button
-              type="button"
-              onClick={deselectAll}
-              className="rounded bg-surface-1 hover:bg-surface-3 px-1.5 py-0.5 text-[11px] text-ink-2 cursor-pointer"
-            >
-              {t('deselectAllItems', locale)}
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Chọn người ăn món">
+        <div className="timeline-item-members" role="group" aria-label={t('participantsLabel', locale)}>
+        {members.length === 0 && <p className="text-sm text-ink-2">{t('addMembersFirst', locale)}</p>}
         {members.map((member) => {
           const selected = assigned.includes(member.id);
           return (
@@ -134,28 +154,47 @@ function ExpenseItemRow({ expense, item }: { expense: BillExpense; item: Expense
               key={member.id}
               type="button"
               disabled={isReadOnly}
-              onClick={() =>
-                updateExpenseItem(expense.id, item.id, {
+              onClick={() => {
+                if (!isReadOnly) updateExpenseItem(expense.id, item.id, {
                   assignedMemberIds: selected
                     ? assigned.filter((id) => id !== member.id)
                     : [...assigned, member.id],
-                })
-              }
+                });
+              }}
               aria-pressed={selected}
-              className={`inline-flex items-center gap-1 rounded-full border py-1 pl-1 pr-2 text-xs transition cursor-pointer ${
-                selected
-                  ? 'border-accent/50 bg-accent-soft text-accent'
-                  : 'border-line text-ink-3 hover:text-ink'
-              } disabled:opacity-60`}
+              className="timeline-item-chip"
             >
-              <Avatar member={member} size="sm" />
-              {member.name}
-              {selected && <Check className="h-3 w-3" />}
+              <Avatar member={member} size="sm" className="!bg-accent-soft !text-accent" />
+              <span>{member.name}</span>
+              {selected && <Check size={14} aria-hidden="true" />}
             </button>
           );
         })}
+        </div>
+        {!isReadOnly && (editDraft ? (
+          <form className="timeline-item-edit" onSubmit={saveEdit}>
+            <label className="timeline-item-edit-name">{t('itemName', locale)}
+              <input className="field" autoFocus required value={editDraft.name} onChange={(event) => setEditDraft({ ...editDraft, name: event.target.value })} />
+            </label>
+            <label>{t('unitPrice', locale)} ({currentBill.currency})
+              <input className="field num" type="number" inputMode="decimal" min="0" step="any" required value={editDraft.price} onChange={(event) => setEditDraft({ ...editDraft, price: event.target.value })} />
+            </label>
+            <label>{t('quantity', locale)}
+              <input className="field num" type="number" inputMode="decimal" min="0" step="any" required value={editDraft.quantity} onChange={(event) => setEditDraft({ ...editDraft, quantity: event.target.value })} />
+            </label>
+            <div className="timeline-item-edit-actions">
+              <button type="button" className="btn btn-secondary" onClick={() => setEditDraft(null)}>{t('cancelBtn', locale)}</button>
+              <button type="submit" className="btn btn-primary" disabled={!validDraft}>{t('itemSave', locale)}</button>
+            </div>
+          </form>
+        ) : (
+          <div className="timeline-item-footer timeline-item-actions">
+            <button type="button" onClick={() => setEditDraft({ name: item.name, price: String(item.price), quantity: String(item.quantity) })}><Pencil size={15} aria-hidden="true" />{t('itemEdit', locale)}</button>
+            <button type="button" className="timeline-item-delete" aria-label={`${t('removeItem', locale)}: ${item.name}`} onClick={() => removeExpenseItem(expense.id, item.id)}><Trash2 size={15} aria-hidden="true" />{t('removeItem', locale)}</button>
+          </div>
+        ))}
       </div>
-    </div>
+    </article>
   );
 }
 
@@ -166,7 +205,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
   const [draft, setDraft] = useState<DraftItem>(EMPTY_DRAFT);
   const [isScanOpen, setIsScanOpen] = useState(false);
   const [newMemberName, setNewMemberName] = useState('');
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState(true);
 
   const [isEditParticipantsOpen, setIsEditParticipantsOpen] = useState(false);
   const [showAddItem, setShowAddItem] = useState(false);
@@ -196,7 +235,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
   const items = Array.isArray(expense.items) ? expense.items : [];
   const subtotal = items.reduce((sum, item) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 0), 0);
   const tip = subtotal * ((Number(expense.tipPercent) || 0) / 100);
-  const tax = (subtotal + tip) * ((Number(expense.taxPercent) || 0) / 100);
+  const tax = subtotal * ((Number(expense.taxPercent) || 0) / 100);
   const totalExpense = subtotal + tip + tax;
   const isReadOnly = isBillReadOnly(currentBill, user?.id);
 
@@ -233,52 +272,69 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
   };
 
   const currentParticipants = members.filter((m) => (expense.participantIds || []).includes(m.id));
+  const unknownParticipantIds = (expense.participantIds || []).filter(id => !members.some(m => m.id === id));
+  const collapseLabel = {
+    vi: isCollapsed ? 'Mở rộng chặng' : 'Thu gọn chặng',
+    en: isCollapsed ? 'Expand leg' : 'Collapse leg',
+    ru: isCollapsed ? 'Развернуть этап' : 'Свернуть этап',
+    zh: isCollapsed ? '展开行程' : '收起行程',
+  }[locale];
 
+  const payer = members.find(member => member.id === expense.payerId);
+  const expenseContentId = `group-expense-content-${expense.id}`;
   return (
-    <article className="relative rounded-2xl border border-emerald-400/20 bg-[#0f1715] p-4 shadow-lg shadow-black/20">
-      <div className="absolute -left-[9px] top-6 h-4 w-4 rounded-full border-4 border-[#08100e] bg-emerald-400" aria-hidden="true" />
-      
-      {/* Header chặng */}
-      {/* Header chặng: thanh công cụ và tên chặng được tách thành hai hàng */}
-      <div className="flex min-w-0 items-center justify-between gap-2">
+    <article className="group-bills-expense-card rounded-2xl border border-line bg-surface text-ink" data-expanded={!isCollapsed}>
+      <div className="group-bills-expense-card__header">
+      <button
+        type="button"
+        className="group-bills-expense-card__summary"
+        aria-expanded={!isCollapsed}
+        aria-controls={expenseContentId}
+        aria-label={`${collapseLabel}: ${expense.title}`}
+        onClick={() => setIsCollapsed(value => !value)}
+      >
+        <span className="group-bills-expense-card__time num">{expense.time}</span>
+        <span className="group-bills-expense-card__main">
+          <strong className="group-bills-expense-card__title" title={expense.title}>{expense.title}</strong>
+          <small className="group-bills-expense-card__meta">
+            {payer?.name || t('payerLabel', locale)} · {items.length} {t('itemsNav', locale)}
+          </small>
+        </span>
+        <strong className="group-bills-expense-card__total num">{formatCurrency(totalExpense, currentBill.currency, locale)}</strong>
+        <ChevronDown className="group-bills-expense-card__chevron" size={18} aria-hidden="true" />
+      </button>
+      <div className="group-bills-expense-card__category-action">
+        <CategoryPickerTrigger
+          value={expense.category}
+          onChange={category => {
+            if (!isReadOnly) updateExpense(expense.id, { category });
+          }}
+          disabled={isReadOnly}
+        />
+      </div>
+      </div>
+      {isCollapsed ? <div id={expenseContentId} hidden /> : <div id={expenseContentId} className="group-bills-expense-card__details">
+      {/* Existing editor, payer selector, participant controls and receipt scan remain unchanged. */}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setIsCollapsed(!isCollapsed)}
-            className="shrink-0 text-neutral-400 transition hover:text-white cursor-pointer"
-            title={isCollapsed ? 'Mở rộng chặng' : 'Thu gọn chặng'}
-            aria-label={isCollapsed ? 'Mở rộng chặng' : 'Thu gọn chặng'}
-          >
-            {isCollapsed ? <ChevronRight className="h-5 w-5" /> : <ChevronDown className="h-5 w-5" />}
-          </button>
-          <Clock3 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+          <Clock3 className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
           <input
             type="time"
             value={expense.time}
             onChange={(e) => updateExpense(expense.id, { time: e.target.value })}
             disabled={isReadOnly}
             aria-label={`${t('timeLabel', locale)} ${index + 1}`}
-            className="field h-9 min-w-[125px] w-32 shrink-0 px-2 text-sm num"
+            className="field h-9 min-w-0 w-24 shrink-0 px-2 text-sm num sm:w-32"
           />
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setIsScanOpen(true)}
-            disabled={isReadOnly}
-            className="btn btn-secondary h-9 w-9 rounded-lg p-2 cursor-pointer"
-            aria-label={t('scanBill', locale)}
-            title={t('scanBill', locale)}
-          >
-            <ScanLine className="h-4 w-4" aria-hidden="true" />
-          </button>
           {!isReadOnly && (
             <button
               type="button"
               onClick={() => {
                 if (window.confirm(t('deleteExpenseConfirm', locale))) removeExpense(expense.id);
               }}
-              className="icon-btn h-9 w-9 rounded-lg text-red-400 hover:bg-red-500/10 hover:text-red-300 cursor-pointer"
+              className="icon-btn h-9 w-9 rounded-lg text-danger hover:bg-danger-soft hover:text-danger cursor-pointer"
               aria-label={t('deleteExpenseConfirm', locale)}
               title={t('deleteExpenseConfirm', locale)}
             >
@@ -289,22 +345,16 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
       </div>
       <input
         value={expense.title}
+        title={expense.title}
         onChange={(e) => updateExpense(expense.id, { title: e.target.value })}
         disabled={isReadOnly}
         placeholder={t('expenseTitlePlaceholder', locale)}
-        aria-label="Tên chặng"
+        aria-label={t('expenseTitlePlaceholder', locale)}
         className="field mt-2 h-9 w-full px-2 text-sm font-semibold"
       />
 
-      {isCollapsed ? (
-        <div className="mt-3 flex items-center justify-between border-t border-line/40 pt-2 text-xs text-ink-3">
-          <span>{items.length} món • {expense.participantIds?.length || 0} người tham gia</span>
-          <span className="font-semibold text-emerald-400">{formatCurrency(totalExpense, currentBill.currency)}</span>
-        </div>
-      ) : (
-        <>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 items-start">
-            <label className="text-xs font-medium text-ink-3">
+            <label className="text-xs font-medium text-ink-2">
               {t('payerLabel', locale)}
               <select
                 value={expense.payerId}
@@ -321,49 +371,61 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
             </label>
 
             <div className="relative" ref={popoverRef}>
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-ink-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-ink-2">
                   {t('selectedMembersCount', locale, { count: currentParticipants.length, total: members.length })}
                 </span>
                 {!isReadOnly && (
                   <button
                     type="button"
                     onClick={() => setIsEditParticipantsOpen((prev) => !prev)}
-                    className="text-emerald-400 hover:text-emerald-300 font-medium transition cursor-pointer"
+                    className="text-accent hover:text-accent-strong font-medium transition cursor-pointer"
                   >
                     {isEditParticipantsOpen ? t('close', locale) : t('editParticipants', locale)}
                   </button>
                 )}
               </div>
 
+              {unknownParticipantIds.length > 0 && (
+                <div role="alert" className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-ink-2 flex flex-wrap gap-2 items-center">
+                  <AlertCircle size={15} aria-hidden="true" className="text-amber-600" />
+                  <span>{locale === 'vi' ? `${unknownParticipantIds.length} thành viên cũ vẫn đang trong chặng.` : locale === 'ru' ? `${unknownParticipantIds.length} неизвестных участников сохранены в этапе.` : locale === 'zh' ? `此阶段仍包含 ${unknownParticipantIds.length} 名未知成员。` : `${unknownParticipantIds.length} missing members are still attached to this stage.`}</span>
+                  {!isReadOnly && <button type="button" className="underline font-semibold text-accent" disabled={currentParticipants.length === 0}
+                    onClick={() => {
+                      if (window.confirm(locale === 'vi' ? 'Xóa các ID thành viên không còn trong chặng? Hãy kiểm tra lại danh sách chia món sau đó.' : locale === 'ru' ? 'Удалить неизвестные ID из этапа? Затем проверьте распределение позиций.' : locale === 'zh' ? '从阶段中移除未知 ID？随后请检查项目分配。' : 'Remove missing IDs from this stage? Review each item assignment afterward.')) {
+                        updateExpense(expense.id, { participantIds: currentParticipants.map(m => m.id) });
+                      }
+                    }}>{locale === 'vi' ? 'Xóa ID cũ' : locale === 'ru' ? 'Убрать ID' : locale === 'zh' ? '移除 ID' : 'Remove IDs'}</button>}
+                </div>
+              )}
               <div className="mt-2 flex items-center gap-1 overflow-hidden">
                 <div className="flex -space-x-1.5 overflow-hidden">
                   {currentParticipants.slice(0, 5).map((m) => (
-                    <Avatar key={m.id} member={m} size="sm" />
+                    <Avatar key={m.id} member={m} size="sm" className="!bg-accent-soft !text-accent" />
                   ))}
                 </div>
                 {currentParticipants.length > 5 && (
-                  <span className="text-[11px] text-ink-3 font-medium pl-1">
+                  <span className="text-xs text-ink-2 font-medium pl-1">
                     +{currentParticipants.length - 5}
                   </span>
                 )}
               </div>
 
               {isEditParticipantsOpen && (
-                <div className="absolute right-0 top-full mt-2 z-50 w-80 max-w-[92vw] rounded-2xl border border-neutral-700 bg-neutral-900 p-3.5 shadow-2xl shadow-black/95">
-                  <div className="flex items-center justify-between border-b border-neutral-800 pb-2 mb-2.5">
+                <div className="absolute right-0 top-full z-50 mt-2 w-80 max-w-full rounded-2xl border border-line bg-surface p-3 shadow-[var(--shadow-overlay)] sm:max-w-[calc(100vw-4rem)]">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => setAllParticipants(true)}
-                        className="rounded-lg bg-neutral-800 hover:bg-neutral-700 px-2 py-1 text-xs text-neutral-200 transition cursor-pointer"
+                        className="rounded-lg bg-surface-2 hover:bg-accent-soft px-2 py-1 text-xs text-ink-2 transition cursor-pointer"
                       >
                         {t('selectAll', locale)}
                       </button>
                       <button
                         type="button"
                         onClick={() => setAllParticipants(false)}
-                        className="rounded-lg bg-neutral-800 hover:bg-neutral-700 px-2 py-1 text-xs text-neutral-200 transition cursor-pointer"
+                        className="rounded-lg bg-surface-2 hover:bg-accent-soft px-2 py-1 text-xs text-ink-2 transition cursor-pointer"
                       >
                         {t('deselectAll', locale)}
                       </button>
@@ -371,7 +433,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
 
                     {savedGroups.length > 0 && (
                       <div className="flex items-center gap-1 text-xs">
-                        <Users className="h-3.5 w-3.5 text-neutral-400" />
+                        <Users className="h-3.5 w-3.5 text-ink-2" />
                         <select
                           onChange={(e) => {
                             if (e.target.value) {
@@ -380,11 +442,11 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
                             }
                           }}
                           defaultValue=""
-                          className="bg-neutral-800 text-emerald-400 rounded-lg px-2 py-1 text-xs focus:outline-none cursor-pointer border border-neutral-700"
+                          className="max-w-full bg-surface-2 text-accent rounded-lg px-2 py-1 text-xs cursor-pointer border border-line"
                         >
-                          <option value="" disabled>+ Nhóm</option>
+                          <option value="" disabled>{t('groupsTitle', locale)}</option>
                           {savedGroups.map((g) => (
-                            <option key={g.id} value={g.id} className="bg-neutral-900 text-neutral-100">
+                            <option key={g.id} value={g.id} className="bg-surface text-ink">
                               {g.name}
                             </option>
                           ))}
@@ -401,18 +463,18 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
                           key={member.id}
                           className={`w-full flex items-center justify-between rounded-xl p-1.5 text-xs border transition ${
                             selected
-                              ? 'bg-emerald-950/60 border border-emerald-500/40 text-emerald-300'
-                              : 'bg-neutral-800/60 border border-neutral-700/60 text-neutral-400'
+                              ? 'bg-accent-soft border-accent/40 text-accent'
+                              : 'bg-surface border-line text-ink-2'
                           }`}
                         >
                           <button
                             type="button"
                             onClick={() => toggleParticipant(member.id)}
-                            className="flex-1 flex items-center gap-2 text-left min-w-0 hover:text-neutral-200 transition cursor-pointer"
+                            className="flex-1 flex items-center gap-2 text-left min-w-0 hover:text-ink transition cursor-pointer"
                           >
-                            <Avatar member={member} size="sm" />
-                            <span className="font-medium truncate max-w-[130px]">{member.name}</span>
-                            {selected && <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0 ml-auto" />}
+                            <Avatar member={member} size="sm" className="!bg-accent-soft !text-accent" />
+                            <span className="min-w-0 break-words font-medium">{member.name}</span>
+                            {selected && <Check className="h-3.5 w-3.5 text-accent shrink-0 ml-auto" />}
                           </button>
 
                           {!isReadOnly && (
@@ -424,9 +486,9 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
                                   useBillStore.getState().removeMember(member.id);
                                 }
                               }}
-                              className="ml-2 p-1 text-neutral-500 hover:text-rose-400 hover:bg-neutral-800 rounded-lg transition shrink-0 cursor-pointer"
-                              title={`Xóa "${member.name}"`}
-                              aria-label={`Xóa "${member.name}"`}
+                              className="ml-2 p-1 text-ink-2 hover:text-danger hover:bg-danger-soft rounded-lg transition shrink-0 cursor-pointer"
+                              title={`${t('removeMember', locale)}: ${member.name}`}
+                              aria-label={`${t('removeMember', locale)}: ${member.name}`}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -445,13 +507,13 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
                         setNewMemberName('');
                       }
                     }}
-                    className="mt-3 flex gap-1.5 border-t border-neutral-800 pt-2.5"
+                    className="mt-3 flex gap-1.5 border-t border-line pt-2.5"
                   >
                     <input
                       value={newMemberName}
                       onChange={(event) => setNewMemberName(event.target.value)}
                       placeholder={t('newMemberPlaceholder', locale)}
-                      className="field h-8 flex-1 px-2.5 text-xs bg-neutral-950 border-neutral-700"
+                      className="field h-9 min-w-0 flex-1 px-2.5 text-sm"
                     />
                     <button type="submit" className="btn btn-secondary h-8 px-2.5 text-xs cursor-pointer">
                       <Plus className="h-3.5 w-3.5" />
@@ -463,7 +525,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
             </div>
           </div>
 
-          <div className="mt-4 space-y-2">
+          <div className="mt-4 border-t border-line">
             {items.map((item) => (
               <ExpenseItemRow key={item.id} expense={expense} item={item} />
             ))}
@@ -471,7 +533,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
             {!isReadOnly && (
               <div className="pt-1">
                 {showAddItem ? (
-                  <form onSubmit={submitItem} className="rounded-xl border border-neutral-700/80 bg-neutral-900/90 p-3 space-y-3">
+                  <form onSubmit={submitItem} className="rounded-xl border border-line bg-surface-2 p-3 space-y-3">
                     <div>
                       <input
                         value={draft.name}
@@ -484,7 +546,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
 
                     {/* Bộ chọn danh mục cho từng món trong chặng */}
                     <div className="space-y-1">
-                      <label className="block text-xs font-medium text-ink-3">
+                      <label className="block text-xs font-medium text-ink-2">
                         {locale === 'vi' ? 'Danh mục' : locale === 'ru' ? 'Категория' : locale === 'zh' ? '类别' : 'Category'}
                       </label>
                       <CategorySelector
@@ -495,7 +557,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
 
                     <div className="grid gap-2 sm:grid-cols-[1fr_6rem]">
                       <div>
-                        <label className="block text-xs text-ink-3 mb-1">{t('pricePlaceholder', locale) || 'Giá tiền'}</label>
+                        <label className="block text-xs text-ink-2 mb-1">{t('pricePlaceholder', locale) || 'Giá tiền'}</label>
                         <input
                           type="number"
                           min="0"
@@ -507,7 +569,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
                         />
                       </div>
                       <div>
-                        <label className="block text-xs text-ink-3 mb-1">SL</label>
+                        <label className="block text-xs text-ink-2 mb-1">{t('quantity', locale)}</label>
                         <input
                           type="number"
                           min="1"
@@ -520,11 +582,11 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() => setShowAddItem(false)}
-                        className="px-3 py-1.5 text-xs text-neutral-400 hover:text-white cursor-pointer"
+                        className="px-3 py-1.5 text-xs text-ink-2 hover:text-ink cursor-pointer"
                       >
                         {t('cancelBtn', locale)}
                       </button>
@@ -535,14 +597,24 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
                     </div>
                   </form>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShowAddItem(true)}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    {t('addItem', locale)}
-                  </button>
+                  <div className="group-bills-expense-card__quick-actions">
+                    <button
+                      type="button"
+                      onClick={() => setIsScanOpen(true)}
+                      className="group-bills-expense-card__scan"
+                    >
+                      <ScanLine size={16} aria-hidden="true" />
+                      {t('scanBill', locale)}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddItem(true)}
+                      className="group-bills-expense-card__add-item"
+                    >
+                      <Plus size={16} aria-hidden="true" />
+                      {t('addItem', locale)}
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -551,31 +623,31 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
           <ScanReceiptModal isOpen={isScanOpen} onClose={() => setIsScanOpen(false)} expenseId={expense.id} />
 
           <div className="mt-4 border-t border-line/60 pt-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <button
                   type="button"
                   onClick={() => setShowTaxTip((prev) => !prev)}
-                  className="text-xs text-emerald-400 hover:underline cursor-pointer"
+                  className="text-xs text-accent hover:underline cursor-pointer"
                 >
                   {showTaxTip ? t('hideTaxTip', locale) : t('addTaxTip', locale)}
                 </button>
-                <div className="text-[11px] text-ink-3 mt-0.5">
-                  {t('subtotal', locale)}: <strong className="text-ink">{formatCurrency(subtotal, currentBill.currency)}</strong>
+                <div className="text-xs text-ink-2 mt-0.5">
+                  {t('subtotal', locale)}: <strong className="text-ink">{formatCurrency(subtotal, currentBill.currency, locale)}</strong>
                 </div>
               </div>
 
               <div className="text-right">
-                <span className="text-xs text-ink-3 block">{t('totalExpense', locale)}</span>
-                <strong className="text-base text-emerald-300 font-semibold">
-                  {formatCurrency(totalExpense, currentBill.currency)}
+                <span className="text-xs text-ink-2 block">{t('totalExpense', locale)}</span>
+                <strong className="text-lg text-accent font-bold num break-words">
+                  {formatCurrency(totalExpense, currentBill.currency, locale)}
                 </strong>
               </div>
             </div>
 
             {showTaxTip && (
-              <div className="mt-3 grid grid-cols-2 gap-3 border-t border-neutral-800/80 pt-2.5">
-                <label className="text-xs text-ink-3">
+              <div className="mt-3 grid grid-cols-2 gap-3 border-t border-line pt-2.5">
+                <label className="text-xs text-ink-2">
                   {t('taxPercent', locale)}
                   <input
                     type="number"
@@ -587,7 +659,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
                     className="field mt-1 h-8 w-full px-2 text-xs num"
                   />
                 </label>
-                <label className="text-xs text-ink-3">
+                <label className="text-xs text-ink-2">
                   {t('tipPercent', locale)}
                   <input
                     type="number"
@@ -602,8 +674,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
               </div>
             )}
           </div>
-        </>
-      )}
+      </div>}
     </article>
   );
 }
@@ -625,13 +696,16 @@ export function TimelineExpenseList() {
   };
 
   return (
-    <section className="card border-white/10 bg-[#0b1411]/90 p-4 sm:p-5">
+    <section className="timeline-expense-list group-bills-expense-section min-w-0 rounded-2xl border border-line bg-canvas p-3 text-ink sm:p-5">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-emerald-400">
+          <p className="group-bills-timeline-mobile-label text-xs font-semibold uppercase tracking-[0.2em] text-accent">
             {t('timelineBadge', locale)}
           </p>
-          <h2 className="mt-1 text-lg font-semibold">{t('billModeTimeline', locale)}</h2>
+          <h2 className="group-bills-timeline-mobile-label mt-1 text-lg font-semibold">{t('billModeTimeline', locale)}</h2>
+          <h2 className="group-bills-timeline-desktop-title">
+            {locale === 'vi' ? 'Các chặng chi tiêu' : locale === 'ru' ? 'Этапы расходов' : locale === 'zh' ? '支出阶段' : 'Expense timeline'}
+          </h2>
         </div>
 
         {!isReadOnly && expenses.length > 0 && (
@@ -647,24 +721,12 @@ export function TimelineExpenseList() {
         )}
       </div>
 
-      {/* HIỂN THỊ THANH CHỌN DANH MỤC TRỰC TIẾP CHO NHÓM HÓA ĐƠN */}
-      <div className="mb-5 rounded-xl border border-line/60 bg-surface-2/40 p-3">
-        <label className="block text-xs font-medium text-ink-3 mb-2">
-          {locale === 'vi'
-            ? 'Danh mục nhóm hóa đơn'
-            : locale === 'ru'
-            ? 'Категория группы счетов'
-            : locale === 'zh'
-            ? '账单组类别'
-            : 'Group Bill Category'}
-        </label>
-        <CategorySelector />
-      </div>
-
+      <TimelineAssignmentRepair />
+      {expenses.length > 0 && <p className="group-bills-expenses-date">{formatShortDate(currentBill.date, locale)}</p>}
       {expenses.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line/60 bg-surface-2/40 p-8 text-center">
-          <Clock3 className="mb-2 h-8 w-8 text-emerald-400/60" />
-          <p className="text-sm text-ink-3">{t('noExpensesYet', locale)}</p>
+          <Clock3 className="mb-2 h-8 w-8 text-accent" />
+          <p className="text-sm text-ink-2">{t('noExpensesYet', locale)}</p>
           {!isReadOnly && (
             <button
               type="button"
@@ -678,7 +740,7 @@ export function TimelineExpenseList() {
         </div>
       ) : (
         <>
-          <div className="relative space-y-4 border-l border-emerald-400/30 pl-4">
+          <div className="group-bills-expenses space-y-3">
             {expenses.map((expense, index) => (
               <ExpenseCard key={expense.id} expense={expense} index={index} />
             ))}

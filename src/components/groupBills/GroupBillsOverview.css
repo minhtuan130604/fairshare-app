@@ -1,0 +1,238 @@
+/* Figma Group Bills Light/Dark: shared view, live data, no fixed mock measurements. */
+.group-bills-neo .group-bills-overview {
+  background: #155eef;
+  color: #fff;
+  border-radius: 22px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  box-shadow: 0 9px 25px rgba(21, 94, 239, .15);
+}
+.dark .group-bills-neo .group-bills-overview {
+  background: #13294b;
+  border: 1px solid #2b4268;
+  box-shadow: none;
+  color: #f2f4f7;
+}
+.group-bills-neo .group-bills-overview__top,
+.group-bills-neo .group-bills-overview__bottom {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; min-width: 0;
+}
+.group-bills-neo .group-bills-overview__identity { min-width: 0; flex: 1; }
+.group-bills-neo .group-bills-overview__identity h2 {
+  font-size: 19px; line-height: 1.25; font-weight: 750; margin: 0; overflow-wrap: anywhere;
+}
+.group-bills-neo .group-bills-overview__identity p { margin: 6px 0 0; font-size: 12px; color: rgba(255,255,255,.85); }
+.group-bills-neo .group-bills-overview__manage {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid rgba(255,255,255,.38); background: #eff4ff; color: #1546b4;
+  min-height: 36px; border-radius: 12px; padding: 6px 12px; font-weight: 700; font-size: 12px;
+  cursor: pointer;
+}
+.dark .group-bills-neo .group-bills-overview__manage { background: #243a60; color: #dce8ff; border-color: #668fe0; }
+.group-bills-neo .group-bills-overview__manage:hover { filter: brightness(.96); }
+.group-bills-neo .group-bills-overview__manage:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+.group-bills-neo .group-bills-overview__bottom { align-items: flex-end; }
+.group-bills-neo .group-bills-overview__amount { font-size: clamp(24px,3.4vw,36px); line-height: 1.18; letter-spacing: -.035em; min-width: 0; overflow-wrap: anywhere; }
+.group-bills-neo .group-bills-overview__people { display: flex; flex-direction: column; gap: 5px; align-items: flex-end; flex: 0 0 auto; min-width: 28px; max-width: 100%; padding-inline: 2px; }
+.group-bills-neo .group-bills-overview__avatars { display: flex; align-items: center; justify-content: flex-end; min-width: 28px; max-width: 100%; padding: 1px 0; }
+/* Avatar component is a 24px img by default: its actual flex basis must be 28px.
+   The old negative margin on the first child compressed a one-avatar stack to a thin sliver. */
+.group-bills-neo .group-bills-overview__avatars > * { box-sizing: border-box; margin-left: -8px; border: 2px solid #155eef; border-radius: 50%; width: 28px; height: 28px; min-width: 28px; flex: 0 0 28px; object-fit: cover; overflow: hidden; }
+.group-bills-neo .group-bills-overview__avatars > :first-child { margin-left: 0; }
+.dark .group-bills-neo .group-bills-overview__avatars > * { border-color: #13294b; }
+.group-bills-neo .group-bills-overview__extra { display: grid; place-items: center; color: #1546b4; background: #eff4ff; font-size: 10px; font-weight: 700; }
+.group-bills-neo .group-bills-overview__total-label { font-size: 11px; opacity: .85; white-space: nowrap; }
+@media (max-width: 767px) {
+  .group-bills-neo .group-bills-overview { padding: 15px; gap: 10px; margin-top: 2px; }
+  .group-bills-neo .group-bills-overview__identity h2 { font-size: 17px; }
+  .group-bills-neo .group-bills-overview__manage { font-size: 11px; padding-inline: 9px; }
+  .group-bills-neo .group-bills-overview__amount { font-size: clamp(23px, 7vw, 31px); }
+}
+@media (max-width: 350px) {
+  .group-bills-neo .group-bills-overview__top { flex-wrap: wrap; }
+  .group-bills-neo .group-bills-overview__bottom { flex-wrap: wrap; }
+}
+
+.group-bills-neo .group-bills-overview__title-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.group-bills-neo .group-bills-overview__title-row h2 { min-width: 0; }
+.group-bills-neo .group-bills-overview__title-input {
+  width: 100%; min-width: 0; font-size: 17px; font-weight: 700; padding: 5px 8px;
+  background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.6);
+  color: inherit; border-radius: 9px; outline-offset: 2px;
+}
+.group-bills-neo .group-bills-overview__edit {
+  display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center;
+  color: inherit; opacity: .9; min-width: 32px; min-height: 32px; border-radius: 8px; cursor: pointer;
+}
+.group-bills-neo .group-bills-overview__edit:hover { background: rgba(255,255,255,.15); }
+.group-bills-neo .group-bills-overview__edit:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+
+.group-bills-neo .group-bills-overview__read-only { margin: 0; font-size: 11px; line-height: 1.5; color: rgba(255,255,255,.9); }
+
+/* New bill belongs to the group summary, not the two-way mode selector. */
+.group-bills-neo .group-bills-overview__actions { display:flex; flex-direction:column; align-items:flex-end; gap:7px; flex:0 0 auto; }
+.group-bills-neo .group-bills-overview__new { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:34px; padding:5px 10px; border:1px solid rgba(255,255,255,.58); border-radius:11px; background:rgba(255,255,255,.14); color:#fff; font-size:11px; font-weight:700; cursor:pointer; }
+.dark .group-bills-neo .group-bills-overview__new { background:#263f70; border-color:#7189b3; }
+.group-bills-neo .group-bills-overview__new:hover { background:rgba(255,255,255,.24); }
+.group-bills-neo .group-bills-overview__new:focus-visible {outline:2px solid white; outline-offset:2px;}
+
+/* Desktop parity with the Single Bill summary and participants cards.
+   Mobile retains its approved blue overview and in-card member control. */
+.group-bills-members-card { display: none; }
+@media (min-width: 1024px) {
+  .group-bills-neo > .group-bills-overview {
+    padding: 20px 24px;
+    gap: 14px;
+    border: 1px solid var(--fs-border, var(--line));
+    border-radius: 17px;
+    background: var(--fs-surface, var(--surface));
+    color: var(--fs-text-primary, var(--ink));
+    box-shadow: 0 2px 6px rgb(15 23 42 / .035);
+  }
+  .dark .group-bills-neo > .group-bills-overview {
+    background: var(--fs-surface, var(--surface));
+    color: var(--fs-text-primary, var(--ink));
+    border-color: var(--fs-border, var(--line));
+    box-shadow: none;
+  }
+  .group-bills-neo .group-bills-overview__identity p,
+  .dark .group-bills-neo .group-bills-overview__identity p {
+    color: var(--fs-text-secondary, var(--ink-2));
+  }
+  .group-bills-neo .group-bills-overview__identity h2 { font-size: 19px; }
+  .group-bills-neo .group-bills-overview__amount { font-size: 36px; }
+  .group-bills-neo .group-bills-overview__actions { justify-content: flex-start; }
+  .group-bills-neo .group-bills-overview__manage { display: none; }
+  .group-bills-neo .group-bills-overview__new,
+  .dark .group-bills-neo .group-bills-overview__new {
+    background: var(--fs-selected, var(--accent-soft));
+    border-color: var(--fs-border, var(--line));
+    color: var(--fs-primary, var(--accent));
+    min-height: 36px;
+    font-size: 12px;
+  }
+  .group-bills-neo .group-bills-overview__edit:hover {
+    background: var(--fs-selected, var(--accent-soft));
+  }
+  .group-bills-neo .group-bills-overview__title-input {
+    background: var(--fs-surface, var(--surface));
+    border-color: var(--fs-border, var(--line));
+  }
+  .group-bills-neo .group-bills-overview__people { display: none; }
+  .group-bills-neo .group-bills-overview__read-only { color: var(--fs-text-secondary, var(--ink-2)); }
+  .group-bills-neo > .group-bills-members-card {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    min-width: 0;
+    min-height: 174px;
+    padding: 20px;
+    border: 1px solid var(--fs-border, var(--line));
+    border-radius: 17px;
+    background: var(--fs-surface, var(--surface));
+    color: var(--fs-text-primary, var(--ink));
+  }
+  .group-bills-members-card__header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .group-bills-members-card__header h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 750;
+    letter-spacing: .045em;
+  }
+  .group-bills-members-card__header p {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--fs-text-secondary, var(--ink-2));
+  }
+  .group-bills-members-card__manage {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-height: 30px;
+    padding: 3px 4px;
+    color: var(--fs-primary, var(--accent));
+    font-size: 12px;
+    font-weight: 650;
+    text-align: right;
+    cursor: pointer;
+  }
+  .group-bills-members-card__manage:focus-visible { outline: 2px solid var(--fs-primary, var(--accent)); outline-offset: 3px; }
+  .group-bills-members-card__list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px 18px;
+    max-height: 190px;
+    overflow-y: auto;
+  }
+  .group-bills-members-card__member {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    max-width: 88px;
+    min-width: 54px;
+    font-size: 12px;
+    line-height: 1.3;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  .group-bills-members-card__member > :first-child { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; }
+}
+
+/* Desktop parity refinements: state, card rhythm and independent member height.
+   Mobile's approved blue summary is intentionally unchanged. */
+.group-bills-overview__status,
+.group-bills-overview__footer { display: none; }
+@media (min-width: 1024px) {
+  .group-bills-neo > .group-bills-overview {
+    min-height: 232px;
+    padding: 22px 24px 18px;
+    gap: 18px;
+  }
+  .group-bills-neo .group-bills-overview__top { align-items: flex-start; }
+  .group-bills-neo .group-bills-overview__status {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    max-width: 155px;
+    min-height: 28px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: #5b3e12;
+    color: #ffda7a;
+    font-size: 11px;
+    font-weight: 750;
+    text-align: center;
+    line-height: 1.25;
+  }
+  .group-bills-neo .group-bills-overview__amount { font-size: 40px; }
+  .group-bills-neo .group-bills-overview__bottom { margin-top: auto; }
+  .group-bills-neo .group-bills-overview__footer {
+    display: block;
+    margin: 0;
+    padding-top: 12px;
+    border-top: 1px solid var(--fs-border, var(--line));
+    color: var(--fs-text-secondary, var(--ink-2));
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .group-bills-neo > .group-bills-members-card {
+    align-self: start;
+    min-height: 174px;
+  }
+}
+@media (min-width: 1024px) {
+  html:not(.dark) .group-bills-neo .group-bills-overview__status {
+    background: #fff3d4;
+    color: #91620a;
+  }
+}

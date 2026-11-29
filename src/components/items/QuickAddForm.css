@@ -1,0 +1,62 @@
+.quick-add-form .field {
+  min-height: 2.75rem;
+}
+
+.quick-add-form .field:disabled {
+  background: var(--surface-2);
+  cursor: not-allowed;
+}
+
+.quick-add-form .field:user-invalid {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px var(--danger-soft);
+}
+
+.quick-add-form .grid > div {
+  min-width: 0;
+}
+
+.quick-add-options summary {
+  min-height: 2.75rem;
+  align-content: center;
+  overflow-wrap: anywhere;
+  border-radius: 0.75rem;
+}
+
+.quick-add-options[open] summary {
+  color: var(--ink);
+}
+
+.quick-add-options .workspace-category-scroll {
+  flex-wrap: wrap;
+  overflow: visible;
+  padding: 0.25rem;
+}
+
+.quick-add-options .workspace-category-scroll button {
+  min-height: 2.5rem;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+
+.quick-add-options .workspace-category-scroll svg {
+  flex-shrink: 0;
+}
+
+.quick-add-options .workspace-category-scroll .bg-accent {
+  color: var(--accent-ink);
+}
+
+/* Preserve the stored `food` default; expose custom entry after a choice. */
+.quick-add-options [data-custom-visible='false'] > div > .relative {
+  display: none;
+}
+
+.quick-add-options fieldset:disabled {
+  opacity: 0.6;
+}
+
+.quick-add-options fieldset:disabled button {
+  cursor: not-allowed;
+}
