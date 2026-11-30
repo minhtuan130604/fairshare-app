@@ -819,13 +819,17 @@ if (isSupabaseConfigured && supabase) {
     const lastSyncTime = Number(sessionStorage.getItem(SYNC_TIME_KEY) || 0);
     if (lastSyncedUserId === userId && Date.now() - lastSyncTime < 30_000) return;
 
-    // Ghi khóa trước khi khởi chạy promise để INITIAL_SESSION và getSession()
-    // không thể cùng lúc bắt đầu hai đợt tải dữ liệu.
-    sessionStorage.setItem(SYNC_KEY, userId);
-    sessionStorage.setItem(SYNC_TIME_KEY, String(Date.now()));
+    // Mark the user only after bill hydration succeeds. The bill store also
+    // deduplicates in-flight requests and rejects stale session responses.
     void Promise.all([
       useProfileStore.getState().fetchProfile(),
-      useBillStore.getState().fetchUserBills(),
+      useBillStore.getState().fetchUserBills().then((success) => {
+        if (success && useAuthStore.getState().user?.id === userId) {
+          sessionStorage.setItem(SYNC_KEY, userId);
+          sessionStorage.setItem(SYNC_TIME_KEY, String(Date.now()));
+        }
+        return success;
+      }),
       useNotificationStore.getState().fetchNotifications(),
     ]);
   };

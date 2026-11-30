@@ -23,6 +23,7 @@ export type BillSaveState = Omit<BillSaveResult, 'status'> & {
   requestId: number;
   status: BillSaveResult['status'] | 'queued' | 'saving';
 };
+export type HistoryFetchState = 'idle' | 'loading' | 'success' | 'error';
 export const billSaveRevision = (bill: BillSession) => JSON.stringify({
   ...bill, currency: bill.currency || 'VND',
   mode: bill.expenses?.length ? 'TIMELINE' : (bill.mode || 'SINGLE'),
@@ -34,6 +35,7 @@ interface BillState {
   cloudSaves: Record<string, BillSaveState>;
   currentBill: BillSession | null;
   history: BillSession[];
+  historyFetchState: HistoryFetchState;
   savedGroups: MemberGroup[];
   sharedBills: (BillSession & { sharedBy?: string; shareId?: string; isSharedBill?: boolean })[];
   theme: 'dark' | 'light';
@@ -93,7 +95,7 @@ interface BillState {
   loadBillFromHistory: (billId: string) => void | Promise<void>;
   deleteBillFromHistory: (billId: string) => Promise<void>;
   // Cloud Sync
-  fetchUserBills: (force?: boolean) => Promise<void>;
+  fetchUserBills: (force?: boolean) => Promise<boolean>;
   saveBillToCloud: (bill?: BillSession) => Promise<BillSaveResult>;
   flushPendingSaves: () => Promise<BillSaveResult[]>;
   syncHistory: () => Promise<boolean>;
@@ -421,6 +423,7 @@ export const useBillStore = create<BillState>()(
       currentBill: null,
       workspaceDrafts: {},
       history: [],
+      historyFetchState: 'idle',
       savedGroups: [],
       sharedBills: [],
       theme: 'dark',
@@ -1828,14 +1831,15 @@ export const useBillStore = create<BillState>()(
 
       fetchUserBills: async (force = false) => {
         const user = useAuthStore.getState().user;
-        if (!user || !supabase) return;
+        if (!user || !supabase) return false;
 
         const now = Date.now();
         const hasHistory = get().history.length > 0;
-        if (isFetchingBills) return;
+        if (isFetchingBills) return false;
         // Chỉ cooldown khi store đã có dữ liệu. State rỗng luôn phải được hydrate từ cloud.
-        if (!force && hasHistory && now - lastFetchBillsTime < FETCH_BILLS_COOLDOWN_MS) return;
-        if (!force && hasHistory && now - getSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id) < FETCH_BILLS_COOLDOWN_MS) return;
+        if (!force && hasHistory && now - lastFetchBillsTime < FETCH_BILLS_COOLDOWN_MS) return true;
+        if (!force && hasHistory && now - getSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id) < FETCH_BILLS_COOLDOWN_MS) return true;
+        if (!force && !hasHistory && get().historyFetchState === 'success' && now - getSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id) < FETCH_BILLS_COOLDOWN_MS) return true;
 
         // Không chặn thao tác Đồng bộ chủ động bởi khóa chống dội ngược.
         const session = saveSession;
@@ -1844,8 +1848,9 @@ export const useBillStore = create<BillState>()(
         const acknowledgement = billAcknowledgementRevision;
         const navigation = loadGeneration;
         const valid = () => sessionValid(session, user.id) && generation === fetchGeneration;
+        let fetchSucceeded = false;
         isFetchingBills = true;
-        setSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id);
+        set({ historyFetchState: 'loading', syncError: null });
           // The bill payload is authoritative. Keep summary only as optional metadata.
           const normalizeBillRow = (row: any): BillSession => {
             const raw = row?.data && typeof row.data === 'object' ? row.data : {};
@@ -1876,7 +1881,7 @@ export const useBillStore = create<BillState>()(
           const { data: projected, error: projectionError } = await bounded(
             supabase.rpc('fairshare_list_history_light')
           );
-          if (!valid()) return;
+          if (!valid()) return false;
           if (!projectionError && projected && typeof projected === 'object' &&
               Array.isArray((projected as any).owned) && Array.isArray((projected as any).received)) {
             myBillsData = (projected as any).owned;
@@ -1888,13 +1893,13 @@ export const useBillStore = create<BillState>()(
               .select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers')
               .eq('user_id', user.id)
               .order('created_at', { ascending: false }));
-            if (!valid()) return;
+            if (!valid()) return false;
             if (myError) throw myError;
             const { data: receivedRows, error: sharedError } = await bounded(supabase
               .from('bill_shares')
               .select('id, bill:bills (id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers), sender:profiles!sender_id (display_name)')
               .eq('receiver_id', user.id));
-            if (!valid()) return;
+            if (!valid()) return false;
             if (sharedError) throw sharedError;
             myBillsData = ownedRows || [];
             sharedData = receivedRows || [];
@@ -1918,7 +1923,7 @@ export const useBillStore = create<BillState>()(
 
           if (mutation !== billMutationRevision || acknowledgement !== billAcknowledgementRevision) {
             set({ syncError: 'Cloud refresh conflicted with local changes; local data retained.' });
-            return;
+            return false;
           }
           const protectedBills = [...dirtyBills.entries()].filter(([key]) => key.startsWith(user.id + ':')).map(([, bill]) => bill);
           const conflict = protectedBills.length > 0;
@@ -1945,20 +1950,28 @@ export const useBillStore = create<BillState>()(
 
           hydrate(() => set({
             history: safeHistory,
+            historyFetchState: 'success',
             syncError: conflict ? 'Cloud refresh conflicted with unsaved local changes; local data retained.' : null,
             sharedBills: sharedBillsList,
             currentBill: refreshedCurrentBill,
             isSyncing: false,
           }));
+          setSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id);
+          fetchSucceeded = true;
+          return true;
         } catch (err) {
-          if (!valid()) return;
+          if (!valid()) return false;
           set({
+            historyFetchState: 'error',
             isSyncing: false,
             syncError: err instanceof Error ? err.message : 'Lỗi đồng bộ',
           });
+          return false;
         } finally {
-          isFetchingBills = false;
-          if (valid()) lastFetchBillsTime = Date.now();
+          if (generation === fetchGeneration) {
+            isFetchingBills = false;
+            if (fetchSucceeded && valid()) lastFetchBillsTime = Date.now();
+          }
         }
       },
 
@@ -2176,6 +2189,7 @@ export const useBillStore = create<BillState>()(
           history: [],
           savedGroups: [],
           sharedBills: [],
+          historyFetchState: 'idle',
           isSyncing: false,
           syncError: null,
         }));

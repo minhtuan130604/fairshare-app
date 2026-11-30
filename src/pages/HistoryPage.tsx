@@ -23,10 +23,10 @@ type SortOrder = 'NEWEST' | 'OLDEST' | 'AMOUNT_DESC' | 'AMOUNT_ASC';
 type HistoryEntry = { bill: BillSession; received: boolean; rowKey: string };
 
 const LABELS = {
-  vi: { subtitle: 'Những khoảnh khắc chung, đã được ghi lại.', search: 'Tìm hóa đơn, người hoặc nhóm', all: 'Tất cả', single: 'Hóa đơn lẻ', group: 'Nhóm hóa đơn', received: 'Được chia sẻ', paid: 'Đã trả', month: 'TỔNG GIÁ TRỊ ĐÃ GHI NHẬN', activities: 'hoạt động', pending: 'Chưa thanh toán', confirmed: 'Đã trả', toPay: 'Cần thanh toán', unknown: 'Chưa xác nhận', readonly: 'Chỉ xem', emptyTitle: 'Chưa có hóa đơn trong lịch sử', emptyText: 'Hóa đơn đã lưu và được chia sẻ sẽ xuất hiện tại đây sau lần chia đầu tiên.', makeFirst: 'BẮT ĐẦU CHIA TIỀN', start: 'Tạo hóa đơn mới', noMatch: 'Không tìm thấy hóa đơn phù hợp.', shared: 'Được chia sẻ bởi', noCurrencySum: 'Nhiều đơn vị tiền tệ', sort: 'Sắp xếp', newer: 'Mới nhất', older: 'Cũ nhất', high: 'Số tiền giảm dần', low: 'Số tiền tăng dần', remove: 'Xóa hóa đơn', sync: 'Đồng bộ', accounts: 'Hóa đơn nhận được chỉ có quyền xem', noTransfers: 'Chưa có chuyển khoản' },
-  en: { subtitle: 'Good times, all accounted for.', search: 'Search bills, people or groups', all: 'All', single: 'Single', group: 'Group', received: 'Received', paid: 'Paid', month: 'TOTAL RECORDED VALUE', activities: 'recorded activities', pending: 'Pending', confirmed: 'Paid', toPay: 'To pay', unknown: 'Unconfirmed', readonly: 'View only', emptyTitle: 'No bills in your history yet', emptyText: 'Your saved and received bills will appear after your first split.', makeFirst: 'MAKE YOUR FIRST SPLIT', start: 'Create a bill', noMatch: 'No matching bills found.', shared: 'Shared by', noCurrencySum: 'Multiple currencies', sort: 'Sort', newer: 'Newest', older: 'Oldest', high: 'Amount: high to low', low: 'Amount: low to high', remove: 'Delete bill', sync: 'Sync', accounts: 'Received bills are view-only', noTransfers: 'No transfers yet' },
-  ru: { subtitle: 'Все общие расходы — в одном месте.', search: 'Поиск счетов, людей или групп', all: 'Все', single: 'Одиночные', group: 'Групповые', received: 'Полученные', paid: 'Оплаченные', month: 'ОБЩАЯ СУММА В ИСТОРИИ', activities: 'записей', pending: 'Ожидается', confirmed: 'Оплачено', toPay: 'К оплате', unknown: 'Не подтверждено', readonly: 'Только просмотр', emptyTitle: 'История пока пуста', emptyText: 'Сохранённые и полученные счета появятся после первого разделения.', makeFirst: 'РАЗДЕЛИТЕ ПЕРВЫЙ СЧЁТ', start: 'Создать счёт', noMatch: 'Счета не найдены.', shared: 'Поделился', noCurrencySum: 'Разные валюты', sort: 'Сортировка', newer: 'Сначала новые', older: 'Сначала старые', high: 'Сначала дорогие', low: 'Сначала дешёвые', remove: 'Удалить счёт', sync: 'Синхронизация', accounts: 'Полученные счета доступны только для просмотра', noTransfers: 'Переводов пока нет' },
-  zh: { subtitle: '每一笔共享消费，都有记录。', search: '搜索账单、朋友或群组', all: '全部', single: '单笔', group: '群组', received: '收到的', paid: '已支付', month: '已记录总金额', activities: '条记录', pending: '待处理', confirmed: '已支付', toPay: '待支付', unknown: '未确认', readonly: '仅可查看', emptyTitle: '暂无历史账单', emptyText: '首次分账后，保存和收到的账单会显示在这里。', makeFirst: '开始第一次分账', start: '创建账单', noMatch: '未找到匹配的账单。', shared: '分享者', noCurrencySum: '多种货币', sort: '排序', newer: '最新', older: '最旧', high: '金额从高到低', low: '金额从低到高', remove: '删除账单', sync: '同步', accounts: '收到的账单只能查看', noTransfers: '暂无转账' },
+  vi: { subtitle: 'Những khoảnh khắc chung, đã được ghi lại.', search: 'Tìm hóa đơn, người hoặc nhóm', all: 'Tất cả', single: 'Hóa đơn lẻ', group: 'Nhóm hóa đơn', received: 'Được chia sẻ', paid: 'Đã trả', month: 'TỔNG GIÁ TRỊ ĐÃ GHI NHẬN', activities: 'hoạt động', pending: 'Chưa thanh toán', confirmed: 'Đã trả', toPay: 'Cần thanh toán', unknown: 'Chưa xác nhận', readonly: 'Chỉ xem', emptyTitle: 'Chưa có hóa đơn trong lịch sử', emptyText: 'Hóa đơn đã lưu và được chia sẻ sẽ xuất hiện tại đây sau lần chia đầu tiên.', makeFirst: 'BẮT ĐẦU CHIA TIỀN', start: 'Tạo hóa đơn mới', noMatch: 'Không tìm thấy hóa đơn phù hợp.', shared: 'Được chia sẻ bởi', noCurrencySum: 'Nhiều đơn vị tiền tệ', sort: 'Sắp xếp', newer: 'Mới nhất', older: 'Cũ nhất', high: 'Số tiền giảm dần', low: 'Số tiền tăng dần', remove: 'Xóa hóa đơn', sync: 'Đồng bộ', retry: 'Thử lại', accounts: 'Hóa đơn nhận được chỉ có quyền xem', noTransfers: 'Chưa có chuyển khoản' },
+  en: { subtitle: 'Good times, all accounted for.', search: 'Search bills, people or groups', all: 'All', single: 'Single', group: 'Group', received: 'Received', paid: 'Paid', month: 'TOTAL RECORDED VALUE', activities: 'recorded activities', pending: 'Pending', confirmed: 'Paid', toPay: 'To pay', unknown: 'Unconfirmed', readonly: 'View only', emptyTitle: 'No bills in your history yet', emptyText: 'Your saved and received bills will appear after your first split.', makeFirst: 'MAKE YOUR FIRST SPLIT', start: 'Create a bill', noMatch: 'No matching bills found.', shared: 'Shared by', noCurrencySum: 'Multiple currencies', sort: 'Sort', newer: 'Newest', older: 'Oldest', high: 'Amount: high to low', low: 'Amount: low to high', remove: 'Delete bill', sync: 'Sync', retry: 'Retry', accounts: 'Received bills are view-only', noTransfers: 'No transfers yet' },
+  ru: { subtitle: 'Все общие расходы — в одном месте.', search: 'Поиск счетов, людей или групп', all: 'Все', single: 'Одиночные', group: 'Групповые', received: 'Полученные', paid: 'Оплаченные', month: 'ОБЩАЯ СУММА В ИСТОРИИ', activities: 'записей', pending: 'Ожидается', confirmed: 'Оплачено', toPay: 'К оплате', unknown: 'Не подтверждено', readonly: 'Только просмотр', emptyTitle: 'История пока пуста', emptyText: 'Сохранённые и полученные счета появятся после первого разделения.', makeFirst: 'РАЗДЕЛИТЕ ПЕРВЫЙ СЧЁТ', start: 'Создать счёт', noMatch: 'Счета не найдены.', shared: 'Поделился', noCurrencySum: 'Разные валюты', sort: 'Сортировка', newer: 'Сначала новые', older: 'Сначала старые', high: 'Сначала дорогие', low: 'Сначала дешёвые', remove: 'Удалить счёт', sync: 'Синхронизация', retry: 'Повторить', accounts: 'Полученные счета доступны только для просмотра', noTransfers: 'Переводов пока нет' },
+  zh: { subtitle: '每一笔共享消费，都有记录。', search: '搜索账单、朋友或群组', all: '全部', single: '单笔', group: '群组', received: '收到的', paid: '已支付', month: '已记录总金额', activities: '条记录', pending: '待处理', confirmed: '已支付', toPay: '待支付', unknown: '未确认', readonly: '仅可查看', emptyTitle: '暂无历史账单', emptyText: '首次分账后，保存和收到的账单会显示在这里。', makeFirst: '开始第一次分账', start: '创建账单', noMatch: '未找到匹配的账单。', shared: '分享者', noCurrencySum: '多种货币', sort: '排序', newer: '最新', older: '最旧', high: '金额从高到低', low: '金额从低到高', remove: '删除账单', sync: '同步', retry: '重试', accounts: '收到的账单只能查看', noTransfers: '暂无转账' },
 } as const;
 
 function normalize(value: string) {
@@ -50,7 +50,7 @@ function dateStamp(bill: BillSession) {
 
 export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps) {
   const store = useBillStore();
-  const { history, sharedBills, loadBillFromHistory, deleteBillFromHistory, deleteSharedBill, initializeNewBill, syncHistory, isSyncing, syncError } = store;
+  const { history, sharedBills, loadBillFromHistory, deleteBillFromHistory, deleteSharedBill, initializeNewBill, syncHistory, fetchUserBills, historyFetchState, isSyncing, syncError } = store;
   const { user } = useAuthStore();
   const { locale } = useLocale();
   const copy = LABELS[locale];
@@ -136,7 +136,8 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
   }, [entries, locale]);
 
   const monthLabel = new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(new Date()).toUpperCase();
-  const isEmptyHistory = entries.length === 0;
+  const isLoadingHistory = historyFetchState === 'idle' || historyFetchState === 'loading';
+  const isEmptyHistory = historyFetchState === 'success' && entries.length === 0;
   const startBill = () => { initializeNewBill(); onOpenBill(); };
   const doSync = async () => {
     if (!user || syncingNow || isSyncing) return;
@@ -159,8 +160,19 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
           <button type="button" className="fs-history__sync" onClick={() => void doSync()} disabled={!user || isSyncing || syncingNow} title={copy.sync} aria-label={copy.sync}>{isSyncing || syncingNow ? <Loader2 className="fs-history__spin" size={18}/> : <Cloud size={18}/>}</button>
         </div>
       </div>
-      {syncError && <p role="alert" className="fs-history__error">{syncError}</p>}
-      {isEmptyHistory ? (
+      {syncError && <div role="alert" className="fs-history__error flex items-center justify-between gap-3">
+        <span>{syncError}</span>
+        {historyFetchState === 'error' && <button type="button" onClick={() => void fetchUserBills(true)}>{copy.retry}</button>}
+      </div>}
+      {isLoadingHistory ? (
+        <div className="fs-history__empty-layout" aria-live="polite">
+          <div className="fs-history__empty-card"><Loader2 className="fs-history__spin" size={42} /><h2>{copy.sync}…</h2></div>
+        </div>
+      ) : historyFetchState === 'error' && entries.length === 0 ? (
+        <div className="fs-history__empty-layout">
+          <div className="fs-history__empty-card"><h2>{copy.sync}</h2><p role="alert">{syncError || copy.retry}</p><button type="button" onClick={() => void fetchUserBills(true)}>{copy.retry}</button></div>
+        </div>
+      ) : isEmptyHistory ? (
         <div className="fs-history__empty-layout">
           <div className="fs-history__empty-card">
             <div className="fs-history__empty-art"><PipEmptyArtwork scene="history" fallback={<ReceiptText size={74} strokeWidth={1.3} />} /></div>
