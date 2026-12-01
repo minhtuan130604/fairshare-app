@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
 import { applyInactiveOwnedBillRealtime, captureBillSession, isBillSessionCurrent, useBillStore } from '../store/useBillStore';
@@ -10,6 +10,8 @@ export function useRealtimeBills() {
   const userId = useAuthStore((state) => state.user?.id);
   const fetchUserBills = useBillStore((state) => state.fetchUserBills);
   const { locale } = useLocale();
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
 
   useEffect(() => {
     if (!userId || !supabase) return;
@@ -66,11 +68,11 @@ export function useRealtimeBills() {
           if (!valid()) return;
 
           const message =
-            locale === 'en'
+            localeRef.current === 'en'
               ? 'You just received a new shared bill!'
-              : locale === 'ru'
+              : localeRef.current === 'ru'
                 ? 'Вам пришел новый общий счёт!'
-                : locale === 'zh'
+                : localeRef.current === 'zh'
                   ? '您刚刚收到了一张新的共享账单！'
                   : 'Bạn vừa nhận được một hóa đơn được chia sẻ!';
 
@@ -136,5 +138,5 @@ export function useRealtimeBills() {
       if (refreshTimer) clearTimeout(refreshTimer);
       void supabase?.removeChannel(channel);
     };
-  }, [userId, fetchUserBills, locale]);
+  }, [userId, fetchUserBills]);
 }

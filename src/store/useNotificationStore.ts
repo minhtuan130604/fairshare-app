@@ -26,6 +26,8 @@ interface NotificationState {
   isLoading: boolean;
   error: string | null;
   fetchNotifications: (force?: boolean) => Promise<void>;
+  scheduleNotificationRefresh: () => void;
+  cancelNotificationRefresh: (subscriptionUserId?: string) => void;
   markAsRead: (notificationId: string) => void;
   markAllAsRead: () => void;
 }
@@ -55,8 +57,27 @@ let lastFetchedUserId: string | null = null;
 let hasFullNotificationFetch = false;
 let isFetchingInProgress = false;
 let pendingSystemRefresh = false;
+let pendingSystemRefreshUserId: string | null = null;
+let notificationRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+let notificationRefreshTimerUserId: string | null = null;
+let activeFetchUserId: string | null = null;
+let activeFetchGeneration: number | null = null;
 let fetchGeneration = 0;
 const MIN_FETCH_COOLDOWN_MS = 60 * 1000; // Tối đa 1 lần mỗi 60 giây
+const NOTIFICATION_BURST_WINDOW_MS = 300;
+
+function clearScheduledNotificationRefresh(userId?: string) {
+  if (notificationRefreshTimer !== null &&
+      (!userId || notificationRefreshTimerUserId === userId)) {
+    clearTimeout(notificationRefreshTimer);
+    notificationRefreshTimer = null;
+    notificationRefreshTimerUserId = null;
+  }
+  if (!userId || pendingSystemRefreshUserId === userId) {
+    pendingSystemRefresh = false;
+    pendingSystemRefreshUserId = null;
+  }
+}
 
 export const useNotificationStore = create<NotificationState>((set, get) => ({
   notifications: [],
@@ -66,27 +87,44 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
   fetchNotifications: async (force = false) => {
     const now = Date.now();
     const user = useAuthStore.getState().user;
-    const generation = ++fetchGeneration;
-    const valid = () => generation === fetchGeneration && useAuthStore.getState().user?.id === user?.id;
     if (!user || !supabase) {
+      clearScheduledNotificationRefresh();
+      fetchGeneration += 1;
       lastFetchedUserId = null;
       hasFullNotificationFetch = false;
       set({ notifications: [], isLoading: false, error: null });
       return;
     }
     if (isFetchingInProgress) {
-      if (force) pendingSystemRefresh = true;
+      if (force) {
+        pendingSystemRefresh = true;
+        pendingSystemRefreshUserId = user.id;
+      }
       return;
+    }
+    if (force) {
+      if (notificationRefreshTimer !== null) {
+        clearTimeout(notificationRefreshTimer);
+        notificationRefreshTimer = null;
+        notificationRefreshTimerUserId = null;
+      }
+      pendingSystemRefresh = false;
+      pendingSystemRefreshUserId = null;
     }
     if (!force && lastFetchedUserId === user.id && hasFullNotificationFetch &&
         now - lastFetchTimestamp < MIN_FETCH_COOLDOWN_MS) return;
 
     if (lastFetchedUserId !== user.id) {
+      clearScheduledNotificationRefresh();
       hasFullNotificationFetch = false;
       lastFetchTimestamp = 0;
       set({ notifications: [], error: null });
     }
     lastFetchedUserId = user.id;
+    const generation = ++fetchGeneration;
+    const valid = () => generation === fetchGeneration && useAuthStore.getState().user?.id === user.id;
+    activeFetchUserId = user.id;
+    activeFetchGeneration = generation;
     isFetchingInProgress = true;
     lastFetchTimestamp = now;
     set({ isLoading: true, error: null });
@@ -240,16 +278,69 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       console.error('Không thể tải thông báo:', error);
       if (valid()) set({ isLoading: false, error: error instanceof Error ? error.message : 'Unable to load notifications. Try again.' });
     } finally {
+      const ownsFetchLifecycle = activeFetchUserId === user.id && activeFetchGeneration === generation;
+      if (!ownsFetchLifecycle) return;
+
       if (generation === fetchGeneration && !valid()) set({ isLoading: false });
       isFetchingInProgress = false;
+      activeFetchUserId = null;
+      activeFetchGeneration = null;
       const currentUserId = useAuthStore.getState().user?.id;
+      const shouldRefresh = pendingSystemRefresh && pendingSystemRefreshUserId === currentUserId;
+      pendingSystemRefresh = false;
+      pendingSystemRefreshUserId = null;
       if (currentUserId && currentUserId !== user.id) {
-        pendingSystemRefresh = false;
+        clearScheduledNotificationRefresh(user.id);
         void get().fetchNotifications();
-      } else if (pendingSystemRefresh) {
-        pendingSystemRefresh = false;
+      } else if (shouldRefresh && currentUserId === user.id) {
         void get().fetchNotifications(true);
       }
+    }
+  },
+
+  scheduleNotificationRefresh: () => {
+    const userId = useAuthStore.getState().user?.id;
+    if (!userId || !supabase) return;
+    if (isFetchingInProgress) {
+      pendingSystemRefresh = true;
+      pendingSystemRefreshUserId = userId;
+      return;
+    }
+    if (notificationRefreshTimer !== null) return;
+    pendingSystemRefreshUserId = userId;
+    notificationRefreshTimerUserId = userId;
+    notificationRefreshTimer = setTimeout(() => {
+      notificationRefreshTimer = null;
+      notificationRefreshTimerUserId = null;
+      if (useAuthStore.getState().user?.id !== pendingSystemRefreshUserId) {
+        pendingSystemRefresh = false;
+        pendingSystemRefreshUserId = null;
+        return;
+      }
+      pendingSystemRefresh = false;
+      pendingSystemRefreshUserId = null;
+      void get().fetchNotifications(true);
+    }, NOTIFICATION_BURST_WINDOW_MS);
+  },
+
+  cancelNotificationRefresh: (subscriptionUserId) => {
+    const ownsActiveFetch = !subscriptionUserId || activeFetchUserId === subscriptionUserId;
+    const ownsScheduledRefresh = !subscriptionUserId ||
+      pendingSystemRefreshUserId === subscriptionUserId ||
+      notificationRefreshTimerUserId === subscriptionUserId;
+    if (!ownsActiveFetch && !ownsScheduledRefresh) return;
+    if (ownsActiveFetch) {
+      fetchGeneration += 1;
+      isFetchingInProgress = false;
+      activeFetchUserId = null;
+      activeFetchGeneration = null;
+      set({ isLoading: false });
+    }
+    clearScheduledNotificationRefresh(subscriptionUserId);
+    if (ownsActiveFetch || ownsScheduledRefresh) {
+      lastFetchedUserId = null;
+      hasFullNotificationFetch = false;
+      lastFetchTimestamp = 0;
     }
   },
 

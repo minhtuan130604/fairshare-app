@@ -18,7 +18,7 @@ import {
   ChevronDown,
   ChevronUp
 } from 'lucide-react';
-import { useBillStore, captureBillHydrationGuard, applyRemoteBillUpdate } from '../../store/useBillStore';
+import { useBillStore } from '../../store/useBillStore';
 import { calculateMemberBreakdowns, calculateTimelineBreakdowns, calculateSettlements } from '../../utils/calculations';
 import { formatCurrency } from '../../utils/formatters';
 import { motion } from 'framer-motion';
@@ -334,87 +334,8 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
     return filtered.length > 0 ? filtered : allSettlements;
   }, [allSettlements, effectiveViewerId, workspaceMode, isReceivedBill]);
 
-  // Realtime đồng bộ xác nhận chuyển tiền.
-  useEffect(() => {
-    if (!currentBill?.id || !supabase) return;
-
-    const client = supabase;
-    let active = true;
-    const canHydrate = captureBillHydrationGuard();
-
-    const channelName =
-      `realtime_bill_transfers_${currentBill.id}_${Math.random()
-        .toString(36)
-        .substring(2, 7)}`;
-
-    const channel = client
-      .channel(channelName)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'bills',
-          filter: `id=eq.${currentBill.id}`,
-        },
-        (payload: any) => {
-          if (!active || !canHydrate()) return;
-          const rawData = payload.new?.data || payload.new || {};
-
-          const newConfirmations =
-            rawData.transfer_confirmations ||
-            payload.new?.transfer_confirmations ||
-            (typeof rawData === 'string'
-              ? JSON.parse(rawData)?.transfer_confirmations
-              : undefined);
-
-          const newSettled = Array.isArray(rawData.settled_transfers)
-            ? rawData.settled_transfers
-            : Array.isArray(payload.new?.settled_transfers)
-            ? payload.new.settled_transfers
-            : null;
-
-          if (newConfirmations || newSettled) {
-            applyRemoteBillUpdate((state: any) => {
-              if (
-                !state.currentBill ||
-                state.currentBill.id !== currentBill.id
-              ) {
-                return state;
-              }
-
-              return {
-                currentBill: {
-                  ...state.currentBill,
-                  transfer_confirmations:
-                    newConfirmations ||
-                    state.currentBill.transfer_confirmations,
-                  settled_transfers:
-                    newSettled ??
-                    state.currentBill.settled_transfers,
-                },
-                history: state.history.map((bill: any) =>
-                  bill.id === currentBill.id
-                    ? {
-                        ...bill,
-                        transfer_confirmations:
-                          newConfirmations ?? bill.transfer_confirmations,
-                        settled_transfers: newSettled ?? bill.settled_transfers,
-                      }
-                    : bill
-                ),
-              };
-            });
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      active = false;
-      void client.removeChannel(channel);
-    };
-  }, [currentBill?.id]);
+  // Active-bill Realtime UPDATE events are owned by App so desktop and mobile
+  // settlement views cannot register duplicate table listeners.
 
   const keyOf = (settlement: (typeof settlements)[number]) =>
     `${settlement.fromMemberId}>${settlement.toMemberId}:${Math.round(

@@ -119,6 +119,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
 
   const notifications = useNotificationStore((state) => state.notifications);
   const fetchNotifications = useNotificationStore((state) => state.fetchNotifications);
+  const scheduleNotificationRefresh = useNotificationStore((state) => state.scheduleNotificationRefresh);
+  const cancelNotificationRefresh = useNotificationStore((state) => state.cancelNotificationRefresh);
   const markAsRead = useNotificationStore((state) => state.markAsRead);
   const markAllAsRead = useNotificationStore((state) => state.markAllAsRead);
 
@@ -201,7 +203,9 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
   useEffect(() => {
     if (!user?.id || !supabase) return;
 
-    const channelName = `realtime_user_notifs_${user.id}_${Math.random().toString(36).substring(2, 6)}`;
+    const subscribedUserId = user.id;
+    const channelName = `realtime_user_notifs_${subscribedUserId}_${Math.random().toString(36).substring(2, 6)}`;
+    let isSubscriptionActive = true;
     const channel = supabase
       .channel(channelName)
       .on(
@@ -210,21 +214,24 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
           event: 'INSERT',
           schema: 'public',
           table: 'notifications',
-          filter: `user_id=eq.${user.id}`,
+          filter: `user_id=eq.${subscribedUserId}`,
         },
         () => {
-          // A real notification event may bypass the normal cooldown.
-          void fetchNotifications(true);
+          if (!isSubscriptionActive || useAuthStore.getState().user?.id !== subscribedUserId) return;
+          // Coalesce INSERT bursts in the store while retaining a trailing refresh.
+          scheduleNotificationRefresh();
         }
       )
       .subscribe();
 
     return () => {
+      isSubscriptionActive = false;
+      cancelNotificationRefresh(user.id);
       if (supabase) {
         void supabase.removeChannel(channel);
       }
     };
-  }, [user?.id, fetchNotifications]);
+  }, [user?.id, scheduleNotificationRefresh, cancelNotificationRefresh]);
 
   useEffect(() => {
     const handlePointerDown = (event: PointerEvent) => {

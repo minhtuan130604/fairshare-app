@@ -1,0 +1,284 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { baselineBill } from './test/fixtures/financialBaseline';
+
+const realtime = vi.hoisted(() => {
+  const channels: any[] = [];
+  const auth = {
+    authChange: undefined as undefined | ((event: string, session: unknown) => void),
+    unsubscribe: vi.fn(),
+    getSession: async () => ({ data: { session: null }, error: null }),
+    onAuthStateChange(callback: (event: string, session: unknown) => void) {
+      auth.authChange = callback;
+      return { data: { subscription: { unsubscribe: auth.unsubscribe } } };
+    },
+  };
+  const supabase = {
+    auth,
+    channel(name: string) {
+      const record: any = { name, handlers: [], removed: false, subscribed: false };
+      const channel = {
+        on(type: string, filter: unknown, callback: (payload: unknown) => void) {
+          record.handlers.push({ type, filter, callback }); return channel;
+        },
+        subscribe() { record.subscribed = true; return channel; },
+      };
+      record.channel = channel; channels.push(record); return channel;
+    },
+    removeChannel: vi.fn((channel: unknown) => {
+      const record = channels.find(candidate => candidate.channel === channel);
+      if (record) record.removed = true;
+      return Promise.resolve();
+    }),
+    from: vi.fn(() => { throw new Error('Unexpected Supabase request in realtime ownership test'); }),
+    rpc: vi.fn(() => { throw new Error('Unexpected Supabase RPC in realtime ownership test'); }),
+  };
+  return { channels, supabase };
+});
+
+vi.mock('./lib/supabase', () => ({ supabase: realtime.supabase, isSupabaseConfigured: true }));
+vi.mock('./hooks/useRealtimeBills', () => ({ useRealtimeBills: () => undefined }));
+vi.mock('./hooks/useAutoSaveBill', () => ({ useAutoSaveBill: () => ({ status: 'idle' }) }));
+vi.mock('./hooks/useLocale', () => ({ useLocale: () => ({ locale: 'en' }), t: (key: string) => key }));
+vi.mock('./appInitialization', () => ({
+  checkAdminAccountWithQuery: vi.fn(),
+  createBootstrapController: () => ({ start: async () => ({ status: 'ready', isAdmin: false }), invalidate: vi.fn() }),
+}));
+
+vi.mock('./components/layout/OnboardingGuide', () => ({ OnboardingGuide: () => null }));
+vi.mock('./components/layout/EmptyBillState', () => ({ EmptyBillState: () => null }));
+vi.mock('./components/layout/AppShell', () => ({ AppShell: ({ children }: any) => children }));
+vi.mock('./components/layout/Footer', () => ({ Footer: () => null }));
+vi.mock('./components/layout/SupportWidget', () => ({ SupportWidget: () => null }));
+vi.mock('./components/layout/BillControls', () => ({ BillControls: () => null }));
+vi.mock('./components/layout/MobileNav', () => ({ MobileNav: () => null }));
+vi.mock('./components/auth/LandingPage', () => ({ LandingPage: () => null }));
+vi.mock('./components/auth/AuthModal', () => ({ AuthModal: () => null }));
+vi.mock('./components/auth/ResetPasswordPage', () => ({ ResetPasswordPage: () => null }));
+vi.mock('./components/guest/GuestTrial', () => ({ GuestTrial: () => null }));
+vi.mock('./components/items/QuickAddForm', () => ({ QuickAddForm: () => null }));
+vi.mock('./components/items/ItemList', () => ({ ItemList: () => null }));
+vi.mock('./components/items/TimelineExpenseList', () => ({ TimelineExpenseList: () => null }));
+vi.mock('./components/items/ScanReceiptModal', () => ({ ScanReceiptModal: () => null }));
+vi.mock('./components/members/MemberManager', () => ({ MemberManager: () => null }));
+vi.mock('./components/singleBill/SingleBillWorkspace', () => ({ SingleBillWorkspace: () => null }));
+vi.mock('./components/groupBills/GroupBillsOverview', () => ({ GroupBillsOverview: () => null }));
+vi.mock('./components/summary/LiveReceiptCard', () => ({ LiveReceiptCard: () => null }));
+vi.mock('./components/summary/ActionButtons', () => ({ ActionButtons: () => null }));
+vi.mock('./components/summary/ShareModal', () => ({ ShareModal: () => null }));
+vi.mock('./components/summary/LuckyRouletteModal', () => ({ LuckyRouletteModal: () => null }));
+vi.mock('./components/summary/SecureDebtSettlementPanel', () => ({ SecureDebtSettlementPanel: () => null }));
+vi.mock('./components/summary/PrivateBillQrArchive', () => ({ PrivateBillQrArchive: () => null }));
+vi.mock('./pages/HomePage', () => ({ HomePage: () => null }));
+vi.mock('./pages/HistoryPage', () => ({ HistoryPage: () => null }));
+vi.mock('./pages/GroupsPage', () => ({ GroupsPage: () => null }));
+vi.mock('./pages/ProfilePage', () => ({ ProfilePage: () => null }));
+vi.mock('./pages/LegalPage', () => ({ LegalPage: () => null }));
+
+import App from './App';
+import { DebtSettlementFlow } from './components/summary/DebtSettlementFlow';
+import { useAuthStore } from './store/useAuthStore';
+import { applyRemoteBillUpdate, useBillStore } from './store/useBillStore';
+
+const owner = { id: 'realtime-owner', email: 'owner@example.test', user_metadata: {} };
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+
+function activeBillUpdateHandlers() {
+  return realtime.channels.flatMap(channel => channel.removed || !channel.subscribed ? [] : channel.handlers)
+    .filter(({ type, filter }: any) => type === 'postgres_changes' && filter?.event === 'UPDATE' &&
+      filter?.schema === 'public' && filter?.table === 'bills' && typeof filter?.filter === 'string' &&
+      filter.filter.startsWith('id=eq.'));
+}
+function handlerFor(billId: string) {
+  return activeBillUpdateHandlers().find(({ filter }: any) => filter.filter === `id=eq.${billId}`)?.callback as
+    ((payload: unknown) => void) | undefined;
+}
+function setSession(bill: ReturnType<typeof baselineBill>) {
+  useAuthStore.setState({ user: owner as never, isTransitioning: false });
+  applyRemoteBillUpdate(() => ({ currentBill: bill, history: [bill], sharedBills: [] }));
+}
+
+function billUpdateRow(
+  bill: ReturnType<typeof baselineBill>,
+  transferConfirmations: NonNullable<typeof bill.transfer_confirmations>,
+  settledTransfers: string[],
+) {
+  return {
+    id: bill.id,
+    user_id: owner.id,
+    title: bill.title,
+    created_at: '2026-11-10T12:00:00.000Z',
+    updated_at: '2026-11-10T12:05:00.000Z',
+    data: {
+      ...bill,
+      transfer_confirmations: transferConfirmations,
+      settled_transfers: settledTransfers,
+    },
+    transfer_confirmations: transferConfirmations,
+    settled_transfers: settledTransfers,
+  };
+}
+
+beforeEach(() => {
+  realtime.channels.length = 0;
+  useBillStore.getState().resetSessionState();
+  useAuthStore.setState({ user: owner as never, isTransitioning: false });
+  localStorage.clear();
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+});
+afterEach(async () => {
+  if (root) { await act(async () => root!.unmount()); root = undefined; }
+  host?.remove(); host = undefined;
+  useBillStore.getState().resetSessionState();
+  useAuthStore.setState({ user: null, isTransitioning: false });
+  vi.clearAllMocks();
+});
+
+
+describe('P3.0C-A.1 realtime ownership', () => {
+  it('keeps exactly one active bill UPDATE listener when App and two real settlement views mount', async () => {
+    const bill = baselineBill({ id: 'ownership-bill', user_id: owner.id });
+    setSession(bill);
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    await act(async () => {
+      root!.render(<><App /><DebtSettlementFlow /><DebtSettlementFlow /></>);
+      await Promise.resolve();
+    });
+
+    expect(activeBillUpdateHandlers()).toHaveLength(1);
+    expect(activeBillUpdateHandlers()[0].filter.filter).toBe(`id=eq.${bill.id}`);
+  });
+
+  it('applies actual App updates and rejects stale bill, logout, and unmount callbacks', async () => {
+    const billA = baselineBill({ id: 'callback-bill-a', user_id: owner.id });
+    const billB = baselineBill({
+  id: 'callback-bill-b',
+  user_id: owner.id,
+  title: 'Bill B',
+  transfer_confirmations: {
+    existingTransfer: {
+      payerConfirmed: true,
+      receiverConfirmed: true,
+    },
+  },
+  settled_transfers: ['existingTransfer'],
+});
+    const billC = baselineBill({
+      id: billB.id,
+      user_id: owner.id,
+      title: 'Bill C after same-bill relogin',
+      transfer_confirmations: {
+        currentSession: { payerConfirmed: false, receiverConfirmed: true },
+      },
+      settled_transfers: ['current-session-transfer'],
+    });
+    setSession(billA);
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    await act(async () => {
+      root!.render(<App />);
+      await Promise.resolve();
+    });
+    const callbackA = handlerFor(billA.id);
+    expect(callbackA).toBeTypeOf('function');
+    const confirmationsA = { 'a>b:100': { payerConfirmed: true, receiverConfirmed: false } };
+    const settledA = ['a>b:100'];
+    await act(async () => callbackA!({ new: billUpdateRow(billA, confirmationsA, settledA) }));
+    expect(useBillStore.getState().currentBill).toMatchObject({
+      id: billA.id, transfer_confirmations: confirmationsA, settled_transfers: settledA,
+    });
+
+    await act(async () => applyRemoteBillUpdate(() => ({ currentBill: billB, history: [billB] })));
+    expect(activeBillUpdateHandlers()).toHaveLength(1);
+    const callbackB = handlerFor(billB.id);
+    expect(callbackB).toBeTypeOf('function');
+    const staleConfirmations = { stale: { payerConfirmed: false, receiverConfirmed: true } };
+    const staleSettled = ['stale-transfer'];
+    await act(async () => callbackA!({ new: billUpdateRow(billA, staleConfirmations, staleSettled) }));
+    expect(useBillStore.getState().currentBill).toMatchObject({
+      id: billB.id,
+      title: billB.title,
+      settled_transfers: billB.settled_transfers,
+    });
+    expect(useBillStore.getState().currentBill?.transfer_confirmations).toEqual(billB.transfer_confirmations);
+    expect(realtime.supabase.removeChannel).toHaveBeenCalledTimes(1);
+
+    const confirmationsB = { 'b>c:200': { payerConfirmed: true, receiverConfirmed: true } };
+    await act(async () => callbackB!({
+      new: billUpdateRow(billB, confirmationsB, ['b>c:200']),
+    }));
+    expect(useBillStore.getState().currentBill).toMatchObject({
+      id: billB.id, transfer_confirmations: confirmationsB, settled_transfers: ['b>c:200'],
+    });
+    expect(useBillStore.getState().history).toEqual([
+      expect.objectContaining({
+        id: billB.id,
+        transfer_confirmations: confirmationsB,
+        settled_transfers: ['b>c:200'],
+      }),
+    ]);
+
+    await act(async () => {
+      useBillStore.getState().resetSessionState();
+      useAuthStore.setState({ user: null, isTransitioning: false });
+    });
+    expect(activeBillUpdateHandlers()).toHaveLength(0);
+    expect(realtime.supabase.removeChannel).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      useAuthStore.setState({ user: owner as never, isTransitioning: false });
+      applyRemoteBillUpdate(() => ({ currentBill: billC, history: [billC] }));
+    });
+    const callbackC = handlerFor(billC.id);
+    expect(callbackC).toBeTypeOf('function');
+    await act(async () => {
+      const oldSessionConfirmations = { oldSession: { payerConfirmed: true, receiverConfirmed: false } };
+      const oldSessionSettled = ['old-session-transfer'];
+      callbackA!({ new: billUpdateRow(billA, oldSessionConfirmations, oldSessionSettled) });
+      callbackB!({ new: billUpdateRow(billB, oldSessionConfirmations, oldSessionSettled) });
+    });
+    expect(useBillStore.getState().currentBill).toMatchObject({
+      id: billC.id,
+      title: billC.title,
+      transfer_confirmations: billC.transfer_confirmations,
+      settled_transfers: billC.settled_transfers,
+    });
+    expect(useBillStore.getState().history).toEqual([
+      expect.objectContaining({
+        id: billC.id,
+        transfer_confirmations: billC.transfer_confirmations,
+        settled_transfers: billC.settled_transfers,
+      }),
+    ]);
+
+    await act(async () => root!.unmount());
+    root = undefined;
+    expect(activeBillUpdateHandlers()).toHaveLength(0);
+    expect(realtime.supabase.removeChannel).toHaveBeenCalledTimes(3);
+    const afterUnmountConfirmations = { afterUnmount: { payerConfirmed: true, receiverConfirmed: true } };
+    const afterUnmountSettled = ['after-unmount-transfer'];
+    await act(async () => callbackC!({
+      new: billUpdateRow(billC, afterUnmountConfirmations, afterUnmountSettled),
+    }));
+    expect(useBillStore.getState().currentBill).toMatchObject({
+      id: billC.id,
+      title: billC.title,
+      transfer_confirmations: billC.transfer_confirmations,
+      settled_transfers: billC.settled_transfers,
+    });
+    expect(useBillStore.getState().history).toEqual([
+      expect.objectContaining({
+        id: billC.id,
+        transfer_confirmations: billC.transfer_confirmations,
+        settled_transfers: billC.settled_transfers,
+      }),
+    ]);
+  });
+});
