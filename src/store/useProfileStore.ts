@@ -138,6 +138,11 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
 
         if (error) {
           console.warn('Lỗi khi tải profile từ Supabase:', error.message);
+          const existingProfile = get().profile || localProfile;
+          if (valid()) {
+            set({ error: error.message, isLoading: false, ...(existingProfile ? { profile: existingProfile } : {}) });
+          }
+          return;
         }
 
         if (data) {

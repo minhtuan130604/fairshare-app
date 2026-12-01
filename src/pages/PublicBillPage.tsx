@@ -7,6 +7,7 @@ import { formatCurrency, formatDate } from '../utils/formatters';
 import type { BillSession, Member } from '../types/bill';
 import { useLocale, t } from '../hooks/useLocale';
 import { isValidUUID } from '../utils/isValidUUID';
+import { bounded } from '../store/saveQueue';
 
 interface PublicBillPageProps { billId: string }
 type PublicProfile = {
@@ -82,7 +83,7 @@ export function PublicBillPage({ billId }: PublicBillPageProps) {
       if (!supabase) { if (!showCached()) setStatus('error'); return; }
       setStatus('loading'); setOffline(false);
       try {
-        const { data: billRow, error } = await supabase.from('bills').select('*').eq('id', billId).maybeSingle();
+        const { data: billRow, error } = await bounded(supabase.from('bills').select('*').eq('id', billId).maybeSingle());
         if (error) throw error;
         if (!billRow) { if (active) setStatus('missing'); return; }
         const loadedBill = normaliseBill(billRow as Record<string, unknown>);
@@ -94,9 +95,9 @@ export function PublicBillPage({ billId }: PublicBillPageProps) {
           if (isValidUUID(accountId)) profileIds.add(accountId);
         }
         if (profileIds.size) {
-          const result = await supabase.from('profiles')
+          const result = await bounded(supabase.from('profiles')
           .select('id, display_name, bank_name, account_number, account_holder, russia_bank, russia_account_holder, phone_number, custom_qr_url, russia_qr_url')
-          .in('id', [...profileIds]);
+          .in('id', [...profileIds]));
           if (result.error) console.warn('Unable to load public payment profiles:', result.error.message);
           const profiles = (result.data || []) as (PublicProfile & { id?: string })[];
           // No global payment profile: every bank account belongs to a

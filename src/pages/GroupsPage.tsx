@@ -1,6 +1,6 @@
 import { PipEmptyArtwork } from '../components/mascot/PipEmptyArtwork';
 import './GroupsPage.css';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Check, ChevronDown, Plus, Search, Trash2, UserPlus, Users, X, ImagePlus, Pencil, LogOut, Camera } from 'lucide-react';
 import { Avatar } from '../components/ui/Avatar';
 import { useLocale, t } from '../hooks/useLocale';
@@ -67,6 +67,23 @@ export function GroupsPage(_props: { onBack: () => void }) {
   const [groupRemovalId, setGroupRemovalId] = useState<string | null>(null);
   const [memberRemoval, setMemberRemoval] = useState<{ groupId: string; memberName: string } | null>(null);
   const [friendRemoval, setFriendRemoval] = useState<FriendProfile | null>(null);
+  const [friendMutationKeys, setFriendMutationKeys] = useState<Set<string>>(() => new Set());
+  const friendMutationKeysRef = useRef(new Set<string>());
+  const friendsLoadGeneration = useRef(0);
+  const mountedRef = useRef(true);
+  const friendsOwnerId = useRef(user?.id);
+
+  const operationKey = (operation: string, id: string) => `${operation}:${id}`;
+  const beginFriendMutation = (key: string) => {
+    if (friendMutationKeysRef.current.has(key)) return false;
+    friendMutationKeysRef.current.add(key);
+    setFriendMutationKeys(new Set(friendMutationKeysRef.current));
+    return true;
+  };
+  const endFriendMutation = (key: string) => {
+    friendMutationKeysRef.current.delete(key);
+    if (mountedRef.current) setFriendMutationKeys(new Set(friendMutationKeysRef.current));
+  };
 
   const groupForm = {
     vi: { create: 'Tạo nhóm mới', edit: 'Chỉnh sửa nhóm', photo: 'Ảnh hoặc biểu tượng nhóm', upload: 'Chọn ảnh nhóm', default: 'Dùng biểu tượng mặc định', optional: 'Ảnh không bắt buộc · PNG/JPG/WebP, tối đa 2 MB', save: 'Lưu thay đổi', createAction: 'Tạo nhóm', cancel: 'Hủy', photoFail: 'Không thể tải ảnh nhóm lên. Nhóm chưa được lưu.', note: 'Đổi tên và ảnh không làm thay đổi hóa đơn hoặc số dư.', leave: 'Rời nhóm đã lưu', confirmTitle: 'Bỏ nhóm khỏi danh sách?', confirmBody: 'Nhóm sẽ được xóa khỏi danh sách đã lưu của riêng tài khoản này. Hóa đơn và dữ liệu của người khác không bị xóa.', confirm: 'Bỏ khỏi danh sách', preview: 'Xem trước', change: 'Chỉnh sửa', defaultName: 'Nhóm chưa đặt tên' },
@@ -112,9 +129,13 @@ export function GroupsPage(_props: { onBack: () => void }) {
 
   const loadFriends = useCallback(async () => {
     if (!user || !supabase) return;
+    const requestedUserId = user.id;
+    const generation = ++friendsLoadGeneration.current;
+    const isCurrentRequest = () => mountedRef.current && friendsLoadGeneration.current === generation && useAuthStore.getState().user?.id === requestedUserId;
     setLoading(true);
     try {
       const data = await getCachedFriendships();
+      if (!isCurrentRequest()) return;
 
       const incoming: PendingRequest[] = [];
       const accepted: { id: string; friendshipId: string; email: string }[] = [];
@@ -138,6 +159,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
 
       const ids = accepted.map((x) => x.id).filter(Boolean);
       const allProfiles = ids.length ? await getCachedFriendProfiles() : [];
+      if (!isCurrentRequest()) return;
       const idSet = new Set(ids);
       const profiles = allProfiles.filter((profile) => idSet.has(profile.id));
       const profileMap = new Map(profiles.map((p) => [p.id, p]));
@@ -150,14 +172,26 @@ export function GroupsPage(_props: { onBack: () => void }) {
         }))
       );
     } catch {
-      setMessage(t('unableLoadFriends', locale));
+      if (isCurrentRequest()) setMessage(t('unableLoadFriends', locale));
     } finally {
-      setLoading(false);
+      if (isCurrentRequest()) setLoading(false);
     }
   }, [user, locale]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    if (friendsOwnerId.current !== user?.id) {
+      friendsOwnerId.current = user?.id;
+      setFriends([]);
+      setPending([]);
+    }
+    if (!user) setLoading(false);
+
     void loadFriends();
+    return () => {
+      mountedRef.current = false;
+      friendsLoadGeneration.current++;
+    };
   }, [loadFriends]);
 
   useEffect(() => {
@@ -292,7 +326,10 @@ export function GroupsPage(_props: { onBack: () => void }) {
     e.preventDefault();
     const email = friendEmail.trim().toLowerCase();
     if (!email || !user || !supabase) return;
+    const mutationKey = operationKey('invite', `${user.id}:${email}`);
+    if (!beginFriendMutation(mutationKey)) return;
 
+    try {
     if (email === user.email?.toLowerCase()) {
       setMessage(t('cannotInviteSelf', locale));
       return;
@@ -332,58 +369,73 @@ export function GroupsPage(_props: { onBack: () => void }) {
       setFriendEmail('');
       void loadFriends();
     }
+    } finally {
+      endFriendMutation(mutationKey);
+    }
   };
 
   const handleRespond = async (id: string, status: 'accepted' | 'rejected') => {
     if (!supabase || !user) return;
+    const mutationKey = operationKey('respond', id);
+    if (!beginFriendMutation(mutationKey)) return;
 
-    if (status === 'accepted') {
-      const { data: request, error: requestError } = await supabase
-        .from('friendships')
-        .select('user_id, friend_id')
-        .eq('id', id)
-        .maybeSingle();
-      if (requestError) {
-        setMessage(requestError.message);
-        return;
-      }
-
-      const senderId = request?.user_id;
-      if (senderId) {
-        const { data: existingFriendship, error: existingError } = await supabase
+    try {
+      if (status === 'accepted') {
+        const { data: request, error: requestError } = await supabase
           .from('friendships')
-          .select('id')
-          .eq('status', 'accepted')
-          .or(`and(user_id.eq.${senderId},friend_id.eq.${user.id}),and(user_id.eq.${user.id},friend_id.eq.${senderId})`)
+          .select('user_id, friend_id')
+          .eq('id', id)
           .maybeSingle();
-        if (existingError) {
-          setMessage(existingError.message);
+        if (requestError) {
+          setMessage(requestError.message);
           return;
         }
-        if (existingFriendship) {
-          await supabase.from('friendships').delete().eq('id', id);
-          void loadFriends();
-          return;
+
+        const senderId = request?.user_id;
+        if (senderId) {
+          const { data: existingFriendship, error: existingError } = await supabase
+            .from('friendships')
+            .select('id')
+            .eq('status', 'accepted')
+            .or(`and(user_id.eq.${senderId},friend_id.eq.${user.id}),and(user_id.eq.${user.id},friend_id.eq.${senderId})`)
+            .maybeSingle();
+          if (existingError) {
+            setMessage(existingError.message);
+            return;
+          }
+          if (existingFriendship) {
+            await supabase.from('friendships').delete().eq('id', id);
+            void loadFriends();
+            return;
+          }
         }
       }
-    }
 
-    const { error } = await supabase
-      .from('friendships')
-      .update({ status, friend_id: user.id })
-      .eq('id', id);
-    if (error) setMessage(error.message);
-    else invalidateSocialCache();
-    void loadFriends();
+      const { error } = await supabase
+        .from('friendships')
+        .update({ status, friend_id: user.id })
+        .eq('id', id);
+      if (error) setMessage(error.message);
+      else invalidateSocialCache();
+      void loadFriends();
+    } finally {
+      endFriendMutation(mutationKey);
+    }
   };
 
   const handleRemoveFriend = async (friendshipId: string) => {
     if (!supabase) return;
-    const { error } = await supabase.from('friendships').delete().eq('id', friendshipId);
-    if (error) { setMessage(error.message); return; }
-    invalidateSocialCache();
-    void loadFriends();
-    setFriendRemoval(null);
+    const mutationKey = operationKey('remove', friendshipId);
+    if (!beginFriendMutation(mutationKey)) return;
+    try {
+      const { error } = await supabase.from('friendships').delete().eq('id', friendshipId);
+      if (error) { setMessage(error.message); return; }
+      invalidateSocialCache();
+      void loadFriends();
+      setFriendRemoval(null);
+    } finally {
+      endFriendMutation(mutationKey);
+    }
   };
 
   const ui = {
@@ -412,6 +464,10 @@ export function GroupsPage(_props: { onBack: () => void }) {
     ru: { input: 'Имя или @username', help: 'Выберите друга из подсказок или введите имя без аккаунта.', members: 'Участники группы', add: 'Добавить участника', searchHint: 'Подходящие друзья', remove: 'Убрать из списка' },
     zh: { input: '姓名或 @用户名', help: '选择匹配的好友，或直接输入没有账号的成员姓名。', members: '群组成员', add: '添加成员', searchHint: '匹配的好友', remove: '从列表移除' },
   }[locale];
+
+  const invitePending = Boolean(user && friendMutationKeys.has(operationKey('invite', `${user.id}:${friendEmail.trim().toLowerCase()}`)));
+  const responsePending = (id: string) => friendMutationKeys.has(operationKey('respond', id));
+  const removalPending = (id: string) => friendMutationKeys.has(operationKey('remove', id));
 
   return (
     <section className="groups-neo" aria-label={t('groupsTitle', locale)}>
@@ -518,14 +574,14 @@ export function GroupsPage(_props: { onBack: () => void }) {
           <div className="groups-neo__panel-heading"><div><h2>{ui.friends}</h2><p>{uniqueFriends.length} {ui.friendsCount}</p></div></div>
           <form onSubmit={handleSendRequest} className="groups-neo__invite">
             <input type="email" required value={friendEmail} onChange={e=>setFriendEmail(e.target.value)} placeholder={t('friendEmailPlaceholder', locale)} aria-label={t('friendEmailPlaceholder', locale)} />
-            <button type="submit" className="groups-neo__primary" disabled={!user || !supabase}><UserPlus size={16}/>{t('sendFriendRequest', locale)}</button>
+            <button type="submit" className="groups-neo__primary" disabled={!user || !supabase || invitePending}><UserPlus size={16}/>{t('sendFriendRequest', locale)}</button>
           </form>
           {pending.length > 0 && (
             <div className="groups-neo__requests"><h3>{ui.pending}</h3>
               {pending.map(req => <div className="groups-neo__request" key={req.id}>
                 <span>{req.email}</span>
-                <button type="button" onClick={() => void handleRespond(req.id, 'accepted')} aria-label={t('acceptFriend', locale)}><Check size={18}/></button>
-                <button type="button" onClick={() => void handleRespond(req.id, 'rejected')} aria-label={ui.dismiss}><X size={18}/></button>
+                <button type="button" disabled={responsePending(req.id)} onClick={() => void handleRespond(req.id, 'accepted')} aria-label={t('acceptFriend', locale)}><Check size={18}/></button>
+                <button type="button" disabled={responsePending(req.id)} onClick={() => void handleRespond(req.id, 'rejected')} aria-label={ui.dismiss}><X size={18}/></button>
               </div>)}
             </div>
           )}
@@ -535,7 +591,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
               <div className="groups-neo__friend" key={f.friendship_id}>
                 <Avatar avatarUrl={f.avatar_url} name={f.display_name} size="md"/>
                 <div className="groups-neo__friend-info"><strong>{f.display_name}</strong><small>{f.email}</small></div>
-                <button type="button" className="groups-neo__friend-remove" onClick={() => setFriendRemoval(f)} title={t('removeFriend', locale)} aria-label={`${t('removeFriend', locale)}: ${f.display_name}`}><X size={17}/></button>
+                <button type="button" className="groups-neo__friend-remove" disabled={removalPending(f.friendship_id)} onClick={() => setFriendRemoval(f)} title={t('removeFriend', locale)} aria-label={`${t('removeFriend', locale)}: ${f.display_name}`}><X size={17}/></button>
               </div>
             ))}
           </div>
@@ -631,7 +687,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
           <p id="groups-friend-remove-description">{friendRemovalCopy.description}</p>
           <div className="groups-neo__dialog-actions">
             <button type="button" className="groups-neo__secondary" onClick={() => setFriendRemoval(null)}>{friendRemovalCopy.cancel}</button>
-            <button type="button" className="groups-neo__danger" onClick={() => void handleRemoveFriend(friendRemoval.friendship_id)}><Trash2 size={16} aria-hidden="true" />{friendRemovalCopy.confirm}</button>
+            <button type="button" className="groups-neo__danger" disabled={removalPending(friendRemoval.friendship_id)} onClick={() => void handleRemoveFriend(friendRemoval.friendship_id)}><Trash2 size={16} aria-hidden="true" />{friendRemovalCopy.confirm}</button>
           </div>
         </div>
       </div>}

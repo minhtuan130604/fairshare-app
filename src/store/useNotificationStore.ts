@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from './useAuthStore';
+import { bounded } from './saveQueue';
 
 export type NotificationType = 'friend_request' | 'bill_shared' | 'support_reply' | 'system_announcement' | 'transfer_reported';
 
@@ -23,6 +24,7 @@ export interface AppNotification {
 interface NotificationState {
   notifications: AppNotification[];
   isLoading: boolean;
+  error: string | null;
   fetchNotifications: (force?: boolean) => Promise<void>;
   markAsRead: (notificationId: string) => void;
   markAllAsRead: () => void;
@@ -53,19 +55,23 @@ let lastFetchedUserId: string | null = null;
 let hasFullNotificationFetch = false;
 let isFetchingInProgress = false;
 let pendingSystemRefresh = false;
+let fetchGeneration = 0;
 const MIN_FETCH_COOLDOWN_MS = 60 * 1000; // Tối đa 1 lần mỗi 60 giây
 
 export const useNotificationStore = create<NotificationState>((set, get) => ({
   notifications: [],
   isLoading: false,
+  error: null,
 
   fetchNotifications: async (force = false) => {
     const now = Date.now();
     const user = useAuthStore.getState().user;
+    const generation = ++fetchGeneration;
+    const valid = () => generation === fetchGeneration && useAuthStore.getState().user?.id === user?.id;
     if (!user || !supabase) {
       lastFetchedUserId = null;
       hasFullNotificationFetch = false;
-      set({ notifications: [] });
+      set({ notifications: [], isLoading: false, error: null });
       return;
     }
     if (isFetchingInProgress) {
@@ -78,26 +84,26 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     if (lastFetchedUserId !== user.id) {
       hasFullNotificationFetch = false;
       lastFetchTimestamp = 0;
-      set({ notifications: [] });
+      set({ notifications: [], error: null });
     }
     lastFetchedUserId = user.id;
     isFetchingInProgress = true;
     lastFetchTimestamp = now;
-    set({ isLoading: true });
+    set({ isLoading: true, error: null });
 
     try {
       // Forced refreshes originate from the bell and notification events.
       // Only the notifications table needs refreshing; leave friends,
       // shared bills and support replies cached from the normal fetch.
       if (force && lastFetchedUserId === user.id && hasFullNotificationFetch) {
-        const { data: systemRows, error } = await supabase
+        const { data: systemRows, error } = await bounded(supabase
           .from('notifications')
           .select('id, type, title, description, data, is_read, created_at')
           .eq('user_id', user.id)
           .order('created_at', { ascending: false })
-          .limit(30);
+          .limit(30));
         if (error) throw error;
-        if (useAuthStore.getState().user?.id !== user.id) return;
+        if (!valid()) return;
         const readIds = getReadIds(user.id);
         const systemNotifications: AppNotification[] = (systemRows || []).map((row) => ({
           id: row.id,
@@ -114,6 +120,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
             (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
           ),
           isLoading: false,
+          error: null,
         });
         return;
       }
@@ -126,40 +133,43 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       friendshipQuery = user.email
         ? friendshipQuery.or(`friend_id.eq.${user.id},friend_email.ilike.${user.email}`)
         : friendshipQuery.eq('friend_id', user.id);
-      const { data: friendshipRows, error: friendshipError } = await friendshipQuery.order('created_at', { ascending: false });
+      const { data: friendshipRows, error: friendshipError } = await bounded(friendshipQuery.order('created_at', { ascending: false }));
       if (friendshipError) throw friendshipError;
 
       const senderIds = (friendshipRows || []).map((row) => row.user_id).filter(Boolean);
-      const { data: senderProfiles } = senderIds.length
-        ? await supabase.from('profiles').select('id, display_name').in('id', senderIds)
-        : { data: [] };
+      const { data: senderProfiles, error: senderProfileError } = senderIds.length
+        ? await bounded(supabase.from('profiles').select('id, display_name').in('id', senderIds))
+        : { data: [], error: null };
+      if (senderProfileError) throw senderProfileError;
       const senderNames = new Map((senderProfiles || []).map((profile) => [profile.id, profile.display_name]));
 
       // 2. Hóa đơn được chia sẻ (tối ưu: chỉ select đúng id, title của bill)
-      const { data: billRows, error: billError } = await supabase
+      const { data: billRows, error: billError } = await bounded(supabase
         .from('bill_shares')
         .select('id, bill_id, created_at, bill:bills (id, title), sender:profiles!sender_id (display_name)')
         .eq('receiver_id', user.id)
         .order('created_at', { ascending: false })
-        .limit(30);
+        .limit(30));
       if (billError) throw billError;
 
       // 3. Phản hồi hỗ trợ từ Admin
-      const { data: supportRows } = await supabase
+      const { data: supportRows, error: supportError } = await bounded(supabase
         .from('support_messages')
         .select('id, message, admin_reply, replied_at, created_at')
         .eq('user_id', user.id)
         .not('admin_reply', 'is', null)
         .order('replied_at', { ascending: false })
-        .limit(10);
+        .limit(10));
+      if (supportError) throw supportError;
 
       // 4. Thông báo hệ thống
-      const { data: systemRows } = await supabase
+      const { data: systemRows, error: systemError } = await bounded(supabase
         .from('notifications')
         .select('id, type, title, description, data, is_read, created_at')
         .eq('user_id', user.id)
         .order('created_at', { ascending: false })
-        .limit(30);
+        .limit(30));
+      if (systemError) throw systemError;
 
       const readIds = getReadIds(user.id);
 
@@ -217,18 +227,20 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         data: row.data || undefined,
       }));
 
-      if (useAuthStore.getState().user?.id !== user.id) return;
+      if (!valid()) return;
       hasFullNotificationFetch = true;
       set({
         notifications: [...systemNotifications, ...friendNotifications, ...billNotifications, ...supportNotifications].sort(
           (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
         ),
         isLoading: false,
+        error: null,
       });
     } catch (error) {
       console.error('Không thể tải thông báo:', error);
-      set({ isLoading: false });
+      if (valid()) set({ isLoading: false, error: error instanceof Error ? error.message : 'Unable to load notifications. Try again.' });
     } finally {
+      if (generation === fetchGeneration && !valid()) set({ isLoading: false });
       isFetchingInProgress = false;
       const currentUserId = useAuthStore.getState().user?.id;
       if (currentUserId && currentUserId !== user.id) {

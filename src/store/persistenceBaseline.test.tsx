@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { baselineBill } from '../test/fixtures/financialBaseline';
 import { deferred, type CloudReply } from '../test/fixtures/persistence';
 
-const cloud = vi.hoisted(() => ({ configured: true, upsert: vi.fn(), bills: vi.fn(), profile: vi.fn(), shares: vi.fn(), callbacks: [] as (() => void | Promise<void>)[] }));
+const cloud = vi.hoisted(() => ({ configured: true, upsert: vi.fn(), bills: vi.fn(), history: vi.fn(), profile: vi.fn(), shares: vi.fn(), callbacks: [] as (() => void | Promise<void>)[] }));
 vi.mock('../lib/supabase', () => ({
   get isSupabaseConfigured() { return cloud.configured; },
   supabase: {
@@ -16,7 +16,8 @@ vi.mock('../lib/supabase', () => ({
       return channel;
     },
     removeChannel: vi.fn(),
-    rpc: (name: string, args: Record<string, unknown>) => {
+    rpc: (name: string, args: Record<string, unknown> = {}) => {
+      if (name === 'fairshare_list_history_light') return cloud.history();
       if (name !== 'fairshare_save_bill') {
         throw new Error(`Unexpected RPC: ${name}`);
       }
@@ -58,8 +59,9 @@ import { useRealtimeBills } from '../hooks/useRealtimeBills';
 let root: Root | undefined;
 let host: HTMLDivElement;
 let sequence = 0;
-const owner = { id: 'synthetic-owner', user_metadata: {} };
+const owner = { id: 'synthetic-owner', email: 'synthetic-owner@example.test', user_metadata: {} };
 const realSave = useBillStore.getState().saveBillToCloud;
+const historyReply = (owned: unknown[] = [], received: unknown[] = []) => ({ data: { owned, received }, error: null });
 const profileData = (name = 'Synthetic profile') => ({ display_name: name, bank_name: 'Test bank', account_number: '000-test', account_holder: 'Test holder' });
 function bill() {
   const value = baselineBill({ id: `persistence-${++sequence}` });
@@ -84,6 +86,7 @@ beforeEach(() => {
   cloud.callbacks = [];
   cloud.upsert.mockReset().mockResolvedValue({ error: null });
   cloud.bills.mockReset().mockResolvedValue({ data: [], error: null });
+  cloud.history.mockReset().mockResolvedValue({ data: { owned: [], received: [] }, error: null });
   cloud.shares.mockReset().mockResolvedValue({ data: [], error: null });
   cloud.profile.mockReset().mockResolvedValue({ data: null, error: null });
   useAuthStore.setState({ user: owner as never });
@@ -203,32 +206,34 @@ describe('D3.2B2 cloud save characterization (acknowledgement contracts and reta
   it('C2 retained: skips shared bills and a timeline with only expenses and one root member', async () => {
     const a = bill();
     void useBillStore.getState().saveBillToCloud({ ...a, isSharedBill: true });
-    void useBillStore.getState().saveBillToCloud({ ...a, mode: 'TIMELINE', items: [], members: a.members.slice(0, 1), expenses: [{ id: 'expense', title: 'Trip', time: '12:00', payerId: 'a', participantIds: ['a'], taxPercent: 0, tipPercent: 0, items: a.items }] });
-    await advance(1000); expect(cloud.upsert).not.toHaveBeenCalled();
+    const timeline = { ...a, mode: 'TIMELINE' as const, items: [], members: a.members.slice(0, 1), expenses: [{ id: 'expense', title: 'Trip', time: '12:00', payerId: 'a', participantIds: ['a'], taxPercent: 0, tipPercent: 0, items: a.items }] };
+    const saving = useBillStore.getState().saveBillToCloud(timeline);
+    await advance(1000);
+    expect(await saving).toMatchObject({ status: 'saved' });
+    expect(cloud.upsert).toHaveBeenCalledTimes(1);
   });
-
   it('C2A: late hydrate preserves active edits and history', async () => {
-    const a = bill(); const response = deferred<CloudReply>(); cloud.bills.mockReturnValue(response.promise);
+    const a = bill(); const response = deferred<CloudReply>(); cloud.history.mockReturnValue(response.promise);
     const fetching = useBillStore.getState().fetchUserBills(true);
     useBillStore.getState().updateBillTitle('Local edit');
-    response.resolve({ data: [{ id: a.id, user_id: owner.id, data: a }], error: null }); await fetching;
+    response.resolve(historyReply([{ id: a.id, user_id: owner.id, data: a }])); await fetching;
     expect(useBillStore.getState().currentBill!.title).toBe('Local edit');
     expect(useBillStore.getState().history[0].title).toBe('Local edit');
   });
 
   it('C2A: causal revision guards do not expire after four seconds', async () => {
-    const a = bill(); const response = deferred<CloudReply>(); cloud.bills.mockReturnValue(response.promise);
+    const a = bill(); const response = deferred<CloudReply>(); cloud.history.mockReturnValue(response.promise);
     const fetching = useBillStore.getState().fetchUserBills(true);
     useBillStore.getState().updateBillTitle('Local edit'); await advance(4801);
-    response.resolve({ data: [{ id: a.id, user_id: owner.id, data: a }], error: null }); await fetching;
+    response.resolve(historyReply([{ id: a.id, user_id: owner.id, data: a }])); await fetching;
     expect(useBillStore.getState().currentBill!.title).toBe('Local edit');
   });
 
   it('C2A: late old-account fetch cannot repopulate history', async () => {
-    const a = bill(); const response = deferred<CloudReply>(); cloud.bills.mockReturnValue(response.promise);
+    const a = bill(); const response = deferred<CloudReply>(); cloud.history.mockReturnValue(response.promise);
     const fetching = useBillStore.getState().fetchUserBills(true);
     useBillStore.getState().resetSessionState(); useAuthStore.setState({ user: null });
-    response.resolve({ data: [{ id: a.id, user_id: owner.id, data: a }], error: null }); await fetching;
+    response.resolve(historyReply([{ id: a.id, user_id: owner.id, data: a }])); await fetching;
     expect(useBillStore.getState().history).toEqual([]);
   });
 });
@@ -516,15 +521,15 @@ describe('D3.2C2A queue and hydrate regressions', () => {
     const a = bill(); void useBillStore.getState().saveBillToCloud(a);
     const b = bill(); void useBillStore.getState().saveBillToCloud(b);
     const network = deferred<CloudReply>(); cloud.upsert.mockReturnValue(network.promise);
-    cloud.bills.mockResolvedValue({ data: [a, b].map(value => ({ id: value.id, data: value })), error: null });
+
     host = document.createElement('div'); document.body.append(host); root = createRoot(host);
     await act(async () => root!.render(<HistoryPage onBack={() => {}} onOpenBill={() => {}} />));
     const button = host.querySelector('button[title]') as HTMLButtonElement;
     await act(async () => button.click());
-    expect(cloud.upsert).toHaveBeenCalledTimes(2); expect(cloud.bills).not.toHaveBeenCalled();
+    expect(cloud.upsert).toHaveBeenCalledTimes(2); expect(cloud.history).not.toHaveBeenCalled();
     expect(button.disabled).toBe(true);
     await act(async () => network.resolve({ error: null }));
-    expect(cloud.bills).toHaveBeenCalledTimes(1); expect(button.disabled).toBe(false);
+    expect(cloud.history).toHaveBeenCalledTimes(1); expect(button.disabled).toBe(false);
   });
 
   it.each(['failure', 'timeout'])('manual sync %s retains local history and never fetches stale cloud', async outcome => {
@@ -533,7 +538,7 @@ describe('D3.2C2A queue and hydrate regressions', () => {
     else cloud.upsert.mockResolvedValue({ error: { message: 'denied' } });
     const syncing = useBillStore.getState().syncHistory();
     await advance(30_000); expect(await syncing).toBe(false);
-    expect(cloud.bills).not.toHaveBeenCalled();
+    expect(cloud.history).not.toHaveBeenCalled();
     expect(useBillStore.getState().history[0].title).toBe('Dirty local');
   });
 
@@ -557,19 +562,21 @@ describe('D3.2C2A queue and hydrate regressions', () => {
 
   it('newest forced fetch wins and an older finally cannot unlock a newer fetch', async () => {
     const old = deferred<CloudReply>(); const latest = deferred<CloudReply>();
-    cloud.bills.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+    cloud.history.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
     const first = useBillStore.getState().fetchUserBills(true);
     const second = useBillStore.getState().fetchUserBills(true);
-    old.resolve({ data: [], error: null }); await first;
-    await useBillStore.getState().fetchUserBills(); expect(cloud.bills).toHaveBeenCalledTimes(2);
+    expect(await second).toBe(false);
+    old.resolve(historyReply()); await first;
+    const latestFetch = useBillStore.getState().fetchUserBills(true);
+    expect(cloud.history).toHaveBeenCalledTimes(2);
     const a = baselineBill({ id: 'latest-fetch' });
-    latest.resolve({ data: [{ id: a.id, data: a }], error: null }); await second;
+    latest.resolve(historyReply([{ id: a.id, data: a }])); await latestFetch;
     expect(useBillStore.getState().history[0].id).toBe(a.id);
   });
 
   it('A logout B login rejects late bill/profile responses and preserves B cooldown ownership', async () => {
     const oldBills = deferred<CloudReply>(); const oldProfile = deferred<CloudReply>();
-    cloud.bills.mockReturnValueOnce(oldBills.promise); cloud.profile.mockReturnValueOnce(oldProfile.promise);
+    cloud.history.mockReturnValueOnce(oldBills.promise); cloud.profile.mockReturnValueOnce(oldProfile.promise);
     const first = useBillStore.getState().fetchUserBills(true);
     const profile = useProfileStore.getState().fetchProfile();
     useBillStore.getState().resetSessionState(); useProfileStore.getState().clearProfile();
@@ -577,7 +584,7 @@ describe('D3.2C2A queue and hydrate regressions', () => {
     cloud.profile.mockResolvedValue({ data: { id: 'B', ...profileData('B name') }, error: null });
     await useProfileStore.getState().fetchProfile();
     await useBillStore.getState().fetchUserBills(true);
-    oldBills.resolve({ data: [{ id: 'A bill', data: baselineBill() }], error: null });
+    oldBills.resolve(historyReply([{ id: 'A bill', data: baselineBill() }]));
     oldProfile.resolve({ data: { id: owner.id, ...profileData('A name') }, error: null });
     await Promise.all([first, profile]);
     expect(useBillStore.getState().history).toEqual([]);
@@ -647,6 +654,40 @@ it('profile network timeout returns false, retains values, and blocks stale hydr
   expect(useProfileStore.getState().profile?.display_name).toBe('Keep timeout values');
 });
 
+describe('P3.0B.1-A profile read reliability', () => {
+  it('preserves the existing profile and exposes a cloud read error', async () => {
+    const existing = { id: owner.id, ...profileData('Existing local profile') };
+    useProfileStore.setState({ profile: existing });
+    cloud.profile.mockResolvedValue({ data: null, error: { message: 'profile read denied' } });
+
+    await useProfileStore.getState().fetchProfile();
+
+    expect(useProfileStore.getState()).toMatchObject({
+      profile: existing,
+      error: 'profile read denied',
+      isLoading: false,
+    });
+  });
+
+  it('creates the normal default profile when the cloud profile is genuinely missing', async () => {
+    cloud.profile.mockResolvedValue({ data: null, error: null });
+
+    await useProfileStore.getState().fetchProfile();
+
+    expect(useProfileStore.getState()).toMatchObject({
+      profile: {
+        id: owner.id,
+        display_name: 'synthetic-owner',
+        bank_name: '',
+        account_number: '',
+        account_holder: '',
+      },
+      error: null,
+      isLoading: false,
+    });
+  });
+});
+
 it('load timeout returns without changing the active bill', async () => {
   const a = bill(); cloud.profile.mockReturnValue(deferred<CloudReply>().promise);
   const loading = useBillStore.getState().loadBillFromHistory('unresolved-load');
@@ -655,14 +696,13 @@ it('load timeout returns without changing the active bill', async () => {
   expect(useBillStore.getState().syncError).toContain('unknown');
 });
 
-
 it('fetch started during a write cannot apply stale rows even if acknowledgement clears dirty before fetch resolves', async () => {
   const a = bill(); const write = deferred<CloudReply>(); const read = deferred<CloudReply>();
-  cloud.upsert.mockReturnValue(write.promise); cloud.bills.mockReturnValue(read.promise);
+  cloud.upsert.mockReturnValue(write.promise); cloud.history.mockReturnValue(read.promise);
   useBillStore.getState().updateBillTitle('Acknowledged new title'); await advance(800);
   const fetching = useBillStore.getState().fetchUserBills(true);
   write.resolve({ error: null }); await advance(0);
-  read.resolve({ data: [{ id: a.id, data: a }], error: null }); await fetching;
+  read.resolve(historyReply([{ id: a.id, data: a }])); await fetching;
   expect(useBillStore.getState().currentBill!.title).toBe('Acknowledged new title');
   expect(useBillStore.getState().history[0].title).toBe('Acknowledged new title');
 });
