@@ -30,8 +30,16 @@ export const billSaveRevision = (bill: BillSession) => JSON.stringify({
   expenses: Array.isArray(bill.expenses) ? bill.expenses : [],
 });
 
+export type BillPersistenceOwner =
+  | { kind: 'account'; id: string }
+  | { kind: 'guest' };
+
+export type BillPersistenceHydration = 'pending' | 'ready' | 'quarantined';
+
 interface BillState {
   cloudSave: BillSaveState | null;
+  persistenceOwner: BillPersistenceOwner | null;
+  persistenceHydration: BillPersistenceHydration;
   cloudSaves: Record<string, BillSaveState>;
   currentBill: BillSession | null;
   history: BillSession[];
@@ -100,6 +108,8 @@ interface BillState {
   flushPendingSaves: () => Promise<BillSaveResult[]>;
   syncHistory: () => Promise<boolean>;
   deleteBillFromCloud: (billId: string) => Promise<void>;
+  activatePersistenceOwner: (userId?: string) => void;
+
   // Global Update
   updateGlobalDisplayName: (newName: string) => Promise<void>;
   // Theme
@@ -230,26 +240,193 @@ const sanitizeGroups = (groups: MemberGroup[]): MemberGroup[] =>
     members: (group.members || []).map((member) => ({ ...member })),
   }));
 
-const safeLocalStorage = createJSONStorage(() => {
-  const storage = window.localStorage;
+const persistenceOwnerMatches = (owner: unknown, userId?: string): owner is BillPersistenceOwner =>
+  Boolean(owner && typeof owner === 'object' && (
+    userId
+      ? (owner as BillPersistenceOwner).kind === 'account' && (owner as { id?: string }).id === userId
+      : (owner as BillPersistenceOwner).kind === 'guest'
+  ));
+
+const billBelongsToPersistenceOwner = (bill: unknown, userId?: string): bill is BillSession => {
+  if (!bill || typeof bill !== 'object' || Array.isArray(bill)) return false;
+  const candidate = bill as BillSession;
+  if (typeof candidate.id !== 'string' || !candidate.id ||
+      !Array.isArray(candidate.members) || !Array.isArray(candidate.items) ||
+      (candidate.expenses !== undefined && !Array.isArray(candidate.expenses))) return false;
+  // A received bill remains valid only as an explicitly read-only shared record.
+  if (candidate.isSharedBill) return false;
+  if (userId) return !candidate.user_id || candidate.user_id === userId;
+  return !candidate.user_id;
+};
+
+const filterPersistedBills = (bills: unknown, userId?: string): BillSession[] =>
+  Array.isArray(bills)
+    ? normalizeHistoryBills(bills.filter((bill): bill is BillSession => billBelongsToPersistenceOwner(bill, userId)))
+    : [];
+
+// Keep failed recovery records until their own durable writes are verified.
+// A failure in one transition must not become a permanent global lock.
+const pendingRecoveryRecords = new Map<string, {
+  key: string;
+  record: Record<string, unknown>;
+}>();
+
+const recoverySnapshotKey = (snapshot: unknown): string => JSON.stringify(snapshot);
+
+function readRecoveryRecords(key: string): Record<string, unknown>[] | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return [];
+    const parsed: unknown = JSON.parse(raw);
+    const records = Array.isArray(parsed) ? parsed : [parsed];
+    if (records.some(item =>
+      !item || typeof item !== 'object' || Array.isArray(item)
+    )) return null;
+    return records as Record<string, unknown>[];
+  } catch {
+    return null;
+  }
+}
+
+function financialRecoverySnapshot(persisted: Record<string, unknown>): Record<string, unknown> {
   return {
-    getItem: (name: string) => storage.getItem(name),
-    removeItem: (name: string) => storage.removeItem(name),
+    currentBill: persisted.currentBill ?? null,
+    workspaceDrafts: persisted.workspaceDrafts ?? {},
+    history: persisted.history ?? [],
+    savedGroups: persisted.savedGroups ?? [],
+    persistenceOwner: persisted.persistenceOwner ?? null,
+  };
+}
+
+function appendRecoveryRecord(key: string, record: Record<string, unknown>): boolean {
+  const serializedRecord = recoverySnapshotKey(record);
+  const identity = key + ':' + serializedRecord;
+  const snapshot = JSON.parse(serializedRecord) as Record<string, unknown>;
+  try {
+    const previous = readRecoveryRecords(key);
+    if (previous === null) throw new Error('Recovery storage cannot be read safely');
+    const next = previous.some(item => recoverySnapshotKey(item) === serializedRecord)
+      ? previous : [...previous, snapshot];
+    const serialized = JSON.stringify(next);
+    if (localStorage.getItem(key) !== serialized) localStorage.setItem(key, serialized);
+    if (localStorage.getItem(key) !== serialized) throw new Error('Recovery write was not verified');
+    pendingRecoveryRecords.delete(identity);
+    return true;
+  } catch {
+    pendingRecoveryRecords.set(identity, { key, record: snapshot });
+    return false;
+  }
+}
+
+function preserveUnownedPersistence(persisted: Record<string, unknown>): boolean {
+  const owner = persisted.persistenceOwner as BillPersistenceOwner | undefined;
+  const accountId = owner?.kind === 'account' && typeof owner.id === 'string' && owner.id
+    ? owner.id : undefined;
+  const key = 'fairshare_bill_recovery:' + (accountId || 'legacy');
+  const recovery = financialRecoverySnapshot(persisted);
+  if (Array.isArray(persisted.dirtyBills) && persisted.dirtyBills.length > 0) {
+    recovery.dirtyBills = persisted.dirtyBills;
+  }
+  return appendRecoveryRecord(key, recovery);
+}
+
+function retryPendingRecovery(): boolean {
+  for (const { key, record } of [...pendingRecoveryRecords.values()]) {
+    appendRecoveryRecord(key, record);
+  }
+  return pendingRecoveryRecords.size === 0;
+}
+
+function readActivePersistence(): { snapshot: Record<string, unknown> | null; failed: boolean } {
+  try {
+    const raw = localStorage.getItem('fairshare-storage');
+    if (raw === null) return { snapshot: null, failed: false };
+    const parsed = JSON.parse(raw);
+    if (!parsed?.state || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) {
+      return { snapshot: null, failed: true };
+    }
+    return { snapshot: parsed.state, failed: false };
+  } catch {
+    return { snapshot: null, failed: true };
+  }
+}
+
+function recoveryEnvelopeMatches(record: unknown, userId?: string): record is Record<string, unknown> {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
+  const envelope = record as Record<string, unknown>;
+  if (!persistenceOwnerMatches(envelope.persistenceOwner, userId)) return false;
+  return (envelope.currentBill === null || typeof envelope.currentBill === 'object') &&
+    Boolean(envelope.workspaceDrafts && typeof envelope.workspaceDrafts === 'object' && !Array.isArray(envelope.workspaceDrafts)) &&
+    Array.isArray(envelope.history) && Array.isArray(envelope.savedGroups) &&
+    envelope.savedGroups.every(group => group && typeof group === 'object' &&
+      !Array.isArray(group) && Array.isArray((group as MemberGroup).members));
+}
+
+function persistedHasRejectedBills(persisted: Record<string, unknown>, userId?: string): boolean {
+  const drafts = persisted.workspaceDrafts && typeof persisted.workspaceDrafts === 'object'
+    ? Object.values(persisted.workspaceDrafts as Record<string, unknown>) : [];
+  const bills = [persisted.currentBill, ...drafts, ...(Array.isArray(persisted.history) ? persisted.history : [])];
+  return bills.some(bill => bill != null && !billBelongsToPersistenceOwner(bill, userId));
+}
+
+function makeDurablePersistenceValue(
+  owner: BillPersistenceOwner,
+  snapshot: { currentBill: BillSession | null; workspaceDrafts: Partial<Record<BillMode, BillSession>>; history: BillSession[]; savedGroups: MemberGroup[] },
+  theme: unknown,
+): string {
+  return JSON.stringify({
+    state: {
+      persistenceOwner: owner,
+      currentBill: sanitizeBillForLocalStorage(snapshot.currentBill),
+      workspaceDrafts: Object.fromEntries(Object.entries(snapshot.workspaceDrafts).map(([mode, draft]) => [mode, sanitizeBillForLocalStorage(draft || null)])),
+      currency: snapshot.currentBill?.currency ?? 'VND',
+      history: snapshot.history.slice(0, 5).map(bill => sanitizeBillForLocalStorage(bill)),
+      savedGroups: stripBase64Images(snapshot.savedGroups),
+      theme: theme === 'light' || theme === 'dark' ? theme : 'dark',
+    },
+    version: 0,
+  });
+}
+
+function writeDurablePersistence(value: string): boolean {
+  try {
+    localStorage.setItem('fairshare-storage', value);
+    return localStorage.getItem('fairshare-storage') === value;
+  } catch {
+    return false;
+  }
+}
+
+let allowPersistenceWrites = false;
+
+const emptyPersistedBillState: {
+  currentBill: BillSession | null;
+  workspaceDrafts: Partial<Record<BillMode, BillSession>>;
+  history: BillSession[];
+  savedGroups: MemberGroup[];
+} = {
+  currentBill: null,
+  workspaceDrafts: {},
+  history: [],
+  savedGroups: [],
+};
+
+
+
+const safeLocalStorage = createJSONStorage(() => {
+  return {
+    getItem: (name: string) => localStorage.getItem(name),
+    removeItem: (name: string) => localStorage.removeItem(name),
     setItem: (name: string, value: string) => {
+      if (!allowPersistenceWrites) return;
       try {
-        storage.setItem(name, value);
+        localStorage.setItem(name, value);
       } catch (error) {
         const isQuotaError =
           error instanceof DOMException &&
           (error.name === 'QuotaExceededError' || error.code === 22);
         if (isQuotaError) {
-          console.warn('LocalStorage đầy quota, tự động dọn bớt cache cũ.');
-          try {
-            storage.removeItem(name);
-            storage.setItem(name, value);
-          } catch {
-            // Bỏ qua ghi local để không làm crash ứng dụng; dữ liệu cloud vẫn được giữ.
-          }
+          console.warn('LocalStorage đầy quota; giữ nguyên snapshot tài chính hiện có.');
         }
       }
     },
@@ -265,7 +442,6 @@ let loadGeneration = 0;
 let fetchGeneration = 0;
 let remoteUpdate = false;
 const dirtyBills = new Map<string, BillSession>();
-const billRecovery = new Map<string, unknown[]>();
 let groupsRevision = 0;
 export const captureGroupsRevision = () => groupsRevision;
 export const captureBillSession = () => saveSession;
@@ -420,6 +596,8 @@ export const useBillStore = create<BillState>()(
     (set, get) => ({
       cloudSave: null,
       cloudSaves: {},
+      persistenceOwner: null,
+      persistenceHydration: 'pending',
       currentBill: null,
       workspaceDrafts: {},
       history: [],
@@ -1184,6 +1362,10 @@ export const useBillStore = create<BillState>()(
       createFreshBill: async (modeOverride?: BillMode): Promise<BillSaveResult> => {
         const previous = get().currentBill;
         const userId = useAuthStore.getState().user?.id;
+        if (get().persistenceHydration !== 'ready' ||
+            !persistenceOwnerMatches(get().persistenceOwner, userId) || !allowPersistenceWrites) {
+          return { status: 'error', error: 'Local persistence owner is not ready.' };
+        }
         const mode: BillMode = modeOverride || (previous?.mode === 'TIMELINE' || previous?.expenses?.length ? 'TIMELINE' : 'SINGLE');
         // Switching the visible workspace must NOT wait for a network roundtrip.
         // Save the outgoing snapshot to local History in the same synchronous state commit.
@@ -1206,6 +1388,10 @@ export const useBillStore = create<BillState>()(
       switchWorkspaceMode: async (mode: BillMode): Promise<BillSaveResult> => {
         const previous = get().currentBill;
         const owner = useAuthStore.getState().user?.id;
+        if (get().persistenceHydration !== 'ready' ||
+            !persistenceOwnerMatches(get().persistenceOwner, owner) || !allowPersistenceWrites) {
+          return { status: 'error', error: 'Local persistence owner is not ready.' };
+        }
         if (!previous || previous.isSharedBill || (previous.user_id && previous.user_id !== owner) || isBillReadOnly(previous, owner)) return { status: 'cancelled' };
         const previousMode: BillMode = previous.mode === 'TIMELINE' || previous.expenses?.length ? 'TIMELINE' : 'SINGLE';
         if (previousMode === mode) return { status: 'skipped', billId: previous.id };
@@ -1230,6 +1416,8 @@ export const useBillStore = create<BillState>()(
       },
 
       initializeNewBill: (mode: BillMode = 'SINGLE') => {
+        const activeUserId = useAuthStore.getState().user?.id;
+        if (get().persistenceHydration !== 'ready' || !persistenceOwnerMatches(get().persistenceOwner, activeUserId) || !allowPersistenceWrites) return;
         loadGeneration++;
         const me = getCurrentUserMember();
         const blank: BillSession = { ...createEmptyBill(mode), members: [me], paidByMemberId: me.id };
@@ -1832,6 +2020,8 @@ export const useBillStore = create<BillState>()(
       fetchUserBills: async (force = false) => {
         const user = useAuthStore.getState().user;
         if (!user || !supabase) return false;
+        if (get().persistenceHydration !== 'ready' ||
+            !persistenceOwnerMatches(get().persistenceOwner, user.id)) return false;
 
         const now = Date.now();
         const hasHistory = get().history.length > 0;
@@ -1979,6 +2169,7 @@ export const useBillStore = create<BillState>()(
         const targetBill = billToSave || get().currentBill;
         const user = useAuthStore.getState().user;
         if (!user || !supabase || !targetBill || targetBill.isSharedBill || (targetBill.user_id && targetBill.user_id !== user.id)) return { status: 'skipped' };
+        if (get().persistenceHydration !== 'ready' || !persistenceOwnerMatches(get().persistenceOwner, user.id) || !allowPersistenceWrites) return { status: 'skipped' };
         if (!isValidHistoryBill(targetBill)) return { status: 'skipped' };
         // Capture exactly the requested revision; never acknowledge a different payload.
         const cleanBill: BillSession = JSON.parse(billSaveRevision(targetBill));
@@ -2144,28 +2335,47 @@ export const useBillStore = create<BillState>()(
       },
 
       resetCurrentBill: () => {
+        const activeUserId = useAuthStore.getState().user?.id;
+        if (get().persistenceHydration !== 'ready' || !persistenceOwnerMatches(get().persistenceOwner, activeUserId) || !allowPersistenceWrites) return;
         loadGeneration++;
         const me = getCurrentUserMember();
         const previous = get().currentBill;
         const mode: BillMode = previous?.mode === 'TIMELINE' || previous?.expenses?.length ? 'TIMELINE' : 'SINGLE';
+
         const blank: BillSession = { ...createEmptyBill(mode), members: [me], paidByMemberId: me.id };
         set(state => ({ currentBill: blank, workspaceDrafts: { ...state.workspaceDrafts, [mode]: blank } }));
       },
 
-      resetSessionState: (ownerId?: string) => {
-        const owner = ownerId || get().currentBill?.user_id || useAuthStore.getState().user?.id;
-        if (get().currentBill || get().history.length || dirtyBills.size || get().savedGroups.length) {
-          const recovery = { currentBill: get().currentBill, history: get().history, savedGroups: get().savedGroups, dirtyBills: [...dirtyBills] };
-          const key = 'fairshare_bill_recovery:' + (owner || 'local');
-          let previous = billRecovery.get(key) || [];
-          try {
-            const stored = JSON.parse(localStorage.getItem(key) || 'null');
-            if (stored) previous = Array.isArray(stored) ? stored : [stored];
-          } catch { /* Keep the in-memory recovery if storage is unavailable. */ }
-          const snapshots = [...previous, recovery];
-          billRecovery.set(key, snapshots);
-          try { localStorage.setItem(key, JSON.stringify(snapshots)); }
-          catch { console.warn('Bill recovery storage unavailable; retaining in memory.'); }
+      resetSessionState: (_ownerId?: string) => {
+        allowPersistenceWrites = false;
+        const active = get();
+        // The envelope owns the data. A caller-supplied or newly authenticated ID
+        // must never relabel the old workspace.
+        const owner = active.persistenceOwner;
+        const dirty = [...dirtyBills.entries()];
+        const ownerDirty = owner?.kind === 'account'
+          ? dirty.filter(([key, bill]) => key.startsWith(owner.id + ':') &&
+              (!bill.user_id || bill.user_id === owner.id))
+          : [];
+        const ownerDirtyKeys = new Set(ownerDirty.map(([key]) => key));
+        const unresolvedDirty = dirty.filter(([key]) => !ownerDirtyKeys.has(key));
+        if (unresolvedDirty.length) {
+          // Do not relabel an unresolved queue entry as the current account.
+          preserveUnownedPersistence({ persistenceOwner: null, dirtyBills: unresolvedDirty });
+        }
+        if (active.currentBill || Object.keys(active.workspaceDrafts).length ||
+            active.history.length || ownerDirty.length || active.savedGroups.length) {
+          const recovery = {
+            currentBill: active.currentBill,
+            workspaceDrafts: active.workspaceDrafts,
+            history: active.history,
+            savedGroups: active.savedGroups,
+            persistenceOwner: owner,
+            dirtyBills: ownerDirty,
+          };
+          // Failed writes remain pending in memory and will be retried before
+          // replacing the original localStorage snapshot.
+          preserveUnownedPersistence(recovery);
         }
         saveSession++;
         groupsRevision++;
@@ -2184,6 +2394,8 @@ export const useBillStore = create<BillState>()(
         hydrate(() => set({
           cloudSave: null,
           cloudSaves: {},
+          persistenceOwner: null,
+          persistenceHydration: 'pending',
           currentBill: null,
           workspaceDrafts: {},
           history: [],
@@ -2193,11 +2405,117 @@ export const useBillStore = create<BillState>()(
           isSyncing: false,
           syncError: null,
         }));
-        try {
-          window.localStorage.removeItem('fairshare-storage');
-        } catch {
-          // localStorage có thể bị chặn trong private browsing.
+      },
+
+      activatePersistenceOwner: (userId?: string) => {
+        // Activation may only use the identity already established by AuthStore.
+        if (useAuthStore.getState().user?.id !== userId) return;
+        const desiredOwner: BillPersistenceOwner = userId
+          ? { kind: 'account', id: userId } : { kind: 'guest' };
+        const live = get();
+        if (live.persistenceHydration === 'ready' && allowPersistenceWrites &&
+            persistenceOwnerMatches(live.persistenceOwner, userId)) return;
+        allowPersistenceWrites = false;
+
+        const { snapshot: persisted, failed: readFailed } = readActivePersistence();
+        const restoredTheme = persisted?.theme === 'light' || persisted?.theme === 'dark'
+          ? persisted.theme : live.theme;
+        const block = () => hydrate(() => set({
+          ...emptyPersistedBillState,
+          theme: restoredTheme,
+          persistenceOwner: desiredOwner,
+          persistenceHydration: 'quarantined',
+          sharedBills: [],
+          historyFetchState: 'idle',
+          syncError: 'Local recovery could not be verified. Retry after storage is available.',
+        }));
+
+        if (readFailed || !retryPendingRecovery()) {
+          block();
+          return;
         }
+
+        let restored = emptyPersistedBillState;
+        let verifiedRecovery: Record<string, unknown> | null = null;
+        if (persisted && recoveryEnvelopeMatches(persisted, userId)) {
+          // Current verified storage takes precedence, including an empty
+          // workspace (do not resurrect a deliberately removed bill).
+          verifiedRecovery = persisted;
+        } else {
+          if (persisted && !preserveUnownedPersistence(persisted)) {
+            block();
+            return;
+          }
+          const recoveryKey = 'fairshare_bill_recovery:' + (userId || 'legacy');
+          const records = readRecoveryRecords(recoveryKey);
+          if (records === null) {
+            block();
+            return;
+          }
+          const eligible = records.filter(record =>
+            recoveryEnvelopeMatches(record, userId) &&
+            !persistedHasRejectedBills(record, userId) &&
+            (record.currentBill !== null ||
+              Object.keys(record.workspaceDrafts as Record<string, unknown>).length > 0 ||
+              (record.history as unknown[]).length > 0 ||
+              (record.savedGroups as unknown[]).length > 0)
+          );
+          // Snapshots may have different dirty-bill metadata but identical
+          // financial contents. Retain every original record on disk.
+          const unique = new Map(eligible.map(record => [
+            recoverySnapshotKey(financialRecoverySnapshot(record)), record,
+          ]));
+          if (unique.size === 1) verifiedRecovery = [...unique.values()][0];
+          // Conflicting records are retained, never merged destructively.
+        }
+
+        let durable: string;
+        try {
+          if (verifiedRecovery) {
+            const rawDrafts = verifiedRecovery.workspaceDrafts as Record<string, unknown>;
+            restored = {
+              currentBill: billBelongsToPersistenceOwner(verifiedRecovery.currentBill, userId)
+                ? verifiedRecovery.currentBill : null,
+              workspaceDrafts: Object.fromEntries(Object.entries(rawDrafts)
+                .filter(([, draft]) => billBelongsToPersistenceOwner(draft, userId))) as Partial<Record<BillMode, BillSession>>,
+              history: filterPersistedBills(verifiedRecovery.history, userId),
+              savedGroups: sanitizeGroups(verifiedRecovery.savedGroups as MemberGroup[]),
+            };
+          }
+
+          durable = makeDurablePersistenceValue(desiredOwner, restored, restoredTheme);
+          // Keep any records omitted by normalization, sanitization, or the
+          // five-entry history cache before replacing the original storage.
+          if (persisted && verifiedRecovery === persisted &&
+              recoverySnapshotKey(financialRecoverySnapshot(persisted)) !==
+                recoverySnapshotKey(financialRecoverySnapshot(JSON.parse(durable).state)) &&
+              !preserveUnownedPersistence(persisted)) {
+            block();
+            return;
+          }
+        } catch {
+          // Invalid nested data must not crash auth or replace the only copy.
+          block();
+          return;
+        }
+
+        // Do not remove the original first. A quota failure must leave it
+        // intact; recovery records are never consumed here.
+        if (!writeDurablePersistence(durable)) {
+          block();
+          return;
+        }
+
+        allowPersistenceWrites = true;
+        hydrate(() => set({
+          ...restored,
+          theme: restoredTheme,
+          persistenceOwner: desiredOwner,
+          persistenceHydration: 'ready',
+          sharedBills: [],
+          historyFetchState: 'idle',
+          syncError: null,
+        }));
       },
 
       importBillFromURL: (encodedData: string) => {
@@ -2226,6 +2544,7 @@ export const useBillStore = create<BillState>()(
       name: 'fairshare-storage',
       storage: safeLocalStorage,
       partialize: (state) => ({
+        persistenceOwner: state.persistenceOwner,
         currentBill: sanitizeBillForLocalStorage(state.currentBill),
         workspaceDrafts: Object.fromEntries(Object.entries(state.workspaceDrafts).map(([mode, draft]) => [mode, sanitizeBillForLocalStorage(draft)])),
         currency: state.currentBill?.currency ?? 'VND',
@@ -2233,6 +2552,19 @@ export const useBillStore = create<BillState>()(
         savedGroups: stripBase64Images(state.savedGroups),
         theme: state.theme,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = persistedState as Record<string, unknown> | undefined;
+        return {
+          ...currentState,
+          theme: persisted?.theme === 'light' || persisted?.theme === 'dark' ? persisted.theme : currentState.theme,
+          persistenceOwner: null,
+          persistenceHydration: 'pending',
+          currentBill: null,
+          workspaceDrafts: {},
+          history: [],
+          savedGroups: [],
+        };
+      },
       onRehydrateStorage: () => (state) => {
         if (!state) return;
         if (Array.isArray(state.savedGroups)) {

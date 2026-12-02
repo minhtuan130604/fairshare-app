@@ -39,13 +39,42 @@ vi.mock('./useProfileStore', () => ({ useProfileStore: { getState: () => ({ prof
 import { useBillStore } from './useBillStore';
 
 let sequence = 0;
+
 beforeEach(() => {
   vi.useFakeTimers();
-  mock.upsert.mockClear();
+
+  useBillStore.getState().resetSessionState();
+
   localStorage.clear();
-  useBillStore.setState({ currentBill: null, history: [], sharedBills: [] });
+  sessionStorage.clear();
+
+  useBillStore.getState().activatePersistenceOwner(
+    'synthetic-owner',
+  );
+
+  expect(
+    useBillStore.getState().persistenceHydration,
+  ).toBe('ready');
+
+  useBillStore.setState({
+    currentBill: null,
+    history: [],
+    sharedBills: [],
+    workspaceDrafts: {},
+  });
+
+  mock.upsert.mockClear();
 });
-afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+afterEach(() => {
+  useBillStore.getState().resetSessionState();
+
+  vi.clearAllTimers();
+  vi.useRealTimers();
+
+  localStorage.clear();
+  sessionStorage.clear();
+});
 
 function setBill(overrides: Partial<BillSession> = {}) {
   const bill = baselineBill({ id: `synthetic-${++sequence}`, ...overrides });

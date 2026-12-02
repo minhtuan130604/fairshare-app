@@ -65,6 +65,7 @@ function AppContent() {
 
   const {
     currentBill,
+    persistenceHydration,
     theme,
     isSyncing,
     importBillFromURL,
@@ -308,7 +309,8 @@ function AppContent() {
     );
   }
 
-  if (isTransitioning || isAdminAccount === null || adminUserId !== userId) {
+
+  if (isTransitioning || persistenceHydration === 'pending' || isAdminAccount === null || adminUserId !== userId) {
     return (
       <div className="min-h-screen bg-canvas text-ink flex flex-col items-center justify-center gap-5">
         <div className="relative flex h-16 w-16 items-center justify-center">

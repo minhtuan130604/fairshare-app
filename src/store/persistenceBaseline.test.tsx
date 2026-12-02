@@ -91,14 +91,34 @@ beforeEach(() => {
   cloud.profile.mockReset().mockResolvedValue({ data: null, error: null });
   useAuthStore.setState({ user: owner as never });
   useBillStore.setState({ saveBillToCloud: realSave });
+
+  // First invalidate and clear the previous test's active state.
   useBillStore.getState().resetSessionState();
   useProfileStore.getState().clearProfile();
-  localStorage.clear(); sessionStorage.clear();
-});
+
+  // Remove recovery records produced by the previous test.
+  localStorage.clear();
+  sessionStorage.clear();
+
+  // Establish a valid persistence owner for this test.
+  useBillStore.getState().activatePersistenceOwner(owner.id);
+  });
 afterEach(async () => {
-  if (root) { await act(async () => root!.unmount()); root = undefined; host.remove(); }
+  if (root) {
+    await act(async () => root!.unmount());
+    root = undefined;
+    host.remove();
+  }
+
+  // Restore real browser storage before store cleanup.
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+
   useBillStore.getState().resetSessionState();
-  vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();
+  useProfileStore.getState().clearProfile();
+
+  vi.clearAllTimers();
+  vi.useRealTimers();
 });
 
 describe('D3.2B2 cloud save characterization (acknowledgement contracts and retained C2 characterizations)', () => {
@@ -505,17 +525,75 @@ describe('D3.2C2A queue and hydrate regressions', () => {
   });
 
   it('reset settles all callers and a same-owner new session cannot bypass an old physical lock', async () => {
-    const a = bill(); const network = deferred<CloudReply>(); cloud.upsert.mockReturnValueOnce(network.promise);
-    const first = useBillStore.getState().saveBillToCloud(a); await advance(800);
-    const second = useBillStore.getState().saveBillToCloud({ ...a, title: 'v2' });
-    useBillStore.getState().resetSessionState();
-    expect((await first).status).toBe('cancelled'); expect((await second).status).toBe('cancelled');
-    const third = useBillStore.getState().saveBillToCloud({ ...a, title: 'v3' }); await advance(800);
-    expect(cloud.upsert).toHaveBeenCalledTimes(1);
-    network.resolve({ error: null }); await advance(0);
-    expect((await third).status).toBe('saved');
-    expect(cloud.upsert.mock.calls[1][1].data.title).toBe('v3');
+  const a = bill();
+
+  const network = deferred<CloudReply>();
+
+  cloud.upsert.mockReturnValueOnce(network.promise);
+
+  const first = useBillStore.getState().saveBillToCloud(a);
+
+  await advance(800);
+
+  const second = useBillStore.getState().saveBillToCloud({
+    ...a,
+    title: 'v2',
   });
+
+  useBillStore.getState().resetSessionState();
+
+  expect((await first).status).toBe('cancelled');
+  expect((await second).status).toBe('cancelled');
+
+  expect(
+    useBillStore.getState().persistenceHydration
+  ).toBe('pending');
+
+  // Saving before establishing the new session is forbidden.
+  expect(
+    (
+      await useBillStore.getState().saveBillToCloud({
+        ...a,
+        title: 'Blocked before activation',
+      })
+    ).status
+  ).toBe('skipped');
+
+  // Establish a verified new session for the same owner.
+  useBillStore.getState().activatePersistenceOwner(owner.id);
+
+  expect(
+    useBillStore.getState().persistenceHydration
+  ).toBe('ready');
+
+  expect(
+    useBillStore.getState().persistenceOwner
+  ).toEqual({
+    kind: 'account',
+    id: owner.id,
+  });
+
+  const third = useBillStore.getState().saveBillToCloud({
+    ...a,
+    title: 'v3',
+  });
+
+  await advance(800);
+
+  expect(cloud.upsert).toHaveBeenCalledTimes(1);
+
+  network.resolve({ error: null });
+
+  await advance(0);
+
+  expect((await third).status).toBe('saved');
+
+  expect(cloud.upsert).toHaveBeenCalledTimes(2);
+
+  expect(
+    cloud.upsert.mock.calls[1][1].data.title
+  ).toBe('v3');
+});
 
   it('History button flushes every pending bill and fetches only after acknowledgement', async () => {
     const a = bill(); void useBillStore.getState().saveBillToCloud(a);

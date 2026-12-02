@@ -1,3 +1,4 @@
+
 import { create } from 'zustand';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useAuthStore } from './useAuthStore';
@@ -62,19 +63,10 @@ export const getLastLocalProfileMutationTime = (): number => lastLocalMutationTi
 
 
 const getInitialProfile = (): UserProfile | null => {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(LOCAL_PROFILE_KEY);
-    const profile = raw ? (JSON.parse(raw) as UserProfile) : null;
-    // Profile cache luôn phải thuộc về một user cụ thể. Cache cũ/không có id bị loại bỏ.
-    if (!profile?.id) {
-      localStorage.removeItem(LOCAL_PROFILE_KEY);
-      return null;
-    }
-    return profile;
-  } catch {
-    return null;
-  }
+  // Authentication is restored asynchronously. A synchronous localStorage read
+  // cannot establish ownership, so it must never become active profile state.
+  // fetchProfile performs the account check and moves foreign data to recovery.
+  return null;
 };
 
 export const useProfileStore = create<ProfileState>((set, get) => ({
@@ -118,6 +110,45 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
         } catch (e) {
           localStorage.removeItem(LOCAL_PROFILE_KEY);
           console.error('Lỗi parse local profile:', e);
+        }
+      }
+
+            const activeProfile = get().profile;
+
+      if (
+        !localProfile &&
+        !profileDirty &&
+        activeProfile?.id === authUser.id
+      ) {
+        localProfile = activeProfile;
+      }
+
+      if (!localProfile && !profileDirty && authUser.id) {
+        try {
+          const recoveryRaw = localStorage.getItem(
+            'fairshare_profile_recovery:' + authUser.id
+          );
+
+          if (recoveryRaw) {
+            const recovered = JSON.parse(
+              recoveryRaw
+            ) as UserProfile;
+
+            if (
+              recovered?.id === authUser.id &&
+              valid() &&
+              mutation === profileSaveGeneration
+            ) {
+              localProfile = stripBase64ProfileImages(
+                recovered
+              );
+
+              set({ profile: localProfile });
+            }
+          }
+        } catch {
+          // Keep the recovery record untouched.
+          // Cloud hydration may still succeed.
         }
       }
 
@@ -296,17 +327,36 @@ export const useProfileStore = create<ProfileState>((set, get) => ({
   },
 
   clearProfile: () => {
-    const profile = get().profile;
-    if (profile) {
-      try { localStorage.setItem('fairshare_profile_recovery:' + profile.id, JSON.stringify(profile)); }
+    const activeProfile = get().profile;
+    let persistedProfile: UserProfile | null = null;
+    try {
+      const raw = localStorage.getItem(LOCAL_PROFILE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as UserProfile;
+        if (parsed?.id) persistedProfile = stripBase64ProfileImages(parsed);
+      }
+    } catch {
+      // Keep the original storage record until a valid recovery copy exists.
+    }
+    const profiles = [activeProfile, persistedProfile].filter((profile): profile is UserProfile => Boolean(profile?.id));
+    let persistedPreserved = !persistedProfile;
+    for (const profile of profiles) {
+      try {
+        localStorage.setItem('fairshare_profile_recovery:' + profile.id, JSON.stringify(profile));
+        if (persistedProfile?.id === profile.id) persistedPreserved = true;
+      }
       catch { console.warn('Profile recovery storage unavailable; retaining in memory.'); }
       profileRecovery.set(profile.id, profile);
     }
+    const preserved = profiles.length > 0;
+    const canRemoveOriginal = persistedPreserved;
     profileSession++; profileSaveGeneration++; profileFetchGeneration++;
     for (const cancel of pendingProfile) cancel();
     profileDirty = false; lastFetchProfileTime = 0; isFetchingProfile = false;
-    try { localStorage.removeItem(LOCAL_PROFILE_KEY); }
-    catch { /* Session guards still invalidate every pending response. */ }
+    if (preserved && canRemoveOriginal) {
+      try { localStorage.removeItem(LOCAL_PROFILE_KEY); }
+      catch { /* Session guards still invalidate every pending response. */ }
+    }
     set({ profile: null, error: null, isLoading: false, saveMode: null });
   },
 }));

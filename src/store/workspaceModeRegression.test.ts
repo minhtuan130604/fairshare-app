@@ -11,12 +11,39 @@ const originalSave = useBillStore.getState().saveBillToCloud;
 const successSave = vi.fn(async () => ({ status: 'saved' as const }));
 
 beforeEach(() => {
+  useBillStore.getState().resetSessionState();
+
   localStorage.clear();
-  useBillStore.setState({ currentBill: null, history: [], workspaceDrafts: {}, saveBillToCloud: successSave });
+  sessionStorage.clear();
+
+  useBillStore.getState().activatePersistenceOwner(
+    account.id,
+  );
+
+  expect(
+    useBillStore.getState().persistenceHydration,
+  ).toBe('ready');
+
+  useBillStore.setState({
+    currentBill: null,
+    history: [],
+    workspaceDrafts: {},
+    sharedBills: [],
+    saveBillToCloud: successSave,
+  });
+
   successSave.mockClear();
 });
+
 afterEach(() => {
-  useBillStore.setState({ saveBillToCloud: originalSave });
+  useBillStore.setState({
+    saveBillToCloud: originalSave,
+  });
+
+  useBillStore.getState().resetSessionState();
+
+  localStorage.clear();
+  sessionStorage.clear();
 });
 
 describe('P10.2K independent bill workspaces', () => {

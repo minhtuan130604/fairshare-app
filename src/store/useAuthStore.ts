@@ -765,11 +765,12 @@ updatePassword: async (newPassword) => {
    */
   signOut: async () => {
     // Invalidate immediately, before the provider can hang or emit a delayed event.
+    const previousUserId = get().user?.id;
+    if (!previousUserId) authGeneration++;
     set({ user: null, session: null, isLoading: true, error: null });
     const generation = authGeneration;
-    useProfileStore.getState().clearProfile();
-    useBillStore.getState().resetSessionState();
-    useNotificationStore.setState({ notifications: [], isLoading: false });
+    // The identity subscriber performs cleanup exactly once.
+    if (!previousUserId) ensurePersistenceOwner(undefined);
     try {
       window.localStorage.removeItem(LOCAL_SESSION_KEY);
       window.localStorage.removeItem('fairshare-profile-storage');
@@ -794,16 +795,33 @@ useAuthStore.subscribe((state, previous) => {
   if (state.user?.id === previous.user?.id) return;
   authGeneration++;
   invalidateSocialCache();
-  if (previous.user?.id) {
-    useProfileStore.getState().clearProfile();
-    useBillStore.getState().resetSessionState(previous.user.id);
-    useNotificationStore.setState({ notifications: [], isLoading: false });
-  }
+  useBillStore.getState().resetSessionState(previous.user?.id);
+  useProfileStore.getState().clearProfile();
+  useBillStore.getState().activatePersistenceOwner(state.user?.id);
+  useNotificationStore.setState({ notifications: [], isLoading: false });
   try {
     sessionStorage.removeItem('fairshare_last_synced_user');
     sessionStorage.removeItem('fairshare_last_synced_time');
   } catch { /* Storage may be disabled. */ }
 });
+
+// Same-identity startup (including a signed-out/guest startup) does not
+// trigger the subscriber. This path also retries a quarantined owner without
+// a second session reset. Defer local startup until circular imports settle.
+function ensurePersistenceOwner(userId?: string) {
+  if (useAuthStore.getState().user?.id !== userId) return;
+  const bills = useBillStore.getState();
+  const matches = userId
+    ? bills.persistenceOwner?.kind === 'account' && bills.persistenceOwner.id === userId
+    : bills.persistenceOwner?.kind === 'guest';
+  if (matches && bills.persistenceHydration === 'ready') return;
+  if (!matches && bills.persistenceHydration !== 'pending') bills.resetSessionState();
+  useBillStore.getState().activatePersistenceOwner(userId);
+}
+
+if (!isSupabaseConfigured || !supabase) {
+  queueMicrotask(() => ensurePersistenceOwner(useAuthStore.getState().user?.id));
+}
 
 if (isSupabaseConfigured && supabase) {
   let authTransitionTimeout: number | undefined;
@@ -844,6 +862,7 @@ if (isSupabaseConfigured && supabase) {
         authTransitionTimeout = undefined;
       }
 
+      const previousUserId = useAuthStore.getState().user?.id;
       useAuthStore.setState({
         session,
         user: session?.user ?? null,
@@ -852,6 +871,7 @@ if (isSupabaseConfigured && supabase) {
         isTransitioning: false,
         error: null,
       });
+      if (previousUserId === session?.user?.id) ensurePersistenceOwner(previousUserId);
 
       return;
     }
@@ -860,13 +880,14 @@ if (isSupabaseConfigured && supabase) {
     const isCurrentlyRecovery = useAuthStore.getState().isPasswordRecovery;
     const currentUserId = session?.user?.id;
 
-    // 2. Cập nhật state tài khoản và phiên đăng nhập.
+    // 2. The synchronous identity subscriber owns account transitions.
     useAuthStore.setState({
       session,
       user: session?.user ?? null,
       isLoading: false,
       error: null,
     });
+    if (currentUserId === previousUser?.id) ensurePersistenceOwner(currentUserId);
 
     // CHỈ fetch dữ liệu khi:
     // - Thực sự là đăng nhập mới (SIGNED_IN)
@@ -874,11 +895,6 @@ if (isSupabaseConfigured && supabase) {
     // - TUYỆT ĐỐI KHÔNG fetch lại nếu chỉ là đổi tab (TOKEN_REFRESHED / focus)
     if (currentUserId && (event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'INITIAL_SESSION')) {
       if (sessionStorage.getItem('fairshare_last_synced_user') !== currentUserId) {
-        if (previousUser?.id && previousUser.id !== currentUserId) {
-          useProfileStore.getState().clearProfile();
-          useBillStore.getState().resetSessionState();
-          useNotificationStore.setState({ notifications: [], isLoading: false });
-        }
         loadInitialUserData(currentUserId);
       }
     }
@@ -918,10 +934,6 @@ if (isSupabaseConfigured && supabase) {
         authTransitionTimeout = undefined;
       }
 
-      useProfileStore.getState().clearProfile();
-      useBillStore.getState().resetSessionState();
-      useNotificationStore.setState({ notifications: [], isLoading: false });
-
       useAuthStore.setState({
         user: null,
         session: null,
@@ -948,6 +960,7 @@ if (isSupabaseConfigured && supabase) {
 
       const initialUser = data.session?.user ?? null;
 
+      const previousUserId = useAuthStore.getState().user?.id;
       useAuthStore.setState({
         session: data.session,
         user: initialUser,
@@ -956,6 +969,7 @@ if (isSupabaseConfigured && supabase) {
           Boolean(hasRecoveryParam() && initialUser),
         isLoading: false,
       });
+      if (previousUserId === initialUser?.id) ensurePersistenceOwner(initialUser?.id);
 
       if (initialUser?.id) {
         loadInitialUserData(initialUser.id);
