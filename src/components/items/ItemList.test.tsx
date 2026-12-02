@@ -30,6 +30,71 @@ vi.mock('../ui/Avatar', () => ({
   ),
 }));
 
+vi.mock('framer-motion', async () => {
+  const React = await import('react');
+
+  const components = new Map<string, any>();
+
+  const motion = new Proxy({}, {
+    get(_target, tag) {
+      if (typeof tag !== 'string') return undefined;
+
+      if (!components.has(tag)) {
+        const Component = React.forwardRef<
+          HTMLElement,
+          Record<string, any>
+        >((props, ref) => {
+          const domProps = { ...props };
+
+          for (const key of [
+            'initial',
+            'animate',
+            'exit',
+            'transition',
+            'variants',
+            'layout',
+            'layoutId',
+            'whileHover',
+            'whileTap',
+            'whileFocus',
+            'whileInView',
+            'onAnimationStart',
+            'onAnimationComplete',
+          ]) {
+            delete domProps[key];
+          }
+
+          return React.createElement(tag, {
+            ...domProps,
+            ref,
+          });
+        });
+
+        Component.displayName = `TestMotion(${tag})`;
+        components.set(tag, Component);
+      }
+
+      return components.get(tag);
+    },
+  });
+
+  return {
+    motion,
+
+    AnimatePresence: ({
+      children,
+    }: {
+      children?: React.ReactNode;
+    }) => React.createElement(
+      React.Fragment,
+      null,
+      children
+    ),
+
+    useReducedMotion: () => true,
+  };
+});
+
 let host: HTMLDivElement;
 let root: Root;
 
@@ -201,21 +266,68 @@ it('saves explicit edits only and preserves IDs, assignment, tax and tip', () =>
 });
 
 it('clears all single-bill items in one store operation after confirmation', () => {
-  const confirm = vi.fn(() => true);
-  vi.stubGlobal('confirm', confirm);
   render();
-  click(host.querySelector<HTMLButtonElement>('.item-list > .mt-4 button'));
 
-  expect(confirm).toHaveBeenCalledOnce();
+  const label = t('itemDeleteAll', 'en');
+  const trigger = host.querySelector<HTMLButtonElement>(
+    '.item-list > .mt-4 button'
+  );
+
+  expect(trigger).not.toBeNull();
+  click(trigger);
+
+  const dialog = host.querySelector<HTMLElement>(
+    '[role="dialog"][aria-modal="true"]'
+  );
+
+  expect(dialog).not.toBeNull();
+  expect(dialog!.getAttribute('aria-label')).toBe(label);
+
+  // Opening the modal must not delete any items.
+  expect(state.clearAllItems).not.toHaveBeenCalled();
+  expect(state.removeItem).not.toHaveBeenCalled();
+
+  const confirmButton = Array.from(
+    dialog!.querySelectorAll('button')
+  ).find(
+    button => button.textContent?.trim() === `${label} (2)`
+  );
+
+  expect(confirmButton).toBeDefined();
+  click(confirmButton!);
+
   expect(state.clearAllItems).toHaveBeenCalledOnce();
   expect(state.removeItem).not.toHaveBeenCalled();
 });
 
 it('does not clear items when confirmation is cancelled', () => {
-  vi.stubGlobal('confirm', vi.fn(() => false));
   render();
-  click(host.querySelector<HTMLButtonElement>('.item-list > .mt-4 button'));
+
+  const trigger = host.querySelector<HTMLButtonElement>(
+    '.item-list > .mt-4 button'
+  );
+
+  expect(trigger).not.toBeNull();
+  click(trigger);
+
+  const dialog = host.querySelector<HTMLElement>(
+    '[role="dialog"][aria-modal="true"]'
+  );
+
+  expect(dialog).not.toBeNull();
+
+  const cancelButton = Array.from(
+    dialog!.querySelectorAll('button')
+  ).find(
+    button => button.textContent?.trim() === 'Cancel'
+  );
+
+  expect(cancelButton).toBeDefined();
+  click(cancelButton!);
+
   expect(state.clearAllItems).not.toHaveBeenCalled();
+  expect(state.removeItem).not.toHaveBeenCalled();
+  expect(document.body.style.overflow).not.toBe('hidden');
 });
 
 it('keeps shared bills read-only while allowing disclosure', () => {

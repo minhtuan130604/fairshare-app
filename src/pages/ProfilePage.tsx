@@ -225,8 +225,6 @@ function BankPickerField({
 
 export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack: () => void; onOpenSupport: () => void; onSwitchAccount: () => void }) {
   const { user, signOut } = useAuthStore();
-  const billStore = useBillStore() as any;
-  const { syncProfileToMember } = billStore;
   const { profile, saveProfile, isLoading } = useProfileStore();
   const { locale } = useLocale();
 
@@ -245,6 +243,15 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   const [message, setMessage] = useState('');
   const [activeDialog, setActiveDialog] = useState<ProfileDialog | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const hydratedAccountIdRef = useRef<string | null>(null);
+  const activeDialogRef = useRef<ProfileDialog | null>(null);
+  const profileSaveSessionRef = useRef(0);
+  const isSavingNameRef = useRef(false);
+  const nameSaveOperationRef = useRef(0);
+  const nameSavingOperationRef = useRef<number | null>(null);
+  const isSavingPaymentRef = useRef(false);
+  const paymentSaveOperationRef = useRef(0);
+  const paymentSavingOperationRef = useRef<number | null>(null);
 
   // Trạng thái lưu tên riêng biệt
   const [isSavingName, setIsSavingName] = useState(false);
@@ -252,6 +259,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
 
   // Trạng thái lưu thanh toán
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [isSavingPayment, setIsSavingPayment] = useState(false);
 
   const [activeMethods, setActiveMethods] = useState<PaymentMethodType[]>([]);
   const [pendingRemoveMethod, setPendingRemoveMethod] = useState<PaymentMethodType | null>(null);
@@ -265,23 +273,47 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   const qrInputRef = useRef<HTMLInputElement>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    setDisplayName(profile?.display_name || user?.user_metadata?.display_name || '');
-    setUsername(profile?.username || user?.user_metadata?.fairshare_username || '');
-    setBankName(profile?.bank_name || '');
-    setAccountNumber(profile?.account_number || '');
-    setAccountHolder(profile?.account_holder || '');
-    setPhoneNumber(profile?.phone_number || '');
-    setRussiaBank(profile?.russia_bank || '');
-    setRussiaAccountHolder(profile?.russia_account_holder || '');
-    setRussiaQrUrl(profile?.russia_qr_url || '');
-    setAvatarUrl(profile?.avatar_url || '');
+  const hydrateDraftFromProfile = (sourceProfile = profile, sourceUser = user) => {
+    const ownedProfile = sourceProfile?.id === sourceUser?.id ? sourceProfile : null;
+    setDisplayName(ownedProfile?.display_name || sourceUser?.user_metadata?.display_name || '');
+    setUsername(ownedProfile?.username || sourceUser?.user_metadata?.fairshare_username || '');
+    setBankName(ownedProfile?.bank_name || '');
+    setAccountNumber(ownedProfile?.account_number || '');
+    setAccountHolder(ownedProfile?.account_holder || '');
+    setPhoneNumber(ownedProfile?.phone_number || '');
+    setRussiaBank(ownedProfile?.russia_bank || '');
+    setRussiaAccountHolder(ownedProfile?.russia_account_holder || '');
+    setRussiaQrUrl(ownedProfile?.russia_qr_url || '');
+    setAvatarUrl(ownedProfile?.avatar_url || '');
 
     const initialMethods: PaymentMethodType[] = [];
-    if (profile?.account_number || profile?.account_holder) initialMethods.push('vietqr');
-    if (profile?.phone_number || profile?.russia_account_holder || profile?.russia_qr_url) initialMethods.push('sbp');
-
+    if (ownedProfile?.account_number || ownedProfile?.account_holder) initialMethods.push('vietqr');
+    if (ownedProfile?.phone_number || ownedProfile?.russia_account_holder || ownedProfile?.russia_qr_url) initialMethods.push('sbp');
     setActiveMethods(initialMethods);
+  };
+
+  useEffect(() => {
+    const accountId = user?.id || null;
+    const accountChanged = hydratedAccountIdRef.current !== accountId;
+    if (accountChanged) {
+      hydratedAccountIdRef.current = accountId;
+      profileSaveSessionRef.current += 1;
+      nameSaveOperationRef.current += 1;
+      paymentSaveOperationRef.current += 1;
+      activeDialogRef.current = null;
+      setActiveDialog(null);
+      setPendingRemoveMethod(null);
+      setMessage('');
+      setUsernameMessage('');
+      setPasswordMessage('');
+      setNameSuccess(false);
+      setSaveSuccess(false);
+      hydrateDraftFromProfile(profile, user);
+      return;
+    }
+
+    // Same-account profile updates refresh only the inactive draft. An open dialog owns its draft.
+    if (activeDialogRef.current === null) hydrateDraftFromProfile(profile, user);
   }, [profile, user]);
 
   const handleSaveUsername = async () => {
@@ -335,11 +367,20 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
 
   const openDialog = (dialog: ProfileDialog) => {
     setMessage('');
+    if (dialog === 'profile' || dialog === 'payments') {
+      hydrateDraftFromProfile(profile, user);
+    }
+    activeDialogRef.current = dialog;
+    profileSaveSessionRef.current += 1;
     setActiveDialog(dialog);
   };
 
   const closeDialog = () => {
     setPendingRemoveMethod(null);
+    activeDialogRef.current = null;
+    profileSaveSessionRef.current += 1;
+    nameSaveOperationRef.current += 1;
+    paymentSaveOperationRef.current += 1;
     setActiveDialog(null);
     setIsAddMenuOpen(false);
   };
@@ -349,7 +390,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
     const keydown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (pendingRemoveMethod) { setPendingRemoveMethod(null); return; }
-        setActiveDialog(null);
+        closeDialog();
         return;
       }
       if (event.key !== 'Tab' || !dialogRef.current) return;
@@ -462,9 +503,20 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
 
   // Hàm lưu riêng tên hiển thị
   const handleSaveDisplayName = async () => {
+    if (isSavingNameRef.current) return;
+    isSavingNameRef.current = true;
+    const saveSession = profileSaveSessionRef.current;
+    const operation = ++nameSaveOperationRef.current;
+    nameSavingOperationRef.current = operation;
+    const accountId = useAuthStore.getState().user?.id;
+    const isCurrent = () => operation === nameSaveOperationRef.current &&
+      saveSession === profileSaveSessionRef.current &&
+      useAuthStore.getState().user?.id === accountId &&
+      activeDialogRef.current === 'profile';
     const trimmed = displayName.trim();
     if (!trimmed) {
       setMessage(profileCopy[locale].nameRequired);
+      isSavingNameRef.current = false;
       return;
     }
 
@@ -484,31 +536,42 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
         custom_qr_url: profile?.custom_qr_url || '',
         avatar_url: avatarUrl,
       });
+      if (!isCurrent()) return;
+      if (!ok) {
+        setMessage(t('saveError', locale));
+        return;
+      }
 
-      if (!ok) { setMessage(t('saveError', locale)); return; }
       if (supabase && useProfileStore.getState().saveMode === 'cloud') {
+        if (!isCurrent()) return;
         const { error } = await supabase.auth.updateUser({
           data: { display_name: trimmed, full_name: trimmed },
         });
+        if (!isCurrent()) return;
         if (error) throw error;
       }
 
-      // Đổi tên tại tất cả các bảng, bill và nhóm
+      if (!isCurrent()) return;
+      if (!isCurrent()) return;
       cascadeNameUpdate(trimmed);
-      syncProfileToMember();
-
-      if (ok) {
-        setActiveDialog(null);
-        setMessage(getSuccessLabel());
-        setNameSuccess(true);
-        setTimeout(() => setNameSuccess(false), 2200);
-      } else {
-        setMessage(t('saveError', locale));
+      if (!isCurrent()) return;
+      setMessage(getSuccessLabel());
+      setNameSuccess(true);
+      closeDialog();
+      setTimeout(() => setNameSuccess(false), 2200);
+      if (nameSavingOperationRef.current === operation) {
+        nameSavingOperationRef.current = null;
+        isSavingNameRef.current = false;
+        setIsSavingName(false);
       }
     } catch {
-      setMessage(t('saveError', locale));
+      if (isCurrent()) setMessage(t('saveError', locale));
     } finally {
-      setIsSavingName(false);
+      if (nameSavingOperationRef.current === operation) {
+        nameSavingOperationRef.current = null;
+        isSavingNameRef.current = false;
+        setIsSavingName(false);
+      }
     }
   };
 
@@ -536,7 +599,6 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
           custom_qr_url: profile?.custom_qr_url || '',
           avatar_url: newUrl,
         });
-        syncProfileToMember();
       setMessage(ok ? (useProfileStore.getState().saveMode === 'local' ? t('savedLocally', locale) : t('avatarSuccess', locale)) : t('avatarError', locale));
     } catch {
       setMessage(t('avatarError', locale));
@@ -560,7 +622,6 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
         custom_qr_url: profile?.custom_qr_url || '',
         avatar_url: avatarUrl,
       });
-      syncProfileToMember();
       setMessage(ok ? (useProfileStore.getState().saveMode === 'local' ? t('savedLocally', locale) : t('updateProfileSuccess', locale)) : t('avatarError', locale));
     } catch {
       setMessage(t('avatarError', locale));
@@ -591,6 +652,17 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
 
   const handleSavePaymentProfile = async (e?: FormEvent) => {
     if (e) e.preventDefault();
+    if (isSavingPaymentRef.current) return;
+    isSavingPaymentRef.current = true;
+    const saveSession = profileSaveSessionRef.current;
+    const operation = ++paymentSaveOperationRef.current;
+    paymentSavingOperationRef.current = operation;
+    const accountId = useAuthStore.getState().user?.id;
+    const isCurrent = () => operation === paymentSaveOperationRef.current &&
+      saveSession === profileSaveSessionRef.current &&
+      useAuthStore.getState().user?.id === accountId &&
+      activeDialogRef.current === 'payments';
+    setIsSavingPayment(true);
     setSaveSuccess(false);
 
     try {
@@ -606,20 +678,33 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
         custom_qr_url: profile?.custom_qr_url || '', // preserve legacy QR; editing it is retired
         avatar_url: avatarUrl,
       });
-      syncProfileToMember();
-
-      if (ok) {
-        setActiveDialog(null);
-        setMessage(getSuccessLabel());
-        setSaveSuccess(true);
-        setTimeout(() => setSaveSuccess(false), 2200);
-      } else {
+      if (!isCurrent()) return;
+      if (!ok) {
+        setSaveSuccess(false);
+        setMessage(t('saveError', locale));
+        return;
+      }
+      if (!isCurrent()) return;
+      setMessage(getSuccessLabel());
+      setSaveSuccess(true);
+      if (paymentSavingOperationRef.current === operation) {
+        paymentSavingOperationRef.current = null;
+        isSavingPaymentRef.current = false;
+        setIsSavingPayment(false);
+      }
+      closeDialog();
+      setTimeout(() => setSaveSuccess(false), 2200);
+    } catch {
+      if (isCurrent()) {
         setSaveSuccess(false);
         setMessage(t('saveError', locale));
       }
-    } catch {
-      setSaveSuccess(false);
-      setMessage(t('saveError', locale));
+    } finally {
+      if (paymentSavingOperationRef.current === operation) {
+        paymentSavingOperationRef.current = null;
+        isSavingPaymentRef.current = false;
+        setIsSavingPayment(false);
+      }
     }
   };
 
@@ -843,6 +928,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                   <input
                     className="field flex-1 text-xs"
                     value={displayName}
+                    data-testid="profile-display-name"
                     onChange={(e) => setDisplayName(e.target.value)}
                     onKeyDown={handleKeyDownDisplayName}
                     placeholder={profileCopy[locale].namePlaceholder}
@@ -1145,7 +1231,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
             <button
               type="button"
               onClick={() => void handleSavePaymentProfile()}
-              disabled={isLoading}
+              disabled={isLoading || isSavingPayment}
               className={`w-full py-3 text-xs font-bold rounded-2xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer ${
                 saveSuccess
                   ? 'bg-primary text-on-primary font-extrabold'

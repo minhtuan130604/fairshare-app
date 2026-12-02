@@ -15,6 +15,7 @@ import { Modal } from '../ui/Modal';
 import { CategoryPickerTrigger } from '../bill/CategoryPickerSheet';
 import { CATEGORY_OPTIONS } from '../bill/categoryCatalog';
 import { useBillStore } from '../../store/useBillStore';
+import { useAuthStore } from '../../store/useAuthStore';
 import { formatCurrency } from '../../utils/formatters';
 import { recognizeReceipt } from '../../utils/ocr';
 import { parseReceipt, type ParsedReceipt, type ScannedItem } from '../../utils/receiptParser';
@@ -24,7 +25,7 @@ import {
   type ReceiptLangId,
 } from '../../utils/ocrLanguages';
 import { useLocale, t } from '../../hooks/useLocale';
-import type { CurrencyCode, BillCategory } from '../../types/bill';
+import { isBillReadOnly, type CurrencyCode, type BillCategory } from '../../types/bill';
 import './ScanReceiptFigma.css';
 
 interface ScanReceiptModalProps {
@@ -114,6 +115,7 @@ function inferCurrencyFromScan(
 
 export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModalProps) {
   const { currentBill, addItem, addItemToExpense, updateCurrency, updateBillTitle, updateBillCategory, updateTax, updateTip, updateExpense } = useBillStore() as any;
+  const { user } = useAuthStore();
   const { locale } = useLocale();
 
   const [stage, setStage] = useState<Stage>('pick');
@@ -136,6 +138,10 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   const lastFileRef = useRef<File | null>(null);
   const scanRequestId = useRef(0);
   const scanningRef = useRef(false);
+  const confirmationRef = useRef(false);
+  const sessionRef = useRef<{ accountId?: string; billId: string; expenseId?: string; openingId: number; currency: CurrencyCode } | null>(null);
+  const previewRef = useRef<string | null>(null);
+  const openingIdRef = useRef(0);
   const copy = SCAN_COPY[locale as keyof typeof SCAN_COPY] ?? SCAN_COPY.en;
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
@@ -157,38 +163,125 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     return label;
   };
 
-  // Invalidate in-flight OCR responses when the modal is dismissed.
-  // The network request may finish, but stale results must never change this form.
+  const releasePreview = () => {
+    const url = previewRef.current;
+    if (url) URL.revokeObjectURL(url);
+    previewRef.current = null;
+    setPreview(null);
+  };
+
+  const invalidateSession = (resetConfirmation = true) => {
+    scanRequestId.current += 1;
+    scanningRef.current = false;
+    if (resetConfirmation) confirmationRef.current = false;
+    sessionRef.current = null;
+    lastFileRef.current = null;
+    releasePreview();
+  };
+
+  const liveSessionIsCurrent = (session: NonNullable<typeof sessionRef.current>) => {
+    const liveBill = useBillStore.getState().currentBill;
+    const liveAccountId = useAuthStore.getState().user?.id;
+    return sessionRef.current === session &&
+      session.openingId === openingIdRef.current &&
+      session.accountId === liveAccountId &&
+      liveBill?.id === session.billId &&
+      liveBill?.currency === session.currency &&
+      (session.expenseId === undefined || liveBill.expenses?.some(expense => expense.id === session.expenseId));
+  };
+
+  // Closing, unmounting, account/bill/expense changes invalidate callbacks immediately.
+    const hasTargetExpense =
+    expenseId === undefined ||
+    Boolean(
+      currentBill?.expenses?.some(
+        (expense: { id: string }) => expense.id === expenseId
+      )
+    );
+
+  // Invalidate OCR when the target account, bill,
+  // expense or currency is no longer valid.
   useEffect(() => {
     if (!isOpen) {
-      scanRequestId.current += 1;
-      scanningRef.current = false;
+      invalidateSession();
+      return;
     }
-  }, [isOpen]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const preferredLanguage = 'auto';
-    setStage('pick');
-    setEditingKey(null);
-    setFeesExpanded(false);
-    setDrafts([]);
-    setDetectedTotal(null);
-    setDetectedVatRate(null);
-    setDetectedServiceRate(null);
-    setDetectedTitle('');
-    setDetectedCategory('dining');
-    setCustomCategoryName('');
-    setUsedLang(null);
-    lastFileRef.current = null;
-    setError('');
-    setLangId(preferredLanguage);
-    setDetectedCurrency((currentBill?.currency as CurrencyCode) || ('VND' as CurrencyCode));
-  }, [isOpen, currentBill?.currency, locale]);
+    const liveBill = useBillStore.getState().currentBill;
+    const liveAccountId = useAuthStore.getState().user?.id;
+
+    const targetExists =
+      expenseId === undefined ||
+      Boolean(
+        liveBill?.expenses?.some(
+          expense => expense.id === expenseId
+        )
+      );
+
+    const prior = sessionRef.current;
+
+    const ownershipChanged =
+      prior !== null &&
+      (
+        prior.accountId !== liveAccountId ||
+        prior.billId !== liveBill?.id ||
+        prior.expenseId !== expenseId ||
+        prior.currency !== liveBill?.currency
+      );
+
+    if (ownershipChanged || !liveBill || !targetExists) {
+      invalidateSession();
+    }
+
+    if (!sessionRef.current) {
+      // Only create a session for an existing target.
+      if (liveBill && targetExists) {
+        openingIdRef.current += 1;
+
+        sessionRef.current = {
+          accountId: liveAccountId,
+          billId: liveBill.id,
+          expenseId,
+          openingId: openingIdRef.current,
+          currency: liveBill.currency,
+        };
+      }
+
+      confirmationRef.current = false;
+
+      setStage('pick');
+      setProgress({ label: '', value: 0 });
+      setEditingKey(null);
+      setFeesExpanded(false);
+      setDrafts([]);
+      setDetectedTotal(null);
+      setDetectedVatRate(null);
+      setDetectedServiceRate(null);
+      setDetectedTitle('');
+      setDetectedCategory('dining');
+      setCustomCategoryName('');
+      setUsedLang(null);
+
+      lastFileRef.current = null;
+
+      setError('');
+      setLangId('auto');
+      setDetectedCurrency(
+        liveBill?.currency ?? ('VND' as CurrencyCode)
+      );
+    }
+  }, [
+    isOpen,
+    expenseId,
+    currentBill?.id,
+    currentBill?.currency,
+    user?.id,
+    hasTargetExpense,
+  ]);
 
   useEffect(() => () => {
-    if (preview) URL.revokeObjectURL(preview);
-  }, [preview]);
+    invalidateSession();
+  }, []);
 
   if (!currentBill) return null;
 
@@ -220,12 +313,16 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   };
 
   const handleScanFile = async (fileToScan: File) => {
-    if (scanningRef.current) return;
+    if (scanningRef.current || !sessionRef.current) return;
+    const session = sessionRef.current;
+    if (!liveSessionIsCurrent(session)) return;
     scanningRef.current = true;
     const requestId = ++scanRequestId.current;
     lastFileRef.current = fileToScan;
-    if (preview) URL.revokeObjectURL(preview);
-    setPreview(URL.createObjectURL(fileToScan));
+    releasePreview();
+    const nextPreview = URL.createObjectURL(fileToScan);
+    previewRef.current = nextPreview;
+    setPreview(nextPreview);
     setStage('scanning');
     setProgress({ label: t('preparingImage', locale), value: 0.02 });
     setUsedLang(null);
@@ -237,7 +334,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
         fileToScan,
         langs,
         (label, value) => {
-          if (scanRequestId.current === requestId) {
+          if (scanRequestId.current === requestId && liveSessionIsCurrent(session)) {
             setProgress({ label, value: Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)) });
           }
         },
@@ -253,7 +350,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
             ).items.length) * 10 + recognition.confidence / 10,
       );
 
-      if (scanRequestId.current !== requestId) return;
+      if (scanRequestId.current !== requestId || !liveSessionIsCurrent(session)) return;
       setUsedLang(lang.label);
       const parsed: ParsedReceipt = result.items
         ? {
@@ -288,7 +385,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
         ...parsed.items.map((item) => item.name),
       ].filter(Boolean).join(' ');
       const inferredLang = result.language || lang.id;
-      const inferredCurr = inferCurrencyFromScan(rawText, inferredLang, currentBill.currency as CurrencyCode);
+      const inferredCurr = inferCurrencyFromScan(rawText, inferredLang, session.currency);
       setDetectedCurrency(inferredCurr);
 
       setDrafts(
@@ -304,7 +401,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       setStage('review');
       setEditingKey(null);
     } catch (err) {
-      if (scanRequestId.current !== requestId) return;
+      if (scanRequestId.current !== requestId || !liveSessionIsCurrent(session)) return;
       console.error('[ScanReceipt] Error caught:', err);
       const errorMessage = err instanceof Error ? err.message : String(err);
       if (errorMessage.includes('DAILY_LIMIT_EXCEEDED')) {
@@ -319,7 +416,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       }
       setStage('error');
     } finally {
-      if (scanRequestId.current === requestId) scanningRef.current = false;
+      if (scanRequestId.current === requestId && liveSessionIsCurrent(session)) scanningRef.current = false;
     }
   };
 
@@ -346,18 +443,28 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     (detectedServiceRate !== null && detectedServiceRate > 0);
 
   const confirm = () => {
+    const session = sessionRef.current;
+    const liveBill = useBillStore.getState().currentBill;
+    const liveAccountId = useAuthStore.getState().user?.id;
+    if (!liveBill || confirmationRef.current || !session || !liveSessionIsCurrent(session) ||
+      liveBill?.id !== session.billId || liveAccountId !== session.accountId ||
+      (session.expenseId !== undefined && !liveBill.expenses?.some(expense => expense.id === session.expenseId)) ||
+      isBillReadOnly(liveBill, liveAccountId)) return;
+    confirmationRef.current = true;
+
     // 1. Cập nhật loại tiền tệ
-    if (updateCurrency && (detectedCurrency === 'RUB' || detectedCurrency !== currentBill.currency)) {
+    if (updateCurrency && (detectedCurrency === 'RUB' || detectedCurrency !== liveBill.currency)) {
       updateCurrency(detectedCurrency);
     }
 
     // 2. Use exactly the same category catalog as the bill screen.
     // Timeline scans update the specific expense, not the overall bill category.
+    const targetExpenseId = session.expenseId;
     const finalCategory = (detectedCategory === 'other' && customCategoryName.trim())
       ? customCategoryName.trim().slice(0, 80) as BillCategory : detectedCategory;
 
     // 3. Tự cập nhật tiêu đề nếu bill hiện tại chưa có
-    if (detectedTitle && !currentBill.title && updateBillTitle) {
+    if (detectedTitle && !liveBill.title && updateBillTitle) {
       updateBillTitle(detectedTitle);
     }
 
@@ -365,9 +472,9 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     const rateUpdates: Record<string, number> = {};
     if (detectedVatRate !== null && detectedVatRate > 0) rateUpdates.taxPercent = detectedVatRate;
     if (detectedServiceRate !== null && detectedServiceRate > 0) rateUpdates.tipPercent = detectedServiceRate;
-    if (expenseId) {
+    if (targetExpenseId) {
       // One expense update for category + fees; avoids modifying other legs.
-      updateExpense(expenseId, { ...rateUpdates, category: finalCategory });
+      updateExpense(targetExpenseId, { ...rateUpdates, category: finalCategory });
     } else {
       if (updateBillCategory) updateBillCategory(finalCategory);
       if (rateUpdates.taxPercent !== undefined) updateTax(rateUpdates.taxPercent);
@@ -382,9 +489,10 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
         quantity: Math.max(0.01, Number(draft.quantity) || 1),
         assignedMemberIds: [],
       };
-      if (expenseId) addItemToExpense(expenseId, item);
+      if (targetExpenseId) addItemToExpense(targetExpenseId, item);
       else addItem(item);
     });
+    invalidateSession(false);
     onClose();
   };
 
@@ -453,10 +561,13 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     </div>
   ) : undefined;
 
-  return (
+    return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={() => {
+        invalidateSession();
+        onClose();
+      }}
       title={t('scanTitle', locale)}
       footer={footer}
       maxWidth="scan-figma-modal max-w-xl"

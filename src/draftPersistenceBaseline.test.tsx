@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { baselineBill, baselineExpense } from './test/fixtures/financialBaseline';
 import { deferred } from './test/fixtures/persistence';
-import { LocaleProvider, useLocale } from './hooks/useLocale';
+import { LocaleProvider, useLocale, t } from './hooks/useLocale';
+import type { User } from '@supabase/supabase-js';
 import type { BillSession } from './types/bill';
 
 // Exercise the actual App conditional mounts and actual form components. Only
@@ -26,7 +27,9 @@ vi.mock('./hooks/useAutoSaveBill', () => ({ useAutoSaveBill: () => ({ status: 'i
 vi.mock('./hooks/useRealtimeBills', () => ({ useRealtimeBills: () => {} }));
 vi.mock('./store/useAuthStore', async () => {
   const { create } = await import('zustand');
-  return { useAuthStore: create(() => ({ user: { id: 'synthetic-owner', user_metadata: {} }, isTransitioning: false })) };
+  return { useAuthStore: create(() => ({ user: {
+    id: 'synthetic-owner', user_metadata: {}, app_metadata: {}, aud: 'authenticated', created_at: '2026-01-01T00:00:00.000Z',
+  }, isTransitioning: false })) };
 });
 vi.mock('./store/useProfileStore', async () => {
   const { create } = await import('zustand');
@@ -71,6 +74,22 @@ import { ScanReceiptModal } from './components/items/ScanReceiptModal';
 import { useBillStore } from './store/useBillStore';
 import { useProfileStore } from './store/useProfileStore';
 
+import { useAuthStore } from './store/useAuthStore';
+
+const initialUser: User = {
+  id: 'synthetic-owner',
+  user_metadata: {},
+  app_metadata: {},
+  aud: 'authenticated',
+  created_at: '2026-01-01T00:00:00.000Z',
+};
+const secondUser: User = {
+  id: 'other-owner',
+  user_metadata: {},
+  app_metadata: {},
+  aud: 'authenticated',
+  created_at: '2026-01-02T00:00:00.000Z',
+};
 let root: Root;
 let host: HTMLDivElement;
 const click = (node: Element | null) => act(async () => { (node as HTMLElement).click(); });
@@ -92,6 +111,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:synthetic'); vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
   useBillStore.setState({ currentBill: baselineBill(), theme: 'light' });
+  useAuthStore.setState({ user: initialUser });
   useProfileStore.setState({ profile: { id: 'synthetic-owner', display_name: 'Original profile', bank_name: '', account_number: '', account_holder: '' } });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
@@ -190,97 +210,676 @@ it('item edit survives locale/theme and same-ID hydrate, but disclosure cancels 
 });
 
 
-it('timeline item edit survives disclosure/locale, then is lost with the mobile tab subtree', async () => {
-  useBillStore.setState({ currentBill: baselineBill({ mode: 'TIMELINE', expenses: [baselineExpense()] }) });
+it('mobile timeline item draft survives disclosure and locale changes but is discarded when leaving the workspace', async () => {
+  useBillStore.setState({
+    currentBill: baselineBill({
+      mode: 'TIMELINE',
+      expenses: [baselineExpense()],
+    }),
+  });
+
   await mountApp();
-  const rows = () => host.querySelectorAll('.timeline-item');
-  // First row belongs to desktop, second to mobile.
-  await click(rows()[1].querySelector('.timeline-item-summary'));
-  await click(rows()[1].querySelector('.timeline-item-footer button'));
-  await type(rows()[1].querySelector<HTMLInputElement>('form input')!, 'Mobile timeline edit');
-  await click(rows()[1].querySelector('.timeline-item-summary')); await click(rows()[1].querySelector('.timeline-item-summary'));
+
+  const mobileFlow = () =>
+    host.querySelector<HTMLElement>(
+      '.group-bills-mobile-flow'
+    );
+
+  const expenseSummary = () =>
+    mobileFlow()?.querySelector<HTMLButtonElement>(
+      '.group-bills-expense-card__summary'
+    ) ?? null;
+
+  const itemSummary = () =>
+    mobileFlow()?.querySelector<HTMLButtonElement>(
+      '.timeline-item-summary'
+    ) ?? null;
+
+  const editInput = () =>
+    mobileFlow()?.querySelector<HTMLInputElement>(
+      '.timeline-item-edit input'
+    ) ?? null;
+
+  expect(mobileFlow()).not.toBeNull();
+  expect(expenseSummary()).not.toBeNull();
+
+  // Expense cards are collapsed by default.
+  expect(
+    expenseSummary()?.getAttribute('aria-expanded')
+  ).toBe('false');
+
+  await click(expenseSummary());
+
+  expect(itemSummary()).not.toBeNull();
+
+  await click(itemSummary());
+
+  await click(
+    mobileFlow()!.querySelector(
+      '.timeline-item-footer button'
+    )
+  );
+
+  expect(editInput()).not.toBeNull();
+
+  await type(editInput()!, 'Mobile timeline edit');
+
+  // Item disclosure must preserve the local draft.
+  await click(itemSummary());
+  await click(itemSummary());
+
+  expect(editInput()?.value).toBe(
+    'Mobile timeline edit'
+  );
+
+  // Changing the UI language must preserve the draft.
   await click(button('test locale'));
-  expect(rows()[1].querySelector<HTMLInputElement>('form input')!.value).toBe('Mobile timeline edit');
-  await click(button('test members')); await click(button('test items'));
-  expect(rows()[1].querySelector('form')).toBeNull(); expect(boundary.updateExpenseItem).not.toHaveBeenCalled();
+
+  expect(editInput()?.value).toBe(
+    'Mobile timeline edit'
+  );
+
+  // Group Bills uses a continuous mobile workspace.
+  // Leaving the workspace unmounts the timeline.
+  await click(button('test history'));
+
+  expect(mobileFlow()).toBeNull();
+
+  await click(button('test workspace'));
+
+  expect(mobileFlow()).not.toBeNull();
+
+  expect(
+    expenseSummary()?.getAttribute('aria-expanded')
+  ).toBe('false');
+
+  await click(expenseSummary());
+  await click(itemSummary());
+
+  // The unsubmitted draft must not reappear.
+  expect(editInput()).toBeNull();
+
+  expect(
+    boundary.updateExpenseItem
+  ).not.toHaveBeenCalled();
 });
 
-it('collapsing a timeline leg unmounts its item edit while the leg add-item draft survives', async () => {
-  useBillStore.setState({ currentBill: baselineBill({ mode: 'TIMELINE', expenses: [baselineExpense()] }) });
+it('collapsing a timeline expense unmounts item edits while preserving its add-item draft', async () => {
+  useBillStore.setState({
+    currentBill: baselineBill({
+      mode: 'TIMELINE',
+      expenses: [baselineExpense()],
+    }),
+  });
+
   await mountApp();
-  await click(host.querySelector('.timeline-item-summary')); await click(host.querySelector('.timeline-item-footer button'));
-  await type(host.querySelector<HTMLInputElement>('.timeline-item-edit input')!, 'Edit lost on leg collapse');
-  const collapse = () => host.querySelector('button[aria-label="Collapse leg: Leg 1"]');
-  await click(collapse()); await click(host.querySelector('button[aria-label="Expand leg: Leg 1"]'));
-  expect(host.querySelector('.timeline-item-edit')).toBeNull();
-  const add = Array.from(host.querySelectorAll('button')).find(node => node.textContent?.trim() === 'Add item')!;
-  await click(add);
-  const addInput = collapse()!.closest('article')!.querySelector<HTMLInputElement>('form input');
-  await type(addInput!, 'Leg add draft');
-  await click(collapse()); await click(host.querySelector('button[aria-label="Expand leg: Leg 1"]'));
-  expect(Array.from(host.querySelectorAll<HTMLInputElement>('input')).some(input => input.value === 'Leg add draft')).toBe(true);
-  expect(boundary.updateExpenseItem).not.toHaveBeenCalled();
+
+  const expenseCard = () =>
+    host.querySelector<HTMLElement>(
+      '.workspace-columns .group-bills-expense-card'
+    );
+
+  const expenseSummary = () =>
+    expenseCard()?.querySelector<HTMLButtonElement>(
+      '.group-bills-expense-card__summary'
+    ) ?? null;
+
+  const itemSummary = () =>
+    expenseCard()?.querySelector<HTMLButtonElement>(
+      '.timeline-item-summary'
+    ) ?? null;
+
+  const editInput = () =>
+    expenseCard()?.querySelector<HTMLInputElement>(
+      '.timeline-item-edit input'
+    ) ?? null;
+
+  expect(expenseCard()).not.toBeNull();
+
+  expect(
+    expenseSummary()?.getAttribute('aria-expanded')
+  ).toBe('false');
+
+  // Open the expense before accessing its items.
+  await click(expenseSummary());
+  await click(itemSummary());
+
+  await click(
+    expenseCard()!.querySelector(
+      '.timeline-item-footer button'
+    )
+  );
+
+  expect(editInput()).not.toBeNull();
+
+  await type(
+    editInput()!,
+    'Edit lost on expense collapse'
+  );
+
+  expect(editInput()?.value).toBe(
+    'Edit lost on expense collapse'
+  );
+
+  // Collapsing the entire expense unmounts item rows.
+  await click(expenseSummary());
+
+  expect(itemSummary()).toBeNull();
+  expect(editInput()).toBeNull();
+
+  // Reopening must not restore the discarded item edit.
+  await click(expenseSummary());
+  await click(itemSummary());
+
+  expect(editInput()).toBeNull();
+
+  // Open the expense-level add-item form.
+  const addButton =
+    expenseCard()!.querySelector<HTMLButtonElement>(
+      '.group-bills-expense-card__add-item'
+    );
+
+  expect(addButton).not.toBeNull();
+
+  await click(addButton);
+
+  const addInput = () =>
+    expenseCard()?.querySelector<HTMLInputElement>(
+      '.group-bills-expense-card__details form input'
+    ) ?? null;
+
+  expect(addInput()).not.toBeNull();
+
+  await type(addInput()!, 'Leg add draft');
+
+  expect(addInput()?.value).toBe('Leg add draft');
+
+  // The form unmounts, but its parent retains local state.
+  await click(expenseSummary());
+
+  expect(addInput()).toBeNull();
+
+  await click(expenseSummary());
+
+  expect(addInput()).not.toBeNull();
+  expect(addInput()?.value).toBe('Leg add draft');
+
+  // Neither draft should have been submitted.
+  expect(
+    boundary.updateExpenseItem
+  ).not.toHaveBeenCalled();
+
+    expect(
+    useBillStore.getState().addItemToExpense
+  ).not.toHaveBeenCalled();
 });
 
-it('profile edit survives locale/theme but late profile hydrate overwrites it and page leave discards it', async () => {
+it('same-account hydration updates the inactive profile draft', async () => {
+  await mountApp();
+  await click(button('test profile'));
+
+  const editTrigger = () =>
+    host.querySelector<HTMLButtonElement>(
+      '.neo-profile-edit-trigger'
+    );
+
+  await act(async () =>
+    useProfileStore.setState(state => ({
+      profile: {
+        ...state.profile!,
+        display_name: 'Latest profile',
+      },
+    }))
+  );
+
+  expect(editTrigger()).not.toBeNull();
+
+  await click(editTrigger());
+
+  const name = host.querySelector<HTMLInputElement>(
+    '[data-testid="profile-display-name"]'
+  );
+
+  expect(name).not.toBeNull();
+  expect(name!.value).toBe('Latest profile');
+
+  await click(
+    host.querySelector<HTMLButtonElement>(
+      '.neo-profile-close'
+    )
+  );
+
+  expect(
+    vi.mocked(useProfileStore.getState().saveProfile)
+  ).not.toHaveBeenCalled();
+});
+
+it('profile dialog protects its draft from same-account hydration and rehydrates on reopen', async () => {
   await mountApp(); await click(button('test profile'));
-  const name = () => Array.from(host.querySelectorAll<HTMLInputElement>('input')).find(input => input.value === 'Original profile' || input.value === 'Local profile draft' || input.value === 'Cloud profile')!;
-  await type(name(), 'Local profile draft'); await click(button('test locale'));
-  await act(async () => useBillStore.setState({ theme: 'dark' })); expect(name().value).toBe('Local profile draft');
+  const editTrigger = () => host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger');
+  await click(editTrigger());
+  const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]');
+  const name = () => dialog()?.querySelector<HTMLInputElement>('[data-testid="profile-display-name"]') ?? null;
+
+  expect(dialog()).not.toBeNull();
+  expect(name()).not.toBeNull();
+  await type(name()!, 'Local profile draft');
+  await click(button('test locale'));
+  await act(async () => useBillStore.setState({ theme: 'dark' }));
   await act(async () => useProfileStore.setState(state => ({ profile: { ...state.profile!, display_name: 'Cloud profile' } })));
-  expect(name().value).toBe('Cloud profile'); await type(name(), 'Local profile draft');
-  await click(button('test workspace')); await click(button('test profile'));
-  expect(name().value).toBe('Cloud profile'); expect(useProfileStore.getState().saveProfile).not.toHaveBeenCalled();
+  expect(name()!.value).toBe('Local profile draft');
+
+  await click(dialog()?.querySelector<HTMLButtonElement>('.neo-profile-close') ?? null);
+  await click(editTrigger());
+  expect(dialog()).not.toBeNull();
+  expect(name()).not.toBeNull();
+  expect(name()!.value).toBe('Cloud profile');
+  expect(vi.mocked(useProfileStore.getState().saveProfile)).not.toHaveBeenCalled();
 });
 
-function OcrHarness() {
+it('account changes close profile editing and never reuse the previous account draft', async () => {
+  await mountApp(); await click(button('test profile'));
+  const editTrigger = () => host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger');
+  await click(editTrigger());
+  const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]');
+  const name = () => dialog()?.querySelector<HTMLInputElement>('[data-testid="profile-display-name"]') ?? null;
+  expect(dialog()).not.toBeNull();
+  expect(name()).not.toBeNull();
+  await type(name()!, 'Previous account draft');
+
+  await act(async () => useAuthStore.setState({ user: secondUser }));
+  expect(dialog()).toBeNull();
+  expect(host.textContent).not.toContain('Previous account draft');
+
+  // The old profile remains in the store until the new account profile arrives.
+  await click(editTrigger());
+  expect(name()).not.toBeNull();
+  expect(name()!.value).toBe('');
+  await click(dialog()?.querySelector<HTMLButtonElement>('.neo-profile-close') ?? null);
+
+  await act(async () => useProfileStore.setState({ profile: { id: 'other-owner', display_name: 'Other account', bank_name: '', account_number: '', account_holder: '' } }));
+  await click(editTrigger());
+  expect(dialog()).not.toBeNull();
+  expect(name()!.value).toBe('Other account');
+});
+
+it('late profile save failure cannot affect a reopened dialog', async () => {
+  const pending = deferred<boolean>();
+  const saveProfile = vi.mocked(useProfileStore.getState().saveProfile);
+  saveProfile.mockReturnValueOnce(pending.promise);
+
+  await mountApp(); await click(button('test profile'));
+  const editTrigger = () => host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger');
+  const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]');
+  const name = () => dialog()?.querySelector<HTMLInputElement>('[data-testid="profile-display-name"]') ?? null;
+  const saveButton = () => dialog()?.querySelector<HTMLButtonElement>('.neo-profile-edit-fields button') ?? null;
+  await click(editTrigger());
+  await type(name()!, 'Late failure draft');
+  await click(saveButton());
+  await click(dialog()?.querySelector<HTMLButtonElement>('.neo-profile-close') ?? null);
+  await click(editTrigger());
+  expect(name()!.value).toBe('Original profile');
+
+  await act(async () => pending.reject(new Error('late failure')));
+  expect(dialog()).not.toBeNull();
+  expect(host.textContent).not.toContain(t('saveError', 'en'));
+});
+
+it('late profile save completion cannot close or update the new account dialog', async () => {
+  const pending = deferred<boolean>();
+  const saveProfile = vi.mocked(useProfileStore.getState().saveProfile);
+  saveProfile.mockReturnValueOnce(pending.promise);
+
+  await mountApp(); await click(button('test profile'));
+  const editTrigger = () => host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger');
+  const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]');
+  const name = () => dialog()?.querySelector<HTMLInputElement>('[data-testid="profile-display-name"]') ?? null;
+  const saveButton = () => dialog()?.querySelector<HTMLButtonElement>('.neo-profile-edit-fields button') ?? null;
+  await click(editTrigger());
+  await type(name()!, 'Old account completion');
+  await click(saveButton());
+
+  await act(async () => {
+    useAuthStore.setState({ user: secondUser });
+    useProfileStore.setState({ profile: { id: 'other-owner', display_name: 'Other account', bank_name: '', account_number: '', account_holder: '' } });
+  });
+  expect(dialog()).toBeNull();
+  await click(editTrigger());
+  expect(name()!.value).toBe('Other account');
+
+  await act(async () => pending.resolve(true));
+  expect(dialog()).not.toBeNull();
+  expect(name()!.value).toBe('Other account');
+  expect(host.textContent).not.toContain('Saved!');
+});
+
+
+function OcrHarness({ onClose = () => {}, expenseId }: { onClose?: () => void; expenseId?: string }) {
   const { setLocale } = useLocale();
-  return <><button onClick={() => setLocale('ru')}>test locale</button><ScanReceiptModal isOpen onClose={() => {}} /></>;
+  return <><button onClick={() => setLocale('ru')}>test locale</button><ScanReceiptModal isOpen onClose={onClose} expenseId={expenseId} /></>;
+}
+async function mountOcr(onClose?: () => void) {
+  await act(async () => root.render(<LocaleProvider><OcrHarness onClose={onClose} /></LocaleProvider>));
 }
 async function scan() {
-  await act(async () => root.render(<LocaleProvider><OcrHarness /></LocaleProvider>));
-  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]');
+  expect(input).not.toBeNull();
   await act(async () => {
-    Object.defineProperty(input, 'files', { configurable: true, value: [new File(['synthetic'], 'test.png', { type: 'image/png' })] });
-    input.dispatchEvent(new Event('change', { bubbles: true }));
+    Object.defineProperty(input!, 'files', { configurable: true, value: [new File(['synthetic'], 'test.png', { type: 'image/png' })] });
+    input!.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
 const recognition = { result: { items: [{ name: 'OCR synthetic item', price: 123, quantity: 1 }], text: '', confidence: 100 }, lang: { id: 'en', label: 'English' } };
+const reviewName = () => host.querySelector<HTMLElement>('.scan-figma-items li');
+const reviewEditButton = () => reviewName()?.querySelector<HTMLButtonElement>('.scan-figma-edit-button');
+const reviewNameInput = () => host.querySelector<HTMLInputElement>('.scan-figma-edit-fields input[type="text"]');
+const confirmButton = () => host.querySelector<HTMLButtonElement>('.scan-figma-confirm');
 
-it('OCR review is reset by locale change without confirming items', async () => {
-  boundary.recognize.mockResolvedValue(recognition); await scan();
-  await type(host.querySelector<HTMLInputElement>('input[value="OCR synthetic item"]')!, 'Edited OCR draft');
-  expect(Array.from(host.querySelectorAll<HTMLInputElement>('input')).some(input => input.value === 'Edited OCR draft')).toBe(true);
+it('OCR edited review draft survives a locale change', async () => {
+  boundary.recognize.mockResolvedValue(recognition);
+
+  await mountOcr();
+  await scan();
+
+  expect(reviewName()).not.toBeNull();
+
+  const editButton = reviewEditButton();
+
+  expect(editButton).toBeDefined();
+  expect(editButton).not.toBeNull();
+
+  await click(editButton ?? null);
+
+  expect(reviewNameInput()).not.toBeNull();
+
+  await type(reviewNameInput()!, 'Edited OCR draft');
+
+  expect(reviewNameInput()?.value).toBe('Edited OCR draft');
+
   await click(button('test locale'));
-  expect(Array.from(host.querySelectorAll<HTMLInputElement>('input')).some(input => input.value === 'Edited OCR draft')).toBe(false);
+
+  expect(reviewNameInput()?.value).toBe('Edited OCR draft');
+
+  expect(boundary.recognize).toHaveBeenCalledOnce();
   expect(boundary.addItem).not.toHaveBeenCalled();
 });
 
-it('late OCR result can restore review after locale reset while scan is pending', async () => {
-  const pending = deferred<typeof recognition>(); boundary.recognize.mockReturnValue(pending.promise); await scan();
-  await click(button('test locale'));
-  await act(async () => pending.resolve(recognition));
-  expect(host.querySelector<HTMLInputElement>('input[value="OCR synthetic item"]')).not.toBeNull();
+it('pending OCR survives locale changes without a duplicate request', async () => {
+  const pending = deferred<typeof recognition>(); boundary.recognize.mockReturnValue(pending.promise); await mountOcr(); await scan();
+  expect(boundary.recognize).toHaveBeenCalledOnce(); await click(button('test locale')); expect(boundary.recognize).toHaveBeenCalledOnce();
+  await act(async () => pending.resolve(recognition)); expect(reviewName()).not.toBeNull();
+});
+
+it('closing and reopening invalidates an old pending OCR response', async () => {
+  const pending = deferred<typeof recognition>(); boundary.recognize.mockReturnValue(pending.promise);
+  let open = true; const close = () => { open = false; };
+  await act(async () => root.render(<LocaleProvider><ScanReceiptModal isOpen={open} onClose={close} /></LocaleProvider>)); await scan();
+  await act(async () => root.render(<LocaleProvider><ScanReceiptModal isOpen={false} onClose={close} /></LocaleProvider>));
+  await act(async () => pending.resolve(recognition)); expect(host.querySelector('.scan-figma-items')).toBeNull();
+  await act(async () => root.render(<LocaleProvider><ScanReceiptModal isOpen onClose={close} /></LocaleProvider>)); expect(host.querySelector('.scan-figma-items')).toBeNull();
+});
+
+it('switching bills during a pending OCR scan discards the old result', async () => {
+  const pending = deferred<typeof recognition>(); boundary.recognize.mockReturnValue(pending.promise); await mountOcr(); await scan();
+  await act(async () => useBillStore.setState({ currentBill: baselineBill({ id: 'synthetic-other-bill' }) }));
+  await act(async () => pending.resolve(recognition)); expect(host.querySelector('.scan-figma-items')).toBeNull();
+});
+
+it('an old OCR response cannot overwrite a newer scan', async () => {
+  const first = deferred<typeof recognition>(); const second = deferred<typeof recognition>();
+  boundary.recognize.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise); await mountOcr(); await scan();
+  await act(async () => root.render(<LocaleProvider><ScanReceiptModal isOpen={false} onClose={() => {}} /></LocaleProvider>));
+  await act(async () => root.render(<LocaleProvider><OcrHarness /></LocaleProvider>)); await scan();
+  await act(async () => first.resolve({ ...recognition, result: { ...recognition.result, items: [{ name: 'Old result', price: 1, quantity: 1 }] } }));
+  expect(host.textContent).not.toContain('Old result'); await act(async () => second.resolve(recognition)); expect(reviewName()).not.toBeNull();
+});
+
+it('OCR confirmation requires the original bill and expense and prevents duplicate submission', async () => {
+  boundary.recognize.mockResolvedValue(recognition);
+
+  await mountOcr();
+  await scan();
+
+  const originalConfirm = confirmButton();
+
+  expect(originalConfirm).not.toBeNull();
+
+  // Switch bills before confirmation.
+  await act(async () => {
+    useBillStore.setState({
+      currentBill: baselineBill({
+        id: 'different-bill',
+      }),
+    });
+
+    originalConfirm!.click();
+  });
+
+  expect(confirmButton()).toBeNull();
   expect(boundary.addItem).not.toHaveBeenCalled();
+
+  // Create a valid Timeline expense.
+  const timelineBill = baselineBill({
+    mode: 'TIMELINE',
+    expenses: [baselineExpense()],
+  });
+
+  const targetExpenseId = timelineBill.expenses![0].id;
+
+  await act(async () => {
+    useBillStore.setState({
+      currentBill: timelineBill,
+    });
+  });
+
+  await act(async () =>
+    root.render(
+      <LocaleProvider>
+        <OcrHarness expenseId={targetExpenseId} />
+      </LocaleProvider>
+    )
+  );
+
+  await scan();
+
+  const expenseConfirm = confirmButton();
+
+  expect(expenseConfirm).not.toBeNull();
+
+  // Delete the target expense before confirmation.
+  await act(async () => {
+    useBillStore.setState({
+      currentBill: {
+        ...timelineBill,
+        expenses: [],
+      },
+    });
+
+    expenseConfirm!.click();
+  });
+
+  expect(confirmButton()).toBeNull();
+
+  expect(
+    useBillStore.getState().addItemToExpense
+  ).not.toHaveBeenCalled();
+
+  expect(
+    useBillStore.getState().updateExpense
+  ).not.toHaveBeenCalled();
+
+  expect(boundary.addItem).not.toHaveBeenCalled();
+
+  // Start a valid, independent Single Bill session.
+  await act(async () => {
+    useBillStore.setState({
+      currentBill: baselineBill({
+        id: 'confirmation-test-bill',
+        mode: 'SINGLE',
+        expenses: [],
+      }),
+    });
+
+    root.render(
+      <LocaleProvider>
+        <OcrHarness />
+      </LocaleProvider>
+    );
+  });
+
+  await scan();
+
+  const validConfirm = confirmButton();
+
+  expect(validConfirm).not.toBeNull();
+  expect(boundary.addItem).not.toHaveBeenCalled();
+
+  // Two immediate clicks within the same React batch.
+  await act(async () => {
+    validConfirm!.click();
+    validConfirm!.click();
+  });
+
+  expect(boundary.addItem).toHaveBeenCalledTimes(1);
+
+  expect(boundary.addItem).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: 'OCR synthetic item',
+      price: 123,
+      quantity: 1,
+    })
+  );
+
+  expect(
+    useBillStore.getState().addItemToExpense
+  ).not.toHaveBeenCalled();
 });
 
 
-it('C1 payment success waits for save result; failure retains input and permits retry', async () => {
+it('payment save waits for the result, retains the draft on failure and permits retry', async () => {
   vi.useFakeTimers();
+
   try {
-    await mountApp(); await click(button('test profile'));
-    const name = host.querySelector<HTMLInputElement>('input[value="Original profile"]')!;
-    await type(name, 'Retained payment draft');
+    // Start with an existing VietQR payment method.
+    useProfileStore.setState(state => ({
+      profile: {
+        ...state.profile!,
+        bank_name: 'VCB',
+        account_number: '123456789',
+        account_holder: 'ORIGINAL HOLDER',
+      },
+    }));
+
+    await mountApp();
+    await click(button('test profile'));
+
+    // Open the actual payment dialog.
+    const paymentTrigger =
+      host.querySelector<HTMLButtonElement>(
+        '.neo-profile-payment-action'
+      );
+
+    expect(paymentTrigger).not.toBeNull();
+
+    await click(paymentTrigger);
+
+    const dialog = () =>
+      host.querySelector<HTMLElement>(
+        '.neo-profile-dialog[role="dialog"]'
+      );
+
+    const accountInput = () =>
+      Array.from(
+        dialog()?.querySelectorAll<HTMLInputElement>(
+          'input'
+        ) ?? []
+      ).find(input =>
+        input.value === '123456789' ||
+        input.value === '987654321'
+      );
+
+    const saveButton = () =>
+      Array.from(
+        dialog()?.querySelectorAll<HTMLButtonElement>(
+          'button'
+        ) ?? []
+      ).find(element =>
+        element.textContent?.trim() ===
+        t('saveProfileBtn', 'en')
+      );
+
+    expect(dialog()).not.toBeNull();
+    expect(accountInput()).toBeDefined();
+
+    // Modify a payment field without saving yet.
+    await type(accountInput()!, '987654321');
+
+    expect(accountInput()?.value).toBe('987654321');
+
+    await act(async () => useProfileStore.setState(state => ({ profile: { ...state.profile!, account_number: 'cloud-payment' } })));
+    expect(accountInput()?.value).toBe('987654321');
+
+    const saveProfile = vi.mocked(
+      useProfileStore.getState().saveProfile
+    );
+
+    expect(saveProfile).not.toHaveBeenCalled();
+
     const pending = deferred<boolean>();
-    vi.mocked(useProfileStore.getState().saveProfile).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
-    await click(button('Save payment info'));
-    expect(button('Save payment info')).toBeDefined();
+
+    saveProfile
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(true);
+
+    expect(saveButton()).toBeDefined();
+
+    await act(async () => {
+      saveButton()!.click();
+      saveButton()!.click();
+    });
+
+    // Do not report success before the save resolves.
+    expect(saveProfile).toHaveBeenCalledOnce();
+    expect(dialog()).not.toBeNull();
     expect(host.textContent).not.toContain('Saved!');
+
+    expect(saveProfile).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        account_number: '987654321',
+        account_holder: 'ORIGINAL HOLDER',
+        display_name: 'Original profile',
+      })
+    );
+
+    // Simulate a failed save.
     await act(async () => pending.resolve(false));
-    expect(name.value).toBe('Retained payment draft');
-    expect(button('Save payment info')).toBeDefined();
-    await click(button('Save payment info'));
-    expect(useProfileStore.getState().saveProfile).toHaveBeenCalledTimes(2);
-    expect(button('Save payment info')).toBeUndefined();
-  } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+
+    expect(dialog()).not.toBeNull();
+    expect(accountInput()?.value).toBe('987654321');
+    expect(host.textContent).toContain(
+      t('saveError', 'en')
+    );
+    expect(host.textContent).not.toContain('Saved!');
+
+    // Retry using the retained draft.
+    expect(saveButton()).toBeDefined();
+
+    await click(saveButton()!);
+
+    expect(saveProfile).toHaveBeenCalledTimes(2);
+
+    expect(saveProfile).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        account_number: '987654321',
+        account_holder: 'ORIGINAL HOLDER',
+      })
+    );
+
+    // Close only after a successful save.
+    expect(dialog()).toBeNull();
+    expect(host.textContent).toContain('Saved!');
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
 });
