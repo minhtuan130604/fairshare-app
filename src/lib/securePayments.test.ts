@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+
+const rpc = vi.fn();
+const getSession = vi.fn();
+const onAuthStateChange = vi.fn();
+vi.mock('./supabase', () => ({ supabase: { rpc, auth: { getSession, onAuthStateChange } } }));
+
+const row = (status = 'pending') => ({
+  key: 'transfer-1', fromMemberId: 'payer', toMemberId: 'receiver', amount: 10,
+  payerUserId: 'account-a', receiverUserId: 'account-b', status,
+  canReport: true, canConfirm: false,
+});
+
+describe('secure payment lifecycle', () => {
+  beforeEach(() => {
+    rpc.mockReset();
+    onAuthStateChange.mockReset();
+    getSession.mockReset();
+    getSession.mockResolvedValue({ data: { session: { user: { id: 'account-a' } } }, error: null });
+  });
+
+  afterEach(() => vi.resetModules());
+
+  it('deduplicates same-session ledger requests with the existing RPC contract', async () => {
+    const flight = deferred<{ key: string }[]>();
+    rpc.mockReturnValueOnce(flight.promise.then(data => ({ data, error: null })));
+    const { readSecureLedger } = await import('./securePayments');
+    const first = readSecureLedger('bill-1', 'account-a');
+    const second = readSecureLedger('bill-1', 'account-a');
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+    flight.resolve([row()]);
+    await expect(first).resolves.toHaveLength(1);
+    await expect(second).resolves.toHaveLength(1);
+    expect(rpc).toHaveBeenCalledWith('fairshare_get_payment_ledger', {
+      p_bill_id: 'bill-1',
+    });
+  });
+
+  it('rejects an unauthenticated or mismatched identity', async () => {
+    const { readSecureLedger } = await import('./securePayments');
+    await expect(readSecureLedger('bill-1')).rejects.toThrow('Authenticated account is required');
+    getSession.mockResolvedValueOnce({ data: { session: { user: { id: 'account-b' } } }, error: null });
+    await expect(readSecureLedger('bill-1', 'account-a')).rejects.toThrow('does not match');
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('does not repopulate cache after invalidation or let an old flight remove a new one', async () => {
+    const first = deferred<unknown[]>();
+    const second = deferred<unknown[]>();
+    rpc.mockReturnValueOnce(first.promise.then(data => ({ data, error: null })));
+    const { invalidateSecureLedger, readSecureLedger } = await import('./securePayments');
+    const oldRequest = readSecureLedger('bill-1', 'account-a');
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+    invalidateSecureLedger('bill-1');
+    rpc.mockReturnValueOnce(second.promise.then(data => ({ data, error: null })));
+    const newRequest = readSecureLedger('bill-1', 'account-a');
+    first.resolve([row('reported')]);
+    await expect(oldRequest).rejects.toThrow('invalidated');
+    second.resolve([row('confirmed')]);
+    await expect(newRequest).resolves.toMatchObject([{ status: 'confirmed' }]);
+    const cached = await readSecureLedger('bill-1', 'account-a');
+    expect(cached[0].status).toBe('confirmed');
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('isolates logout and login with the same account identity', async () => {
+    const first = deferred<unknown[]>();
+    rpc.mockReturnValueOnce(first.promise.then(data => ({ data, error: null })));
+    const { readSecureLedger } = await import('./securePayments');
+    const request = readSecureLedger('bill-1', 'account-a');
+    first.resolve([row()]);
+    await request;
+    const callback = onAuthStateChange.mock.calls[0][0];
+    callback('SIGNED_OUT', null);
+    callback('SIGNED_IN', { user: { id: 'account-a' } });
+    rpc.mockReturnValueOnce(Promise.resolve({ data: [row('confirmed')], error: null }));
+    await expect(readSecureLedger('bill-1', 'account-a')).resolves.toMatchObject([{ status: 'confirmed' }]);
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('serializes duplicate mutations and invalidates only after RPC acknowledgement', async () => {
+    const mutation = deferred<unknown>();
+    rpc.mockReturnValueOnce(mutation.promise.then(data => ({ data, error: null })));
+    const { writeSecurePayment } = await import('./securePayments');
+    const first = writeSecurePayment('bill-1', 'transfer-1', 'confirm', 'account-a');
+    await expect(writeSecurePayment('bill-1', 'transfer-1', 'undo_confirmation', 'account-a')).rejects.toThrow('already in progress');
+    expect(rpc).toHaveBeenCalledTimes(1);
+    mutation.resolve(row('confirmed'));
+    await expect(first).resolves.toBeUndefined();
+  });
+
+  it('checks identity even on a cache hit', async () => {
+    rpc.mockResolvedValueOnce({ data: [row()], error: null });
+    const { readSecureLedger } = await import('./securePayments');
+    await readSecureLedger('bill-1', 'account-a');
+    getSession.mockResolvedValue({ data: { session: { user: { id: 'account-b' } } }, error: null });
+    await expect(readSecureLedger('bill-1', 'account-a')).rejects.toThrow('does not match');
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry uncertain mutation outcomes', async () => {
+    rpc.mockRejectedValueOnce(new Error('network timeout'));
+    const { writeSecurePayment } = await import('./securePayments');
+    await expect(writeSecurePayment('bill-1', 'transfer-1', 'confirm', 'account-a')).rejects.toThrow('network timeout');
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+});

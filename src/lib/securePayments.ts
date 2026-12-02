@@ -28,58 +28,78 @@ const statuses: PaymentStatus[] = [
   'pending', 'reported', 'confirmed', 'legacy_locked'
 ];
 
-const pendingLedgerRequests = new Map<string, Promise<SecureTransfer[]>>();
+type LedgerFlight = { promise: Promise<SecureTransfer[]> };
+const pendingLedgerRequests = new Map<string, LedgerFlight>();
 const recentLedgers = new Map<string, { rows: SecureTransfer[]; expiresAt: number }>();
-const ledgerCacheKey = (billId: string, accountId?: string): string =>
-  accountId ? `${accountId}:${billId}` : `unscoped:${billId}`;
+const ledgerCacheKey = (billId: string, accountId: string): string => JSON.stringify([accountId, billId]);
+const billRevisions = new Map<string, number>();
+let sessionEpoch = 0;
+let sessionAccount: string | null = null;
+const sessionListeners = new Set<() => void>();
+export const getPaymentSessionEpoch = () => sessionEpoch;
+export function subscribePaymentSession(listener: () => void) {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
+}
+
+if (supabase) {
+  supabase.auth.onAuthStateChange((event, session) => {
+    const next = session?.user.id ?? null;
+    if (event !== 'SIGNED_OUT' && next === sessionAccount) return;
+    sessionAccount = next;
+    sessionEpoch++;
+    pendingLedgerRequests.clear();
+    recentLedgers.clear();
+    billRevisions.clear();
+    sessionListeners.forEach(listener => listener());
+  });
+}
 
 export function invalidateSecureLedger(billId: string): void {
-  // Invalidate all account-scoped entries on a real payment change.
-  for (const key of pendingLedgerRequests.keys()) {
-    if (key.endsWith(`:${billId}`)) pendingLedgerRequests.delete(key);
-  }
-  for (const key of recentLedgers.keys()) {
-    if (key.endsWith(`:${billId}`)) recentLedgers.delete(key);
+  billRevisions.set(billId, (billRevisions.get(billId) ?? 0) + 1);
+  for (const key of new Set([...pendingLedgerRequests.keys(), ...recentLedgers.keys()])) {
+    if (JSON.parse(key)[1] !== billId) continue;
+    recentLedgers.delete(key);
+    pendingLedgerRequests.delete(key);
   }
 }
 
-export function readSecureLedger(
-  billId: string, accountId?: string
-): Promise<SecureTransfer[]> {
+async function verifySession(accountId: string, epoch: number) {
+  if (!supabase) throw new Error('Supabase unavailable');
+  const { data, error } = await supabase.auth.getSession();
+  if (error || data.session?.user.id !== accountId || epoch !== sessionEpoch) {
+    throw new Error('Authenticated account does not match the active session');
+  }
+}
+
+export async function readSecureLedger(billId: string, accountId?: string): Promise<SecureTransfer[]> {
+  if (!accountId?.trim()) throw new Error('Authenticated account is required');
+  const epoch = sessionEpoch;
+  const revision = billRevisions.get(billId) ?? 0;
+  await verifySession(accountId, epoch);
+  if (revision !== (billRevisions.get(billId) ?? 0)) throw new Error('Ledger request was invalidated');
   const key = ledgerCacheKey(billId, accountId);
   const existing = pendingLedgerRequests.get(key);
-  if (existing) return existing;
-
-  const cached = accountId ? recentLedgers.get(key) : undefined;
-  if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.rows);
+  if (existing) return existing.promise;
+  const cached = recentLedgers.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.rows;
   recentLedgers.delete(key);
-
-  // A short cache for successful reads only; 403 errors are never cached.
-  const promise = fetchSecureLedger(billId).then(rows => {
-    if (accountId) recentLedgers.set(key, { rows, expiresAt: Date.now() + 5_000 });
-    if (recentLedgers.size > 100) recentLedgers.clear();
+  const flight: LedgerFlight = { promise: fetchSecureLedger(billId).then(async rows => {
+    await verifySession(accountId, epoch);
+    if (pendingLedgerRequests.get(key) !== flight) throw new Error('Ledger request was invalidated');
+    recentLedgers.set(key, { rows, expiresAt: Date.now() + 5_000 });
     return rows;
-  });
-  pendingLedgerRequests.set(key, promise);
-
-  void promise.finally(() => {
-    if (pendingLedgerRequests.get(key) === promise) {
-      pendingLedgerRequests.delete(key);
-    }
+  }) };
+  pendingLedgerRequests.set(key, flight);
+  void flight.promise.finally(() => {
+    if (pendingLedgerRequests.get(key) === flight) pendingLedgerRequests.delete(key);
   }).catch(() => {});
-
-  return promise;
+  return flight.promise;
 }
 
-async function fetchSecureLedger(
-  billId: string
-): Promise<SecureTransfer[]> {
+async function fetchSecureLedger(billId: string): Promise<SecureTransfer[]> {
   if (!supabase) throw new Error('Supabase unavailable');
-
-  const { data, error } = await supabase.rpc(
-    'fairshare_get_payment_ledger',
-    { p_bill_id: billId }
-  );
+  const { data, error } = await supabase.rpc('fairshare_get_payment_ledger', { p_bill_id: billId });
 
   if (error) throw error;
   if (!Array.isArray(data)) {
@@ -120,33 +140,36 @@ async function fetchSecureLedger(
   });
 }
 
+// Keep a lock until transport settles, even across a session transition.
+const paymentLocks = new Set<string>();
+
 export async function writeSecurePayment(
   billId: string,
   transferKey: string,
-  action: PaymentAction
+  action: PaymentAction,
+  accountId?: string,
 ): Promise<void> {
   if (!supabase) throw new Error('Supabase unavailable');
-
-  const { data, error } = await supabase.rpc(
-    'fairshare_set_payment_status',
-    {
-      p_bill_id: billId,
-      p_transfer_key: transferKey,
-      p_action: action,
+  if (!accountId?.trim()) throw new Error('Authenticated account is required');
+  const epoch = sessionEpoch;
+  const key = JSON.stringify([accountId, billId, transferKey]);
+  if (paymentLocks.has(key)) throw new Error('Payment operation already in progress');
+  paymentLocks.add(key);
+  try {
+    await verifySession(accountId, epoch);
+    const { data, error } = await supabase.rpc('fairshare_set_payment_status', {
+      p_bill_id: billId, p_transfer_key: transferKey, p_action: action,
+    });
+    if (error) throw error;
+    const result = data as Record<string, unknown> | null;
+    const allowed = action === 'report' ? ['reported', 'confirmed'] :
+      action === 'cancel_report' ? ['pending'] : action === 'confirm' ? ['confirmed'] : ['reported', 'pending'];
+    if (result?.key !== transferKey || !allowed.includes(String(result.status))) {
+      throw new Error('Invalid payment acknowledgement');
     }
-  );
-
-  if (error) throw error;
-  invalidateSecureLedger(billId);
-
-  const result = data as Record<string, unknown> | null;
-
-  if (
-    result?.key !== transferKey ||
-    !['pending', 'reported', 'confirmed'].includes(
-      String(result.status)
-    )
-  ) {
-    throw new Error('Invalid payment acknowledgement');
+    await verifySession(accountId, epoch);
+  } finally {
+    if (epoch === sessionEpoch) invalidateSecureLedger(billId);
+    paymentLocks.delete(key);
   }
 }

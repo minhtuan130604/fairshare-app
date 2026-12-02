@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, CheckCheck, RefreshCw, ShieldCheck } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { SecurePaymentDetails } from './SecurePaymentDetails';
@@ -7,6 +7,8 @@ import { formatCurrency } from '../../utils/formatters';
 import type { BillSession } from '../../types/bill';
 import {
   invalidateSecureLedger,
+  getPaymentSessionEpoch,
+  subscribePaymentSession,
   readSecureLedger,
   writeSecurePayment,
   type SecureTransfer,
@@ -104,104 +106,131 @@ function TransferAvatar({ name, image, color }: {
   );
 }
 
-export function SecureDebtSettlementPanel({
-  bill, locale, profileLookup = {}
-}: Props) {
+// Desktop and mobile panels share one transport subscription per bill/session.
+type PaymentChannel = ReturnType<NonNullable<typeof supabase>['channel']>;
+type PaymentSubscription = {
+  channel: PaymentChannel;
+  listeners: Set<() => void>;
+  timer: ReturnType<typeof setTimeout> | null;
+  active: boolean;
+};
+const paymentSubscriptions = new Map<string, PaymentSubscription>();
+function subscribeToPaymentHints(billId: string, epoch: number, listener: () => void) {
+  const client = supabase;
+  if (!client) return null;
+  const key = JSON.stringify([epoch, billId]);
+  let entry = paymentSubscriptions.get(key);
+  if (!entry) {
+    const channel = client.channel(`fairshare-payment-${billId}`);
+    const created: PaymentSubscription = { channel, listeners: new Set(), timer: null, active: true };
+    paymentSubscriptions.set(key, created);
+    entry = created;
+    channel.on('broadcast', { event: 'payment_status_changed' }, ({ payload }) => {
+      if (!created.active || getPaymentSessionEpoch() !== epoch || payload?.billId !== billId || created.timer !== null) return;
+      created.timer = setTimeout(() => {
+        created.timer = null;
+        if (!created.active || getPaymentSessionEpoch() !== epoch) return;
+        invalidateSecureLedger(billId);
+        created.listeners.forEach(callback => callback());
+      }, 280);
+    }).subscribe();
+  }
+  const owned = entry;
+  owned.listeners.add(listener);
+  return { channel: owned.channel, release: () => {
+    owned.listeners.delete(listener);
+    if (owned.listeners.size) return;
+    owned.active = false;
+    if (owned.timer !== null) clearTimeout(owned.timer);
+    if (paymentSubscriptions.get(key) === owned) paymentSubscriptions.delete(key);
+    void client.removeChannel(owned.channel);
+  } };
+}
+
+export function SecureDebtSettlementPanel(props: Props) {
+  const viewerUserId = useAuthStore(s => s.user?.id ?? null);
+  const epoch = useSyncExternalStore(subscribePaymentSession, getPaymentSessionEpoch);
+  return <PaymentPanel key={JSON.stringify([viewerUserId, props.bill.id, epoch])}
+    {...props} viewerUserId={viewerUserId} epoch={epoch} />;
+}
+
+function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }: Props & {
+  viewerUserId: string | null; epoch: number;
+}) {
   const tr = copy[locale] ?? copy.vi;
-  const viewerUserId = useAuthStore((s) => s.user?.id ?? null);
   const [rows, setRows] = useState<SecureTransfer[] | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
   const generation = useRef(0);
   const lastFetch = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const channelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
-  const readyRef = useRef(false);
+  const mountedRef = useRef(false);
+  const actionLock = useRef(false);
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const owns = useCallback(() => mountedRef.current &&
+    getPaymentSessionEpoch() === epoch &&
+    (useAuthStore.getState().user?.id ?? null) === viewerUserId, [epoch, viewerUserId]);
 
   const refresh = useCallback(async (force = false) => {
+    if (!owns()) return;
+    if (!viewerUserId) { setRows(null); setLoading(false); return; }
     if (!force && Date.now() - lastFetch.current < 650) return;
     lastFetch.current = Date.now();
-
     const id = ++generation.current;
+    const valid = () => owns() && id === generation.current;
     setLoading(true);
-    if (force) setError('');
-
+    setError('');
     try {
-      const result = await readSecureLedger(bill.id, viewerUserId ?? undefined);
-      if (id === generation.current) {
-        setRows(result);
-      }
+      const result = await readSecureLedger(bill.id, viewerUserId);
+      if (valid()) setRows(result);
     } catch (err) {
-      if (id === generation.current) {
+      if (valid()) {
         setRows(null);
-        setError(err instanceof Error ? err.message : copy[locale].error);
+        setError(err instanceof Error ? err.message : copy[localeRef.current].error);
       }
     } finally {
-      if (id === generation.current) setLoading(false);
+      if (valid()) setLoading(false);
     }
-  }, [bill.id, locale, viewerUserId]);
+  }, [bill.id, viewerUserId, owns]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void refresh(true);
-    return () => { generation.current++; };
+    return () => { mountedRef.current = false; generation.current++; };
   }, [refresh]);
 
   useEffect(() => {
-    const client = supabase;
-    if (!client) return;
-
-    readyRef.current = false;
-    const channel = client.channel(`fairshare-payment-${bill.id}`)
-      .on('broadcast', { event: 'payment_status_changed' }, ({ payload }) => {
-        if (payload?.billId !== bill.id) return;
-        if (timer.current) clearTimeout(timer.current);
-        timer.current = setTimeout(() => {
-          invalidateSecureLedger(bill.id);
-          void refresh(true);
-        }, 280);
-      })
-      .subscribe(status => {
-        readyRef.current = status === 'SUBSCRIBED';
-        if (status !== 'SUBSCRIBED' && status !== 'CLOSED') {
-          console.warn('[FairShare] Payment channel:', status);
-        }
-      });
-
-    channelRef.current = channel;
-
+    if (!viewerUserId) return;
+    const subscription = subscribeToPaymentHints(bill.id, epoch, () => {
+      if (owns()) void refresh(true);
+    });
+    if (!subscription) return;
+    channelRef.current = subscription.channel;
     return () => {
-      readyRef.current = false;
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = null;
-      if (channelRef.current === channel) channelRef.current = null;
-      void client.removeChannel(channel);
+      channelRef.current = null;
+      subscription.release();
     };
-  }, [bill.id, refresh]);
+  }, [bill.id, viewerUserId, epoch, refresh, owns]);
 
-  // fairshare-realtime-recovery-2h
   useEffect(() => {
     let lastCheck = Date.now();
-
     const onResume = () => {
-      if (document.visibilityState !== 'visible') return;
-
+      if (!owns() || document.visibilityState !== 'visible') return;
       const now = Date.now();
       if (now - Math.max(lastCheck, lastFetch.current) < 60_000) return;
-
       lastCheck = now;
       invalidateSecureLedger(bill.id);
       void refresh(true);
     };
-
     window.addEventListener('focus', onResume);
     document.addEventListener('visibilitychange', onResume);
-
     return () => {
       window.removeEventListener('focus', onResume);
       document.removeEventListener('visibilitychange', onResume);
     };
-  }, [bill.id, refresh]);
+  }, [bill.id, refresh, owns]);
   const members = [...(bill.members ?? []), ...(bill.timelineMembers ?? [])];
 
   const identity = (memberId: string) => {
@@ -220,40 +249,37 @@ export function SecureDebtSettlementPanel({
   };
 
   async function act(row: SecureTransfer, action: PaymentAction) {
-    if (acting || loading) return;
+    if (actionLock.current || loading || !viewerUserId || !owns()) return;
+    actionLock.current = true;
     setActing(true);
     setError('');
-
+    const channel = channelRef.current;
+    let failure = '';
     try {
-      await writeSecurePayment(bill.id, row.key, action);
-
-      invalidateSecureLedger(bill.id);
-
-      if (channelRef.current) {
-        try {
-          const delivery = await channelRef.current.send({
-            type: 'broadcast',
-            event: 'payment_status_changed',
-            payload: { billId: bill.id },
-          });
-          if (delivery !== 'ok') {
-            console.warn('[FairShare] Payment delivery:', delivery);
-          }
-        } catch (err) {
-          console.warn('Payment notification broadcast failed', err);
-        }
+      await writeSecurePayment(bill.id, row.key, action, viewerUserId);
+      if (!owns()) return;
+      if (channel && channelRef.current === channel) {
+        void Promise.resolve(channel.send({
+          type: 'broadcast', event: 'payment_status_changed', payload: { billId: bill.id },
+        })).catch(err => console.warn('Payment notification broadcast failed', err));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : tr.error);
+      failure = err instanceof Error ? err.message : copy[localeRef.current].error;
     } finally {
-      lastFetch.current = 0;
-      await refresh();
-      setActing(false);
+      if (owns()) {
+        await refresh(true);
+        if (owns()) {
+          if (failure) setError(failure);
+          setActing(false);
+        }
+      }
+      actionLock.current = false;
     }
   }
 
   const confirmedCount = rows?.filter(row => row.status === 'confirmed').length ?? 0;
-  const allTransfersConfirmed = !loading && !error && rows !== null && rows.length > 0 && confirmedCount === rows.length;
+  const receiverTransfersConfirmed = !loading && !error && rows !== null && rows.length > 0 &&
+    rows.every(row => row.status === 'confirmed');
   const confirmationProgress = locale === 'vi'
     ? `Đã xác nhận ${confirmedCount}/${rows?.length ?? 0} chuyển khoản`
     : locale === 'ru'
@@ -262,12 +288,12 @@ export function SecureDebtSettlementPanel({
     ? `已确认 ${confirmedCount}/${rows?.length ?? 0} 笔转账`
     : `${confirmedCount}/${rows?.length ?? 0} transfers confirmed`;
   const settledWords = locale === 'vi'
-    ? { title: 'Đã thanh toán xong!', subtitle: 'Tất cả chuyển khoản của hóa đơn này đã được người nhận xác nhận.' }
+    ? { title: 'Khoản chuyển đã được xác nhận!', subtitle: 'Các khoản chuyển hiển thị trong sổ thanh toán của bạn đã được xác nhận.' }
     : locale === 'ru'
-    ? { title: 'Все платежи подтверждены!', subtitle: 'Получатели подтвердили все переводы по этому счёту.' }
+    ? { title: 'Переводы подтверждены!', subtitle: 'Переводы в вашем журнале платежей подтверждены.' }
     : locale === 'zh'
-    ? { title: '全部付款已确认！', subtitle: '这张账单的所有转账均已由收款人确认。' }
-    : { title: 'All payments confirmed!', subtitle: 'Recipients have confirmed every transfer for this bill.' };
+    ? { title: '转账已确认！', subtitle: '您的付款记录中显示的转账均已确认。' }
+    : { title: 'Your transfers are confirmed!', subtitle: 'The transfers shown in your payment ledger are confirmed.' };
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-900 sm:p-5">
@@ -295,7 +321,7 @@ export function SecureDebtSettlementPanel({
         </button>
       </header>
 
-      {allTransfersConfirmed && (
+      {receiverTransfersConfirmed && (
         <div role="status" aria-live="polite" className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 dark:bg-emerald-400/10 sm:flex-nowrap">
           <span className="relative grid h-[104px] w-[104px] shrink-0 place-items-center text-emerald-700 dark:text-emerald-200" aria-hidden="true">
             <CheckCheck size={38} />
