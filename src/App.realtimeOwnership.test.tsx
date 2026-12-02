@@ -153,6 +153,67 @@ describe('P3.0C-A.1 realtime ownership', () => {
 
     expect(activeBillUpdateHandlers()).toHaveLength(1);
     expect(activeBillUpdateHandlers()[0].filter.filter).toBe(`id=eq.${bill.id}`);
+    expect(realtime.channels.flatMap(channel => channel.handlers).filter(
+      (handler: any) => handler.type === 'broadcast' &&
+        handler.filter?.event === 'transfer_confirmation_updated'
+    )).toHaveLength(0);
+  });
+
+  it('rejects legacy payment mutations in an authenticated workspace', async () => {
+    useBillStore.getState().activatePersistenceOwner(owner.id);
+    expect(useBillStore.getState().persistenceHydration).toBe('ready');
+    const bill = baselineBill({ id: 'legacy-cloud-write', user_id: owner.id,
+      transfer_confirmations: {}, settled_transfers: [] });
+    setSession(bill);
+    const before = useBillStore.getState().currentBill;
+    realtime.supabase.from.mockClear();
+    realtime.supabase.rpc.mockClear();
+    const channelsBefore = realtime.channels.length;
+
+    await useBillStore.getState().updateTransferConfirmation('a>b:100', 'payer');
+    await useBillStore.getState().updateTransferConfirmation('a>b:100', 'receiver');
+    useBillStore.getState().toggleTransferSettled('a>b:100');
+
+    expect(useBillStore.getState().currentBill).toEqual(before);
+    expect(useBillStore.getState().history).toEqual([bill]);
+    expect(realtime.supabase.from).not.toHaveBeenCalled();
+    expect(realtime.supabase.rpc).not.toHaveBeenCalled();
+    expect(realtime.channels).toHaveLength(channelsBefore);
+  });
+
+  it('keeps guest payment marks local and rejects foreign or shared bills', async () => {
+    useAuthStore.setState({ user: null, isTransitioning: false });
+    useBillStore.getState().resetSessionState();
+    localStorage.clear();
+    useBillStore.getState().activatePersistenceOwner();
+    expect(useBillStore.getState().persistenceHydration).toBe('ready');
+    const bill = baselineBill({ id: 'local-guest-payment', user_id: undefined,
+      isSharedBill: false, transfer_confirmations: {}, settled_transfers: [] });
+    applyRemoteBillUpdate(() => ({ currentBill: bill, history: [bill] }));
+    realtime.supabase.from.mockClear();
+    realtime.supabase.rpc.mockClear();
+    const channelsBefore = realtime.channels.length;
+    const key = 'a>b:100';
+    await useBillStore.getState().updateTransferConfirmation(key, 'payer');
+    expect(useBillStore.getState().currentBill?.transfer_confirmations?.[key])
+      .toEqual({ payerConfirmed: true, receiverConfirmed: false });
+    await useBillStore.getState().updateTransferConfirmation(key, 'receiver');
+    expect(useBillStore.getState().currentBill?.settled_transfers).toEqual([key]);
+    useBillStore.getState().toggleTransferSettled(key);
+    expect(useBillStore.getState().currentBill?.settled_transfers).toEqual([]);
+
+    for (const foreign of [
+      { ...bill, user_id: owner.id },
+      { ...bill, isSharedBill: true },
+    ]) {
+      applyRemoteBillUpdate(() => ({ currentBill: foreign, history: [foreign] }));
+      await useBillStore.getState().updateTransferConfirmation(key, 'payer');
+      useBillStore.getState().toggleTransferSettled(key);
+      expect(useBillStore.getState().currentBill).toEqual(foreign);
+    }
+    expect(realtime.supabase.from).not.toHaveBeenCalled();
+    expect(realtime.supabase.rpc).not.toHaveBeenCalled();
+    expect(realtime.channels).toHaveLength(channelsBefore);
   });
 
   it('applies actual App updates and rejects stale bill, logout, and unmount callbacks', async () => {

@@ -795,7 +795,12 @@ export const useBillStore = create<BillState>()(
         }
       },
 
+      // Legacy marks are local guest bookkeeping, never verified cloud payments.
       toggleTransferSettled: (transferKey: string) => {
+        const { currentBill, persistenceOwner, persistenceHydration } = get();
+        if (useAuthStore.getState().user || persistenceHydration !== 'ready' ||
+            persistenceOwner?.kind !== 'guest' || !currentBill ||
+            currentBill.user_id || currentBill.isSharedBill || !transferKey) return;
         set((state) => {
           if (!state.currentBill) return state;
           const currentSettled = Array.isArray(state.currentBill.settled_transfers)
@@ -817,16 +822,13 @@ export const useBillStore = create<BillState>()(
             history: updatedHistory,
           };
         });
-        const active = get().currentBill;
-        if (active && !active.isSharedBill) {
-          void get().saveBillToCloud(active);
-        }
       },
 
       updateTransferConfirmation: async (transferKey: string, role: 'payer' | 'receiver') => {
-        const { currentBill } = get();
-        if (!currentBill || !supabase) return;
-        const confirmationSession = saveSession;
+        const { currentBill, persistenceOwner, persistenceHydration } = get();
+        if (useAuthStore.getState().user || persistenceHydration !== 'ready' ||
+            persistenceOwner?.kind !== 'guest' || !currentBill ||
+            currentBill.user_id || currentBill.isSharedBill || !transferKey) return;
 
         const current = currentBill.transfer_confirmations?.[transferKey] ?? {
           payerConfirmed: false,
@@ -879,98 +881,6 @@ export const useBillStore = create<BillState>()(
           history: withBillInHistory(state, updatedBill),
         }));
 
-        // Broadcast trước persistence: lỗi DB/notification không được chặn realtime.
-        const broadcastChannel = supabase.channel(`bill-transfer-${currentBill.id}`);
-        try {
-          await broadcastChannel.send({
-            type: 'broadcast',
-            event: 'transfer_confirmation_updated',
-            payload: {
-              billId: currentBill.id,
-              transferKey,
-              status: isSettled ? 'CONFIRMED' : 'PENDING',
-              transfer_confirmations: updatedConfirmations,
-              settled_transfers: settledTransfers,
-            },
-          });
-        } catch (broadcastError) {
-          console.error('Lỗi phát realtime xác nhận chuyển khoản:', broadcastError);
-        } finally {
-          void supabase.removeChannel(broadcastChannel);
-        }
-
-
-        try {
-          // Lưu ngay lên Supabase
-          const { error: billUpdateError } = await supabase
-            .from('bills')
-            .update({
-              transfer_confirmations: updatedConfirmations,
-              settled_transfers: settledTransfers,
-              data: updatedBill,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', currentBill.id);
-          if (billUpdateError) throw billUpdateError;
-
-          // A successful direct UPDATE already persisted this exact revision.
-          // Do not send the identical bill again through the autosave queue.
-          // Never acknowledge an older snapshot when the bill was edited meanwhile.
-          const writerId = useAuthStore.getState().user?.id;
-          if (writerId && sessionValid(confirmationSession, writerId)) {
-            const saveKey = `${writerId}:${updatedBill.id}`;
-            const savedRevision = billSaveRevision(updatedBill);
-            const liveBill = get().currentBill;
-            if (liveBill?.id === updatedBill.id &&
-                billSaveRevision(liveBill) === savedRevision &&
-                !saveQueue.busy(saveKey)) {
-              persistedBillFingerprints.set(saveKey, savedRevision);
-              if (dirtyBills.has(saveKey) &&
-                  billSaveRevision(dirtyBills.get(saveKey)!) === savedRevision) {
-                dirtyBills.delete(saveKey);
-              }
-              billAcknowledgementRevision++;
-            }
-          }
-
-          // Bắn thông báo hoặc dọn thông báo khi người chuyển thay đổi trạng thái.
-          if (role === 'payer') {
-            const currentUser = useAuthStore.getState().user;
-            const currentProfile = useProfileStore.getState().profile;
-            const senderName = currentProfile?.display_name || currentUser?.user_metadata?.display_name || 'Bạn bè';
-            const receiverMemberId = currentBill.paidByMemberId;
-
-            if (
-              receiverMemberId &&
-              receiverMemberId !== currentUser?.id &&
-              isValidUUID(receiverMemberId)
-            ) {
-              const { error: deleteError } = await supabase
-                .from('notifications')
-                .delete()
-                .eq('user_id', receiverMemberId)
-                .eq('type', 'transfer_reported')
-                .contains('data', { billId: currentBill.id });
-              if (deleteError) throw deleteError;
-
-              if (newConfirmation.payerConfirmed) {
-                const { error: notificationError } = await supabase
-                  .from('notifications')
-                  .insert({
-                    user_id: receiverMemberId,
-                    type: 'transfer_reported',
-                    description: `${senderName} đã báo chuyển tiền cho hóa đơn "${currentBill.title || 'Hóa đơn'}".`,
-                    data: { billId: currentBill.id, transferKey },
-                    is_read: false,
-                    created_at: new Date().toISOString(),
-                  });
-                if (notificationError) throw notificationError;
-              }
-            }
-          }
-        } catch (err) {
-          console.error('Lỗi cập nhật xác nhận chuyển khoản:', err);
-        }
       },
 
       // Persist only the member_groups column; do not upsert or overwrite profile fields.

@@ -40,7 +40,12 @@ vi.mock('./store/useProfileStore', async () => {
 });
 vi.mock('./store/useBillStore', async () => {
   const { create } = await import('zustand');
-  return { captureBillHydrationGuard: () => () => true, applyRemoteBillUpdate: vi.fn(), useBillStore: create(() => ({
+    return {
+    captureBillSession: () => 0,
+    isBillSessionCurrent: () => true,
+    captureBillHydrationGuard: () => () => true,
+    applyRemoteBillUpdate: vi.fn(),
+    useBillStore: create(() => ({
     currentBill: null as BillSession | null, theme: 'light', isSyncing: false, savedGroups: [],
     addItem: boundary.addItem, updateItem: boundary.updateItem, updateExpenseItem: boundary.updateExpenseItem,
     removeItem: vi.fn(), toggleMemberOnItem: vi.fn(), assignAllMembersToItem: vi.fn(),

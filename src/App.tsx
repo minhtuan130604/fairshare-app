@@ -11,7 +11,7 @@ const SpendingAnalyticsDashboard = lazy(() => import('./components/analytics/Spe
 
 import { OnboardingGuide } from './components/layout/OnboardingGuide';
 import { EmptyBillState } from './components/layout/EmptyBillState';
-import { useBillStore, captureBillHydrationGuard, applyRemoteBillUpdate } from './store/useBillStore';
+import { useBillStore, captureBillHydrationGuard, applyRemoteBillUpdate, captureBillSession, isBillSessionCurrent } from './store/useBillStore';
 import { useAuthStore } from './store/useAuthStore';
 import { LandingPage } from './components/auth/LandingPage';
 import { AuthModal } from './components/auth/AuthModal';
@@ -106,33 +106,14 @@ function AppContent() {
   const hydrationGuardRef = useRef(captureBillHydrationGuard());
   hydrationGuardRef.current = captureBillHydrationGuard();
   useEffect(() => {
-    if (!currentBillId || !supabase) return;
+    if (!currentBillId || !userId || !supabase) return;
 
     const client = supabase;
     let active = true;
+    const session = captureBillSession();
     const channel = client
       .channel(`bill-transfer-${currentBillId}`)
-      .on(
-        'broadcast',
-        { event: 'transfer_confirmation_updated' },
-        ({ payload }: { payload: any }) => {
-          if (!active || !hydrationGuardRef.current()) return;
-          if (payload?.billId !== currentBillId) return;
-          applyRemoteBillUpdate((state) => {
-            if (!state.currentBill || state.currentBill.id !== currentBillId) return state;
-            const nextBill = {
-              ...state.currentBill,
-              transfer_confirmations: payload.transfer_confirmations ?? state.currentBill.transfer_confirmations,
-              settled_transfers: payload.settled_transfers ?? state.currentBill.settled_transfers,
-            };
-            return {
-              currentBill: nextBill,
-              history: state.history.map((bill) => bill.id === currentBillId ? nextBill : bill),
-              sharedBills: state.sharedBills.map((bill) => bill.id === currentBillId ? { ...bill, ...nextBill } : bill),
-            };
-          });
-        }
-      )
+      // Never hydrate financial state from client-originated broadcast payloads.
       .on(
         'postgres_changes',
         {
@@ -142,7 +123,8 @@ function AppContent() {
           filter: `id=eq.${currentBillId}`,
         },
         (payload: any) => {
-          if (!active || !hydrationGuardRef.current()) return;
+          if (!active || !isBillSessionCurrent(session, userId) || !hydrationGuardRef.current()) return;
+          if (payload.new?.id !== currentBillId) return;
           const raw = payload.new?.data || payload.new || {};
           const newConfirmations =
             raw.transfer_confirmations || payload.new?.transfer_confirmations;

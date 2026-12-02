@@ -500,78 +500,10 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
     return () => cancelAnimationFrame(raf);
   }, [allPaid, hasTriggeredConfetti]);
 
-  // Người chuyển tiền báo đã chuyển khoản.
-  const handlePayerReportPaid = async (
-    key: string,
-    toMember?: Member,
-    amount?: number
-  ) => {
-    if (!updateTransferConfirmation) return;
-
+  // Local guest bookkeeping only. Cloud payments use SecureDebtSettlementPanel.
+  const handlePayerReportPaid = async (key: string) => {
+    if (user || !updateTransferConfirmation) return;
     await updateTransferConfirmation(key, 'payer');
-
-    if (supabase && currentBill) {
-      try {
-        const senderName =
-          profile?.display_name ||
-          user?.user_metadata?.display_name ||
-          currentViewerMember?.name ||
-          'Bạn bè';
-
-        let targetReceiverUserId: string | null = null;
-
-        if (workspaceMode) {
-          // Recipient display data is enriched from profiles by exact ID only in this mode.
-          const identity = toMember as (Member & { userId?: string; user_id?: string }) | undefined;
-          const id = identity?.userId || identity?.user_id || identity?.id;
-          if (id && isValidUUID(id)) targetReceiverUserId = id;
-        } else if (toMember?.id && toMember.id.length > 20) {
-          targetReceiverUserId = toMember.id;
-        }
-
-        if (!workspaceMode && !targetReceiverUserId && toMember?.name) {
-          const { data: matchedProfiles } = await supabase
-            .from('profiles')
-            .select('id, display_name')
-            .ilike('display_name', `%${toMember.name.trim()}%`)
-            .limit(1);
-
-          if (matchedProfiles && matchedProfiles.length > 0) {
-            targetReceiverUserId = matchedProfiles[0].id;
-          }
-        }
-
-        if (
-          !workspaceMode && !targetReceiverUserId &&
-          (currentBill as any).user_id
-        ) {
-          targetReceiverUserId = (currentBill as any).user_id;
-        }
-
-        if (
-          targetReceiverUserId &&
-          targetReceiverUserId !== user?.id &&
-          isValidUUID(targetReceiverUserId)
-        ) {
-          await supabase.from('notifications').insert({
-            user_id: targetReceiverUserId,
-            type: 'transfer_reported',
-            description: `${senderName} đã báo chuyển tiền ${formatCurrency(
-              amount || 0,
-              (currentBill.currency as string) || 'VND'
-            )} cho hóa đơn "${currentBill.title || 'Hóa đơn'}".`,
-            data: {
-              billId: currentBill.id,
-              transferKey: key,
-            },
-            is_read: false,
-            created_at: new Date().toISOString(),
-          });
-        }
-      } catch (e) {
-        console.warn('Lỗi ghi thông báo chuyển tiền:', e);
-      }
-    }
   };
 
   if (!currentBill) return null;
@@ -1272,11 +1204,7 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
                           <button
                             type="button"
                             onClick={() =>
-                              void handlePayerReportPaid(
-                                key,
-                                to,
-                                settlement.amount
-                              )
+                              void handlePayerReportPaid(key)
                             }
                             className={`btn text-xs py-1 px-2.5 ml-auto cursor-pointer transition ${
                               confirmation.payerConfirmed
