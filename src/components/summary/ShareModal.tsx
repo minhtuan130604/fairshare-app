@@ -3,14 +3,17 @@
 
 import { Download, Check, QrCode, Smartphone, Share2, Link2, Image, FileSpreadsheet, ShieldCheck, AlertCircle } from 'lucide-react';
 import { exportBillToCsv } from '../../utils/exportCsv';
-import { useBillStore } from '../../store/useBillStore';
+import { captureBillSession, isBillSessionCurrent, useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { isValidUUID } from '../../utils/isValidUUID';
 import { calculateMemberBreakdowns, calculateSettlements, calculateBillTotals } from '../../utils/calculations';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { Modal } from '../ui/Modal';
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
+import { supabase } from '../../lib/supabase';
+import { bounded } from '../../store/saveQueue';
+import { buildPublicBillUrl, isPublicBillToken } from '../../lib/publicBillLinks';
 import { toPng } from 'html-to-image';
 import { useLocale, t } from '../../hooks/useLocale';
 import { ShareRecipientPicker } from './ShareRecipientPicker';
@@ -67,6 +70,16 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportNotice, setExportNotice] = useState('');
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkNotice, setLinkNotice] = useState('');
+  const linkRequest = useRef<object | null>(null);
+  useEffect(() => {
+    linkRequest.current = null;
+    setLinkBusy(false);
+    setLinkNotice('');
+    setCopied(false);
+    return () => { linkRequest.current = null; };
+  }, [isOpen, authUserId, currentBill?.id]);
   
   const receiptRef = useRef<HTMLDivElement>(null);
 
@@ -121,8 +134,8 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   const paymentRecipientAccountId = linkedRecipient?.userId || linkedRecipient?.user_id || (paymentRecipient?.id && isValidUUID(paymentRecipient.id) ? paymentRecipient.id : '');
   const recipientHasAccount = Boolean(paymentRecipientAccountId && isValidUUID(paymentRecipientAccountId));
   const isRecipientMyAccount = Boolean(recipientHasAccount && paymentRecipientAccountId === authUserId && accountProfile?.id === authUserId);
-  const recipientPayment = recipientHasAccount && paymentRecipient
-    ? { ...paymentRecipient, ...(isRecipientMyAccount ? {
+  const recipientPayment = isRecipientMyAccount && paymentRecipient
+    ? {
       bank_name: accountProfile?.bank_name || '',
       account_number: accountProfile?.account_number || '',
       account_holder: accountProfile?.account_holder || '',
@@ -130,8 +143,8 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       russia_bank: accountProfile?.russia_bank || '',
       russia_account_holder: accountProfile?.russia_account_holder || '',
       russia_qr_url: accountProfile?.russia_qr_url || '',
-      custom_qr_url: accountProfile?.custom_qr_url || '',
-    } : {}) }
+      custom_qr_url: '',
+    }
     : null;
   const hasVietQrAccount = Boolean(recipientPayment?.bank_name && recipientPayment?.account_number);
   const dynamicVietQrUrl = singleTransfer && hasVietQrAccount && recipientPayment
@@ -141,25 +154,48 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
     ? (hasVietQrAccount ? dynamicVietQrUrl : recipientPayment?.custom_qr_url || '')
     : recipientPayment?.russia_qr_url || recipientPayment?.custom_qr_url || '') : '';
 
-  const getShareURL = () => `${window.location.origin}/bill/${encodeURIComponent(currentBill.id)}`;
-
+  const canCreateLink = Boolean(authUserId && !currentBill.isSharedBill &&
+    (!currentBill.user_id || currentBill.user_id === authUserId));
+  const linkError = {vi: 'Không thể tạo hoặc sao chép link. Hãy kiểm tra lưu hóa đơn và thử lại.', en: 'Could not create or copy the link. Check that the bill is saved and try again.', ru: 'Не удалось создать или скопировать ссылку. Проверьте сохранение счёта и повторите попытку.', zh: '无法创建或复制链接。请检查账单是否已保存后重试。'}[locale];
   const handleShareURL = async () => {
-    if (unknownAssignments.length) return;
-    const shareUrl = getShareURL();
-    if (typeof navigator.share === 'function') {
-      try {
-        await navigator.share({ title: currentBill.title || 'FairShare', url: shareUrl });
-        return;
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') return;
-      }
-    }
+    if (!isOpen || !canCreateLink || !authUserId || !supabase ||
+        unknownAssignments.length || unknownPayers.length || linkRequest.current) return;
+    const request = {};
+    linkRequest.current = request;
+    const session = captureBillSession();
+    const valid = () => linkRequest.current === request &&
+      isBillSessionCurrent(session, authUserId) &&
+      useBillStore.getState().currentBill === currentBill;
+    setLinkBusy(true);
+    setLinkNotice('');
     try {
+      const saved = await useBillStore.getState().saveBillToCloud(currentBill);
+      if (!valid()) return;
+      if (saved.status !== 'saved') throw new Error('Bill not saved');
+      const { data: token, error } = await bounded(supabase.rpc('fairshare_create_public_bill_link', {
+        p_bill_id: currentBill.id,
+      }));
+      if (!valid()) return;
+      if (error || !isPublicBillToken(token)) throw new Error('Link unavailable');
+      const shareUrl = buildPublicBillUrl(window.location.origin, currentBill.id, token);
+      if (typeof navigator.share === 'function') {
+        try {
+          await navigator.share({ title: currentBill.title || 'FairShare', url: shareUrl });
+          return;
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+        }
+      }
+      if (!valid()) return;
       await navigator.clipboard.writeText(shareUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch (error) {
-      console.error('Failed to copy share URL:', error);
+      if (valid()) setCopied(true);
+    } catch {
+      if (valid()) setLinkNotice(linkError);
+    } finally {
+      if (linkRequest.current === request) {
+        linkRequest.current = null;
+        setLinkBusy(false);
+      }
     }
   };
 
@@ -217,9 +253,9 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       <div className="fs-share-action fs-share-link-card">
         <span className="fs-share-icon"><Link2 size={20} aria-hidden="true" /></span>
         <span className="fs-share-action-copy"><strong>{shareCopy.linkTitle}</strong><small>{shareCopy.linkHint}</small></span>
-        <button type="button" onClick={handleShareURL} disabled={unknownAssignments.length > 0} className="fs-share-link-button">
+        <button type="button" onClick={handleShareURL} disabled={!canCreateLink || linkBusy || unknownAssignments.length > 0 || unknownPayers.length > 0} className="fs-share-link-button">
           {copied ? <Check size={16} aria-hidden="true" /> : <Share2 size={16} aria-hidden="true" />}
-          <span>{copied ? t('copiedLink', locale) : shareCopy.linkAction}</span>
+          <span>{linkBusy ? t('loading', locale) : copied ? t('copiedLink', locale) : shareCopy.linkAction}</span>
         </button>
       </div>
       <div className="fs-share-section-title">{shareCopy.exportLabel}</div>
@@ -235,6 +271,7 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
           <Download size={16} aria-hidden="true" />
         </button>
       </div>
+      {linkNotice && <div className="fs-share-notice" role="status"><AlertCircle size={17} />{linkNotice}</div>}
       {exportNotice && <div className="fs-share-notice" role="status"><AlertCircle size={17} />{exportNotice}</div>}
       <div className="fs-share-privacy"><ShieldCheck size={17} aria-hidden="true" /><span>{shareCopy.privacy}</span></div>
     </div>

@@ -1,56 +1,346 @@
 // @vitest-environment happy-dom
+
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const cloud = vi.hoisted(() => ({ bill: vi.fn(), profile: vi.fn() }));
-vi.mock('../lib/supabase', () => ({ supabase: { from: (table: string) => {
-  const query: any = {};
-  for (const method of ['select', 'eq', 'in']) query[method] = vi.fn(() => query);
-  query.maybeSingle = vi.fn(() => cloud.bill());
-  query.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => (table === 'bills' ? cloud.bill() : cloud.profile()).then(resolve, reject);
-  return query;
-} } }));
-vi.mock('../store/saveQueue', () => ({ bounded: (request: PromiseLike<unknown>, timeoutMs = 5) => Promise.race([
-  Promise.resolve(request), new Promise((_, reject) => setTimeout(() => reject(new Error('bounded timeout')), timeoutMs)),
-]) }));
-vi.mock('../hooks/useLocale', () => ({ useLocale: () => ({ locale: 'en' }), t: (key: string) => key === 'public_bill_error' ? 'Unable to load bill' : key }));
-vi.mock('../utils/calculations', () => ({ calculateBillTotals: () => ({ total: 0 }), calculateMemberBreakdowns: () => [], calculateSettlements: () => [] }));
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+
 import { PublicBillPage } from './PublicBillPage';
 
-let host: HTMLDivElement;
-let root: Root;
-beforeEach(() => {
-  vi.useFakeTimers();
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  localStorage.clear();
-  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+const mocks = vi.hoisted(() => ({
+  rpc: vi.fn(),
+  from: vi.fn(),
+}));
+
+vi.mock('../lib/supabase', () => ({
+  supabase: {
+    rpc: mocks.rpc,
+    from: mocks.from,
+  },
+}));
+
+vi.mock('../hooks/useLocale', () => ({
+  useLocale: () => ({ locale: 'en' }),
+
+  t: (key: string) => {
+    const translations: Record<string, string> = {
+      loading_public_bill: 'Loading bill',
+      missing_public_bill: 'Bill unavailable',
+      public_bill_error: 'Unable to load bill',
+      home_link: 'Home',
+    };
+
+    return translations[key] ?? key;
+  },
+}));
+
+vi.mock('../store/saveQueue', () => ({
+  bounded: <T,>(request: PromiseLike<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error('bounded timeout'));
+      }, 5);
+
+      Promise.resolve(request).then(
+        (result) => {
+          clearTimeout(timer);
+          resolve(result);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    }),
+}));
+
+const BILL_ID = 'bill-1';
+const VALID_TOKEN = 'a'.repeat(64);
+const SECOND_TOKEN = 'b'.repeat(64);
+
+const LEGACY_CACHE_KEY =
+  `fairshare_public_bill_cache_${BILL_ID}`;
+
+const createPublicBill = (title = 'Authorized bill') => ({
+  id: BILL_ID,
+  title,
+  created_at: '2026-12-01T10:00:00.000Z',
+
+  data: {
+    id: BILL_ID,
+    title,
+    date: '2026-12-01T10:00:00.000Z',
+    mode: 'SINGLE',
+    currency: 'VND',
+    splitMode: 'ITEMIZED',
+    taxPercent: 0,
+    tipPercent: 0,
+    members: [],
+    timelineMembers: [],
+    items: [],
+    expenses: [],
+  },
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); });
 
-const renderPage = async () => act(async () => root.render(<PublicBillPage billId="bill-1" />));
+describe('Public bill security and read reliability', () => {
+  let host: HTMLDivElement;
+  let root: Root;
 
-describe('P3.0B.1-B public bill read reliability', () => {
-  it('shows a bounded error when bill read hangs without cached data', async () => {
-    cloud.bill.mockReturnValue(new Promise(() => undefined));
-    await renderPage();
-    await act(async () => { await vi.advanceTimersByTimeAsync(6); });
-    expect(host.textContent).toContain('Unable to load bill');
+  beforeEach(() => {
+    vi.useFakeTimers();
+
+    vi.stubGlobal(
+      'IS_REACT_ACT_ENVIRONMENT',
+      true,
+    );
+
+    mocks.rpc.mockReset();
+    mocks.from.mockReset();
+
+    mocks.from.mockImplementation(() => {
+      throw new Error(
+        'Public bill must not read database tables directly',
+      );
+    });
+
+    localStorage.clear();
+    sessionStorage.clear();
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+
+    root = createRoot(host);
   });
 
-  it('falls back to cached bill when bill read hangs', async () => {
-    localStorage.setItem('fairshare_public_bill_cache_bill-1', JSON.stringify({ bill: { id: 'bill-1', title: 'Cached bill', currency: 'VND', members: [], items: [] }, profile: null }));
-    cloud.bill.mockReturnValue(new Promise(() => undefined));
-    await renderPage();
-    await act(async () => { await vi.advanceTimersByTimeAsync(6); });
-    expect(host.textContent).toContain('Cached bill');
+  afterEach(() => {
+    if (root) {
+      act(() => root.unmount());
+    }
+
+    host?.remove();
+
+    localStorage.clear();
+    sessionStorage.clear();
+
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
-  it('completes with bounded error when public profile read hangs', async () => {
-    cloud.bill.mockResolvedValue({ data: { id: 'bill-1', title: 'Bill', currency: 'VND', members: [{ id: '11111111-1111-4111-8111-111111111111' }], items: [] }, error: null });
-    cloud.profile.mockReturnValue(new Promise(() => undefined));
+  const renderPage = async (
+    token: string = VALID_TOKEN,
+  ) => {
+    await act(async () => {
+      root.render(
+        <PublicBillPage
+          billId={BILL_ID}
+          token={token}
+        />,
+      );
+    });
+  };
+
+  const advanceTimeout = async () => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6);
+    });
+  };
+
+  it('shows a bounded error when the secure RPC hangs', async () => {
+    mocks.rpc.mockReturnValue(
+      new Promise(() => {}),
+    );
+
     await renderPage();
-    await act(async () => { await vi.advanceTimersByTimeAsync(6); });
-    expect(host.textContent).toContain('Unable to load bill');
+    await advanceTimeout();
+
+    expect(host.textContent).toContain(
+      'Unable to load bill',
+    );
+
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      'fairshare_get_public_bill',
+      {
+        p_bill_id: BILL_ID,
+        p_token: VALID_TOKEN,
+      },
+    );
+
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('never restores a legacy cached bill when the RPC times out', async () => {
+    localStorage.setItem(
+      LEGACY_CACHE_KEY,
+      JSON.stringify({
+        bill: createPublicBill('Cached private bill').data,
+        profile: {
+          account_number: 'TEST_PRIVATE_ACCOUNT',
+        },
+      }),
+    );
+
+    mocks.rpc.mockReturnValue(
+      new Promise(() => {}),
+    );
+
+    await renderPage();
+    await advanceTimeout();
+
+    expect(host.textContent).toContain(
+      'Unable to load bill',
+    );
+
+    expect(host.textContent).not.toContain(
+      'Cached private bill',
+    );
+
+    expect(host.textContent).not.toContain(
+      'TEST_PRIVATE_ACCOUNT',
+    );
+
+    expect(
+      localStorage.getItem(LEGACY_CACHE_KEY),
+    ).toBeNull();
+
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing token without sending a database request', async () => {
+    await renderPage('');
+
+    expect(host.textContent).toContain(
+      'Bill unavailable',
+    );
+
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid token without sending a database request', async () => {
+    await renderPage('invalid-token');
+
+    expect(host.textContent).toContain(
+      'Bill unavailable',
+    );
+
+    expect(mocks.rpc).not.toHaveBeenCalled();
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('shows an unavailable state when the server denies the capability', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: null,
+      error: null,
+    });
+
+    await renderPage();
+
+    expect(host.textContent).toContain(
+      'Bill unavailable',
+    );
+
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('loads an authorized bill without querying profiles or writing a legacy cache', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: createPublicBill(),
+      error: null,
+    });
+
+    await renderPage();
+
+    expect(host.textContent).toContain(
+      'Authorized bill',
+    );
+
+    expect(mocks.rpc).toHaveBeenCalledWith(
+      'fairshare_get_public_bill',
+      {
+        p_bill_id: BILL_ID,
+        p_token: VALID_TOKEN,
+      },
+    );
+
+    expect(mocks.from).not.toHaveBeenCalled();
+
+    expect(
+      localStorage.getItem(LEGACY_CACHE_KEY),
+    ).toBeNull();
+  });
+
+  it('does not display a bill returned for a different bill ID', async () => {
+    mocks.rpc.mockResolvedValue({
+      data: {
+        ...createPublicBill('Wrong bill'),
+        id: 'another-bill',
+      },
+      error: null,
+    });
+
+    await renderPage();
+
+    expect(host.textContent).toContain(
+      'Bill unavailable',
+    );
+
+    expect(host.textContent).not.toContain(
+      'Wrong bill',
+    );
+  });
+
+  it('discards the previous response after the token changes', async () => {
+    type RpcResponse = {
+      data: ReturnType<typeof createPublicBill> | null;
+      error: null;
+    };
+
+    let resolvePrevious!: (
+      response: RpcResponse,
+    ) => void;
+
+    mocks.rpc
+      .mockImplementationOnce(
+        () =>
+          new Promise<RpcResponse>((resolve) => {
+            resolvePrevious = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        data: null,
+        error: null,
+      });
+
+    await renderPage(VALID_TOKEN);
+    await renderPage(SECOND_TOKEN);
+
+    expect(host.textContent).toContain(
+      'Bill unavailable',
+    );
+
+    await act(async () => {
+      resolvePrevious({
+        data: createPublicBill('Stale private bill'),
+        error: null,
+      });
+    });
+
+    expect(host.textContent).not.toContain(
+      'Stale private bill',
+    );
+
+    expect(host.textContent).toContain(
+      'Bill unavailable',
+    );
+
+    expect(mocks.from).not.toHaveBeenCalled();
   });
 });

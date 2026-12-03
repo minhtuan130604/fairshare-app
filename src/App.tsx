@@ -44,6 +44,7 @@ import { useRealtimeBills } from './hooks/useRealtimeBills';
 import { supabase } from './lib/supabase';
 import { checkAdminAccountWithQuery, createBootstrapController } from './appInitialization';
 import { PublicBillPage } from './pages/PublicBillPage';
+import { parsePublicBillRoute } from './lib/publicBillLinks';
 
 import type { ActivePage } from './components/layout/Header';
 
@@ -234,11 +235,6 @@ function AppContent() {
     }
   }, [importBillFromURL, loadBillFromHistory, userId]);
 
-
-  const publicBillMatch = window.location.pathname.match(/^\/bill\/([^/]+)\/?$/);
-  if (publicBillMatch) {
-    return <PublicBillPage billId={decodeURIComponent(publicBillMatch[1])} />;
-  }
 
   const finishPasswordReset = () => {
     window.history.replaceState({}, '', window.location.pathname);
@@ -631,6 +627,10 @@ function AppContent() {
 }
 
 export function App() {
+  const publicRoute = parsePublicBillRoute(window.location.pathname, window.location.hash);
+  if (publicRoute) {
+    return <PublicBillPage key={`${publicRoute.billId}:${publicRoute.token}`} {...publicRoute} />;
+  }
   const legalPath = window.location.pathname.replace(/\/+$/, '');
   if (legalPath === '/privacy' || legalPath === '/terms') {
     return <LegalPage kind={legalPath === '/privacy' ? 'privacy' : 'terms'} />;
