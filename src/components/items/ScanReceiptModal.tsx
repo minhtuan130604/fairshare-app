@@ -18,6 +18,7 @@ import { useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { formatCurrency } from '../../utils/formatters';
 import { recognizeReceipt } from '../../utils/ocr';
+import { MAX_AMOUNT, MAX_ITEMS, validItem, boundedNumber, validRate } from '../../../supabase/functions/ocr-receipt/receiptValidation';
 import { parseReceipt, type ParsedReceipt, type ScannedItem } from '../../utils/receiptParser';
 import {
   RECEIPT_LANGUAGES,
@@ -157,7 +158,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     if (label.includes('Hoàn tất') || label.includes('Complete') || label.includes('Done')) return t('scanComplete', locale);
     if (label.includes('thử model') || label.includes('trying another') || label.includes('đang bận')) return t('geminiFallbackModel', locale);
     if (label.includes('bộ nhận dạng') || label.includes('Loading text recognition')) return t('loadingOcr', locale);
-    if (label.includes('chuẩn bị') || label.includes('Preparing')) return t('preparingImage', locale);
+    if (label.includes('nén ảnh') || label.includes('chuẩn bị') || label.includes('Preparing')) return t('preparingImage', locale);
     if (label.includes('AI') || label.includes('phân tích') || label.includes('Analyzing') || label.includes('Groq')) return t('analyzeReceipt', locale);
     if (label.includes('đọc') || label.includes('quét') || label.includes('Reading') || label.includes('Scanning')) return t('scanningReceipt', locale);
     return label;
@@ -402,13 +403,20 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       setEditingKey(null);
     } catch (err) {
       if (scanRequestId.current !== requestId || !liveSessionIsCurrent(session)) return;
-      console.error('[ScanReceipt] Error caught:', err);
       const errorMessage = err instanceof Error ? err.message : String(err);
       if (errorMessage.includes('DAILY_LIMIT_EXCEEDED')) {
         setError(t('ocrDailyLimitReached', locale));
       } else if (errorMessage.includes('CONCURRENT_REQUEST_BLOCKED')) {
         setError(t('ocrConcurrentRequestBlocked', locale));
 
+      } else if (errorMessage === 'INVALID_IMAGE') {
+        setError(t('invalidImage', locale));
+      } else if (errorMessage === 'OCR_AUTH_REQUIRED') {
+        setError(({ vi: 'Hãy đăng nhập bằng tài khoản đã xác minh để quét hóa đơn.', en: 'Sign in with a verified account to scan receipts.', ru: 'Войдите в подтверждённый аккаунт для сканирования.', zh: '请使用已验证的账户登录后扫描。' } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? 'Sign in to scan receipts.');
+      } else if (errorMessage === 'GROQ_TIMEOUT') {
+        setError(({ vi: 'Quét hóa đơn quá thời gian. Hãy thử lại sau ít phút.', en: 'Receipt scan timed out. Try again in a moment.', ru: 'Время распознавания истекло. Попробуйте позже.', zh: '识别超时，请稍后重试。' } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? 'Receipt scan timed out.');
+      } else if (errorMessage === 'INVALID_AI_RESPONSE') {
+        setError(({ vi: 'Kết quả AI không hợp lệ. Hãy thử ảnh rõ hơn hoặc nhập món thủ công.', en: 'The AI result is invalid. Try a clearer image or enter items manually.', ru: 'Некорректный результат ИИ. Выберите более чёткое фото или добавьте позиции вручную.', zh: 'AI 识别结果无效，请换一张清晰照片或手动添加商品。' } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? 'Invalid AI result.');
       } else if (errorMessage.includes('RATE_LIMIT_BUSY')) {
         setError(t('ocrRateLimitBusy', locale));
       } else {
@@ -425,9 +433,9 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       previous.map((draft) => (draft.key === key ? { ...draft, ...changes } : draft)),
     );
 
-  const selected = drafts.filter(
-    (draft) => draft.include && draft.name.trim() && draft.price > 0,
-  );
+  const selected = drafts.filter(draft => draft.include);
+  const validSelection = selected.length > 0 && selected.length <= MAX_ITEMS &&
+    selected.every(draft => validItem(draft.name, draft.quantity, draft.price));
   const selectedTotal = selected.reduce(
     (sum, draft) => sum + draft.price * draft.quantity,
     0,
@@ -438,6 +446,10 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     1 + Math.max(0, detectedVatRate ?? 0) / 100
       + Math.max(0, detectedServiceRate ?? 0) / 100
   );
+  const canConfirm = validSelection && validRate(detectedVatRate ?? 0) &&
+    validRate(detectedServiceRate ?? 0) &&
+    boundedNumber(selectedTotalWithFees, 0, MAX_AMOUNT);
+
   const hasTaxOrService =
     (detectedVatRate !== null && detectedVatRate > 0) ||
     (detectedServiceRate !== null && detectedServiceRate > 0);
@@ -450,6 +462,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       liveBill?.id !== session.billId || liveAccountId !== session.accountId ||
       (session.expenseId !== undefined && !liveBill.expenses?.some(expense => expense.id === session.expenseId)) ||
       isBillReadOnly(liveBill, liveAccountId)) return;
+    if (!canConfirm) return;
     confirmationRef.current = true;
 
     // 1. Cập nhật loại tiền tệ
@@ -486,7 +499,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       const item = {
         name: draft.name.trim(),
         price: draft.price,
-        quantity: Math.max(0.01, Number(draft.quantity) || 1),
+        quantity: draft.quantity,
         assignedMemberIds: [],
       };
       if (targetExpenseId) addItemToExpense(targetExpenseId, item);
@@ -518,12 +531,12 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   );
 
   const ui = ({
-    vi: { eyebrow: 'Từ hóa đơn đến chia tiền.', subtitle: 'Quét một lần. Kiểm tra từng món.', detected: 'Đã nhận diện hóa đơn', items: 'món được nhận diện', select: 'Chọn các món muốn thêm', retake: 'Quét lại', add: 'Thêm món còn thiếu', fees: 'Thuế & phí dịch vụ', confirm: 'Xác nhận món và phí', total: 'Tổng sẽ thêm', scanning: 'Đang phân tích hóa đơn bằng AI', read: 'Đang đọc hóa đơn của bạn', analyzing: 'Đang nhận diện món, số lượng và giá', working: 'Đang xử lý…', progress: 'ĐANG PHÂN TÍCH', keep: 'Hãy giữ màn hình mở', duration: 'OCR có thể mất đến 40 giây. Có thể thử lại khi quá thời gian.', detectedReceipt: 'Hóa đơn đã nhận diện' },
-    en: { eyebrow: 'From receipt to split.', subtitle: 'Scan once. Review every item.', detected: 'Receipt detected', items: 'items recognized', select: 'Select items to include', retake: 'Retake', add: 'Add missing item', fees: 'Tax & service fees', confirm: 'Confirm items & fees', total: 'Total to apply', scanning: 'Analyzing receipt with AI', read: 'Reading your receipt', analyzing: 'Identifying items, quantities and prices', working: 'Working…', progress: 'ANALYSIS IN PROGRESS', keep: 'Keep this screen open', duration: 'OCR can take up to 40 seconds. Retry if it times out.', detectedReceipt: 'Receipt detected' },
-    ru: { eyebrow: 'От чека к разделению счёта.', subtitle: 'Сканируйте и проверьте каждую позицию.', detected: 'Чек распознан', items: 'позиций распознано', select: 'Выберите нужные позиции', retake: 'Сканировать снова', add: 'Добавить позицию', fees: 'Налоги и сервисный сбор', confirm: 'Подтвердить позиции и сборы', total: 'Итого к добавлению', scanning: 'Анализ чека с ИИ', read: 'Читаем ваш чек', analyzing: 'Определяем позиции, количество и цены', working: 'Обработка…', progress: 'ИДЁТ АНАЛИЗ', keep: 'Не закрывайте экран', duration: 'Распознавание может занять до 40 секунд.', detectedReceipt: 'Чек распознан' },
-    zh: { eyebrow: '从收据到分账。', subtitle: '扫描一次，逐项核对。', detected: '收据已识别', items: '项已识别', select: '选择要添加的项目', retake: '重新扫描', add: '添加遗漏项目', fees: '税费和服务费', confirm: '确认项目和费用', total: '将添加总额', scanning: 'AI 正在分析收据', read: '正在读取收据', analyzing: '正在识别项目、数量和价格', working: '处理中…', progress: '正在分析', keep: '请保持此页面打开', duration: 'OCR 最多可能需要 40 秒。', detectedReceipt: '收据已识别' },
+    vi: { eyebrow: 'Từ hóa đơn đến chia tiền.', subtitle: 'Quét một lần. Kiểm tra từng món.', detected: 'Đã nhận diện hóa đơn', items: 'món được nhận diện', select: 'Chọn các món muốn thêm', retake: 'Quét lại', add: 'Thêm món còn thiếu', fees: 'Thuế & phí dịch vụ', confirm: 'Xác nhận món và phí', total: 'Tổng sẽ thêm', scanning: 'Đang phân tích hóa đơn bằng AI', read: 'Đang đọc hóa đơn của bạn', analyzing: 'Đang nhận diện món, số lượng và giá', working: 'Đang xử lý…', progress: 'ĐANG PHÂN TÍCH', keep: 'Hãy giữ màn hình mở', duration: 'OCR có thể mất đến 75 giây. Có thể thử lại khi quá thời gian.', detectedReceipt: 'Hóa đơn đã nhận diện' },
+    en: { eyebrow: 'From receipt to split.', subtitle: 'Scan once. Review every item.', detected: 'Receipt detected', items: 'items recognized', select: 'Select items to include', retake: 'Retake', add: 'Add missing item', fees: 'Tax & service fees', confirm: 'Confirm items & fees', total: 'Total to apply', scanning: 'Analyzing receipt with AI', read: 'Reading your receipt', analyzing: 'Identifying items, quantities and prices', working: 'Working…', progress: 'ANALYSIS IN PROGRESS', keep: 'Keep this screen open', duration: 'OCR can take up to 75 seconds. Retry if it times out.', detectedReceipt: 'Receipt detected' },
+    ru: { eyebrow: 'От чека к разделению счёта.', subtitle: 'Сканируйте и проверьте каждую позицию.', detected: 'Чек распознан', items: 'позиций распознано', select: 'Выберите нужные позиции', retake: 'Сканировать снова', add: 'Добавить позицию', fees: 'Налоги и сервисный сбор', confirm: 'Подтвердить позиции и сборы', total: 'Итого к добавлению', scanning: 'Анализ чека с ИИ', read: 'Читаем ваш чек', analyzing: 'Определяем позиции, количество и цены', working: 'Обработка…', progress: 'ИДЁТ АНАЛИЗ', keep: 'Не закрывайте экран', duration: 'Распознавание может занять до 75 секунд.', detectedReceipt: 'Чек распознан' },
+    zh: { eyebrow: '从收据到分账。', subtitle: '扫描一次，逐项核对。', detected: '收据已识别', items: '项已识别', select: '选择要添加的项目', retake: '重新扫描', add: '添加遗漏项目', fees: '税费和服务费', confirm: '确认项目和费用', total: '将添加总额', scanning: 'AI 正在分析收据', read: '正在读取收据', analyzing: '正在识别项目、数量和价格', working: '处理中…', progress: '正在分析', keep: '请保持此页面打开', duration: 'OCR 最多可能需要 75 秒。', detectedReceipt: '收据已识别' },
   } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? {
-    eyebrow: 'From receipt to split.', subtitle: 'Scan once. Review every item.', detected: 'Receipt detected', items: 'items recognized', select: 'Select items to include', retake: 'Retake', add: 'Add missing item', fees: 'Tax & service fees', confirm: 'Confirm items & fees', total: 'Total to apply', scanning: 'Analyzing receipt with AI', read: 'Reading your receipt', analyzing: 'Identifying items, quantities and prices', working: 'Working…', progress: 'ANALYSIS IN PROGRESS', keep: 'Keep this screen open', duration: 'OCR can take up to 40 seconds.', detectedReceipt: 'Receipt detected' };
+    eyebrow: 'From receipt to split.', subtitle: 'Scan once. Review every item.', detected: 'Receipt detected', items: 'items recognized', select: 'Select items to include', retake: 'Retake', add: 'Add missing item', fees: 'Tax & service fees', confirm: 'Confirm items & fees', total: 'Total to apply', scanning: 'Analyzing receipt with AI', read: 'Reading your receipt', analyzing: 'Identifying items, quantities and prices', working: 'Working…', progress: 'ANALYSIS IN PROGRESS', keep: 'Keep this screen open', duration: 'OCR can take up to 75 seconds.', detectedReceipt: 'Receipt detected' };
 
   const pickButtons = (
     <div className="scan-figma-source-switch">
@@ -555,7 +568,8 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
           : `${t('receiptPrintedTotal', locale, { amount: formatCurrency(detectedTotal, detectedCurrency) })} · ${t('reviewItemsWarning', locale)}`}
         </p>
       )}
-      <button type="button" className="scan-figma-confirm" onClick={confirm} disabled={selected.length === 0}>
+      {!canConfirm && <p className="scan-figma-total-note" role="status">{({ vi: 'Kiểm tra tên, số lượng, giá và thuế/phí của các món đã chọn.', en: 'Check the names, quantities, prices and fees of selected items.', ru: 'Проверьте названия, количество, цены и сборы выбранных позиций.', zh: '请检查所选商品的名称、数量、价格和费用。' } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? 'Check selected items and fees.'}</p>}
+      <button type="button" className="scan-figma-confirm" onClick={confirm} disabled={!canConfirm}>
         <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> {ui.confirm}
       </button>
     </div>
@@ -733,7 +747,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
                   <div className="scan-figma-edit-fields">
                     <label>{t('itemName', locale)}<input type="text" value={draft.name} onChange={(event) => patch(draft.key, { name: event.target.value })} /></label>
                     <label>{t('unitPrice', locale)}<input type="number" min="0" step="any" value={draft.price} onChange={(event) => patch(draft.key, { price: Number(event.target.value) })} /></label>
-                    <label>{t('quantity', locale)}<input type="number" min="0.01" step="any" value={draft.quantity} onChange={(event) => patch(draft.key, { quantity: Number(event.target.value) })} /></label>
+                    <label>{t('quantity', locale)}<input type="number" min="0.0001" step="any" value={draft.quantity} onChange={(event) => patch(draft.key, { quantity: Number(event.target.value) })} /></label>
                     <button type="button" className="scan-figma-delete-line" onClick={() => setDrafts(previous => previous.filter(item => item.key !== draft.key))}>
                       <Trash2 className="h-4 w-4" /> {t('removeLine', locale)}
                     </button>
