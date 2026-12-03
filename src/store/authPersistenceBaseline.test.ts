@@ -21,13 +21,13 @@ vi.mock('../lib/supabase', () => ({
     rpc: (name: string, args?: Record<string, unknown>) => {
       if (name === 'fairshare_list_history_light') return cloud.history();
       if (name === 'fairshare_save_bill') return cloud.upsert(args);
+      if (name === 'fairshare_get_friend_profiles') return cloud.friendProfiles();
       throw new Error(`Unexpected RPC: ${name}`);
     },
     from: (table: string) => {
       if (table === 'profiles') return {
         select: () => ({
           eq: () => ({ maybeSingle: () => cloud.profile() }),
-          then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) => cloud.friendProfiles().then(resolve, reject),
         }),
       };
       if (table !== 'bills') throw new Error(`Unexpected table: ${table}`);
@@ -119,10 +119,10 @@ it('late social cache response from owner A cannot populate owner B cache', asyn
   cloud.friendProfiles.mockReturnValueOnce(old.promise).mockResolvedValue({ data: [{ id: 'B' }], error: null });
   const first = getCachedFriendProfiles();
   useAuthStore.setState({ user: { ...user, id: 'B' } });
-  expect(await getCachedFriendProfiles()).toEqual([{ id: 'B' }]);
+  expect(await getCachedFriendProfiles()).toEqual([{ id: 'B', display_name: null, username: null, avatar_url: null }]);
   old.resolve({ data: [{ id: user.id }], error: null });
   expect(await first).toEqual([]);
-  expect(await getCachedFriendProfiles()).toEqual([{ id: 'B' }]);
+  expect(await getCachedFriendProfiles()).toEqual([{ id: 'B', display_name: null, username: null, avatar_url: null }]);
 });
 
 const persistedBill = baselineBill({

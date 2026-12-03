@@ -17,11 +17,6 @@ interface FriendProfile {
   email: string;
   display_name: string;
   avatar_url?: string;
-  bank_name?: string;
-  account_number?: string;
-  account_holder?: string;
-  phone_number?: string;
-  russia_bank?: string;
   friendship_id: string;
   friend_id?: string;
 }
@@ -163,14 +158,16 @@ export function GroupsPage(_props: { onBack: () => void }) {
       const idSet = new Set(ids);
       const profiles = allProfiles.filter((profile) => idSet.has(profile.id));
       const profileMap = new Map(profiles.map((p) => [p.id, p]));
-      setFriends(
-        accepted.map((x) => ({
-          ...x,
+      setFriends(accepted.map((x) => {
+        const p = profileMap.get(x.id);
+        return {
+          id: x.id,
+          email: x.email,
           friendship_id: x.friendshipId,
-          display_name: profileMap.get(x.id)?.display_name || x.email.split('@')[0],
-          ...profileMap.get(x.id),
-        }))
-      );
+          display_name: p?.display_name || x.email.split('@')[0],
+          avatar_url: p?.avatar_url ?? undefined,
+        };
+      }));
     } catch {
       if (isCurrentRequest()) setMessage(t('unableLoadFriends', locale));
     } finally {
@@ -222,11 +219,6 @@ export function GroupsPage(_props: { onBack: () => void }) {
     userId: friend.id,
     avatarColor: 'bg-emerald-500',
     avatar_url: friend.avatar_url,
-    bank_name: friend.bank_name,
-    account_number: friend.account_number,
-    account_holder: friend.account_holder,
-    phone_number: friend.phone_number,
-    russia_bank: friend.russia_bank,
   });
 
   const memberSuggestions = useMemo(() => {

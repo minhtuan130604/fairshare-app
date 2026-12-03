@@ -15,6 +15,11 @@ const auth = vi.hoisted(() => ({
   user: { id: 'owner-a', email: 'owner@example.test', user_metadata: { display_name: 'Owner' } } as { id: string; email: string; user_metadata: Record<string, string> } | null,
 }));
 
+const groupStore = vi.hoisted(() => ({
+  savedGroups: [] as Array<{ id: string; name: string; members: Array<Record<string, unknown>> }>,
+  addMemberToGroup: vi.fn<(groupId: string, member: Record<string, unknown>) => void>(),
+}));
+
 vi.mock('../lib/supabase', () => ({
   supabase: {
     from: (table: string) => {
@@ -53,8 +58,8 @@ vi.mock('../store/useAuthStore', () => {
 vi.mock('../store/useProfileStore', () => ({ useProfileStore: (selector: (state: { profile: null }) => unknown) => selector({ profile: null }) }));
 vi.mock('../store/useBillStore', () => ({
   useBillStore: () => ({
-    savedGroups: [], saveCurrentMembersAsGroup: vi.fn(), deleteGroup: vi.fn(),
-    removeMemberFromGroup: vi.fn(), addMemberToGroup: vi.fn(), updateGroupDetails: vi.fn(),
+    savedGroups: groupStore.savedGroups, saveCurrentMembersAsGroup: vi.fn(), deleteGroup: vi.fn(),
+    removeMemberFromGroup: vi.fn(), addMemberToGroup: groupStore.addMemberToGroup, updateGroupDetails: vi.fn(),
     fetchUserGroups: vi.fn(), syncError: null,
   }),
 }));
@@ -82,6 +87,8 @@ beforeEach(() => {
   cloud.request.mockResolvedValue({ data: null, error: null });
   social.friendships.mockResolvedValue([]);
   social.profiles.mockResolvedValue([]);
+  groupStore.savedGroups = [];
+  groupStore.addMemberToGroup.mockReset();
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
@@ -133,8 +140,81 @@ describe('P3.0B.1-A GroupsPage friend reliability', () => {
     expect(host.textContent).not.toContain('friend@example.test');
   });
 
+  it('adds friend identity to a saved group without copying private payment fields or changing legacy members', async () => {
+    const legacy = {
+      name: 'Legacy guest', bank_name: 'legacy-bank', account_number: 'legacy-account',
+      account_holder: 'Legacy Holder', phone_number: 'legacy-phone', custom_qr_url: 'legacy-qr',
+    };
+    groupStore.savedGroups = [{ id: 'group-1', name: 'Trip', members: [legacy] }];
+    social.friendships.mockResolvedValue([
+      { id: 'friendship-1', user_id: 'owner-a', friend_id: 'friend-1', friend_email: 'friend@example.test', status: 'accepted' },
+    ]);
+    social.profiles.mockResolvedValue([{
+      id: 'friend-1', display_name: 'Friend', username: 'friend', avatar_url: '/friend.png',
+      bank_name: 'sentinel-bank', account_number: 'sentinel-account',
+      account_holder: 'Sentinel Holder', phone_number: 'sentinel-phone',
+      russia_bank: 'sentinel-russia-bank', custom_qr_url: 'sentinel-qr', russia_qr_url: 'sentinel-russia-qr',
+    }]);
+    groupStore.addMemberToGroup.mockImplementation((groupId, member) => {
+      const group = groupStore.savedGroups.find(entry => entry.id === groupId);
+      group?.members.push(member);
+    });
+
+        await render();
+
+    const groupToggle = host.querySelector(
+      '.groups-neo__group-top'
+    );
+
+    expect(groupToggle).not.toBeNull();
+    expect(groupToggle?.textContent).toContain('Trip');
+
+    await click(groupToggle);
+
+    const memberInput =
+      host.querySelector<HTMLInputElement>(
+        '#group-member-group-1'
+      );
+
+    expect(memberInput).not.toBeNull();
+
+    await setInput(memberInput!, 'Friend');
+
+    const suggestion = Array.from(
+      host.querySelectorAll(
+        '.groups-neo__saved-suggestions button'
+      )
+    ).find(button =>
+      button.textContent?.includes('Friend')
+    );
+
+    expect(suggestion).toBeDefined();
+
+    await click(suggestion ?? null);
+
+    expect(groupStore.addMemberToGroup).toHaveBeenCalledTimes(1);
+    expect(groupStore.addMemberToGroup).toHaveBeenCalledWith('group-1', {
+      name: 'Friend',
+      userId: 'friend-1',
+      avatarColor: 'bg-emerald-500',
+      avatar_url: '/friend.png',
+    });
+        expect(groupStore.savedGroups[0].members[0]).toEqual({
+      name: 'Legacy guest',
+      bank_name: 'legacy-bank',
+      account_number: 'legacy-account',
+      account_holder: 'Legacy Holder',
+      phone_number: 'legacy-phone',
+      custom_qr_url: 'legacy-qr',
+    });
+    expect(groupStore.savedGroups[0].members[1]).not.toHaveProperty('bank_name');
+    expect(groupStore.savedGroups[0].members[1]).not.toHaveProperty('account_number');
+    expect(groupStore.savedGroups[0].members[1]).not.toHaveProperty('custom_qr_url');
+  });
+
   it('ignores a late friend load after the authenticated owner switches', async () => {
     const loading = deferred<Record<string, unknown>[]>(); social.friendships.mockReturnValue(loading.promise);
+
     await render();
     auth.user = { id: 'owner-b', email: 'b@example.test', user_metadata: { display_name: 'B' } };
     loading.resolve([{ id: 'late', user_id: 'friend', friend_id: 'owner-a', friend_email: 'friend@example.test', status: 'accepted' }]);

@@ -88,8 +88,13 @@ export function SpendingAnalyticsDashboard() {
         if (data) {
           const map: Record<string, { display_name?: string; avatar_url?: string }> = {};
           data.forEach((p) => {
-            if (p.id) map[p.id] = p;
-            if (p.display_name) map[normalizeString(p.display_name)] = p;
+            const identity = {
+              id: p.id,
+              display_name: p.display_name ?? undefined,
+              avatar_url: p.avatar_url ?? undefined,
+            };
+            if (identity.id) map[identity.id] = identity;
+            if (identity.display_name) map[normalizeString(identity.display_name)] = identity;
           });
           setProfilesMap(map);
         }

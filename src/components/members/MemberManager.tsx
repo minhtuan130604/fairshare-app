@@ -26,14 +26,7 @@ interface CloudProfileCandidate {
   username?: string;
 
   avatar_url?: string;
-  bank_name?: string;
-  account_number?: string;
-  accountHolder?: string;
-  phone_number?: string;
-  russia_bank?: string;
-  custom_qr_url?: string;
-  russia_account_holder?: string;
-  russia_qr_url?: string;
+
 }
 
 interface MemberManagerProps {
@@ -79,6 +72,7 @@ export function MemberManager({ mobilePresentation = false, desktopPresentation 
   useEffect(() => {
     let active = true;
     async function fetchAndSyncProfiles() {
+      setCloudFriends([]);
       if (!user || !supabase) return;
       try {
         // Autocomplete is reserved for accepted friends only. The public
@@ -102,14 +96,6 @@ export function MemberManager({ mobilePresentation = false, desktopPresentation 
             name: p.display_name?.trim() || ({ vi: 'Người dùng', en: 'Account', ru: 'Пользователь', zh: '用户' } as const)[locale],
             username: p.username || '',
             avatar_url: p.avatar_url || '',
-            bank_name: p.bank_name || '',
-            account_number: p.account_number || '',
-            accountHolder: p.account_holder || '',
-            phone_number: p.phone_number || '',
-            russia_bank: p.russia_bank || '',
-            custom_qr_url: p.custom_qr_url || '',
-            russia_account_holder: p.russia_account_holder || '',
-            russia_qr_url: p.russia_qr_url || '',
           }));
 
         setCloudFriends(candidates);
@@ -182,14 +168,6 @@ export function MemberManager({ mobilePresentation = false, desktopPresentation 
       userId: f.id,
       avatarColor: 'bg-emerald-500',
       avatar_url: f.avatar_url,
-      bank_name: f.bank_name,
-      account_number: f.account_number,
-      account_holder: f.accountHolder || '',
-      phone_number: f.phone_number,
-      russia_account_holder: f.russia_account_holder || '',
-      russia_qr_url: f.russia_qr_url || '',
-      russia_bank: f.russia_bank || '',
-      custom_qr_url: f.custom_qr_url || '',
       bankInfo: '',
     }));
 
@@ -224,14 +202,6 @@ export function MemberManager({ mobilePresentation = false, desktopPresentation 
     useBillStore.getState().updateMember(added.id, {
       userId: candidate.id,
       avatar_url: candidate.avatar_url || '',
-      bank_name: candidate.bank_name || '',
-      account_number: candidate.account_number || '',
-      account_holder: candidate.accountHolder || '',
-      phone_number: candidate.phone_number || '',
-      russia_bank: candidate.russia_bank || '',
-      russia_account_holder: candidate.russia_account_holder || '',
-      russia_qr_url: candidate.russia_qr_url || '',
-      custom_qr_url: candidate.custom_qr_url || '',
     });
     setNewMemberName('');
   };
@@ -695,10 +665,6 @@ export function MemberManager({ mobilePresentation = false, desktopPresentation 
                               useBillStore.getState().updateMember(member.id, {
                                 userId: candidate.id,
                                 avatar_url: candidate.avatar_url || member.avatar_url,
-                                bank_name: candidate.bank_name || '', account_number: candidate.account_number || '',
-                                account_holder: candidate.accountHolder || '', phone_number: candidate.phone_number || '',
-                                russia_bank: candidate.russia_bank || '', russia_account_holder: candidate.russia_account_holder || '',
-                                russia_qr_url: candidate.russia_qr_url || '', custom_qr_url: candidate.custom_qr_url || '',
                               });
                               setLinkingMemberId(null);
                               showFeedback(locale === 'ru' ? 'Аккаунт связан' : locale === 'vi' ? 'Đã liên kết tài khoản' : locale === 'zh' ? '账号已关联' : 'Account linked');

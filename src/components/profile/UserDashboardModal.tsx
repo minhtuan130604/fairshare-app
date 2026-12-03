@@ -1,7 +1,7 @@
 import { getCachedFriendProfiles, getCachedFriendships, invalidateSocialCache } from '../../lib/socialCache';
 
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   X,
   History,
@@ -53,13 +53,6 @@ export interface FriendProfile {
   email: string;
   display_name: string;
   avatar_url?: string;
-  bank_name?: string;
-  account_number?: string;
-  account_holder?: string;
-  phone_number?: string;
-  russia_bank?: string;
-  russia_account_holder?: string;
-  russia_qr_url?: string;
   friendship_id: string;
 }
 
@@ -111,6 +104,7 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
   // Friends & Groups States
   const [friendEmailInput, setFriendEmailInput] = useState('');
   const [friendsList, setFriendsList] = useState<FriendProfile[]>([]);
+  const friendsLoadGeneration = useRef(0);
   const [pendingRequests, setPendingRequests] = useState<{ id: string; email: string }[]>([]);
   const [isLoadingFriends, setIsLoadingFriends] = useState(false);
   const [isSendingRequest, setIsSendingRequest] = useState(false);
@@ -118,6 +112,11 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
 
   // Tải danh sách bạn bè kèm Profile đầy đủ
   const loadFriendshipsAndProfiles = useCallback(async () => {
+    const requestedUserId = user?.id;
+    const generation = ++friendsLoadGeneration.current;
+    const isCurrentRequest = () => friendsLoadGeneration.current === generation && useAuthStore.getState().user?.id === requestedUserId;
+    setFriendsList([]);
+    setPendingRequests([]);
     if (!user || !supabase) return;
     setIsLoadingFriends(true);
     try {
@@ -142,12 +141,14 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
         }
       }
 
+      if (!isCurrentRequest()) return;
       setPendingRequests(pending);
 
       // Lấy Profile thật của bạn bè
       const validIds = acceptedTargetIds.map((item) => item.id).filter(Boolean);
       if (validIds.length > 0) {
         const allProfiles = await getCachedFriendProfiles();
+        if (!isCurrentRequest()) return;
         const validIdSet = new Set(validIds);
         const profileMap = new Map(allProfiles.filter((profile) => validIdSet.has(profile.id)).map((p) => [p.id, p]));
 
@@ -160,22 +161,18 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
             id: item.id,
             email: item.email,
             display_name: p?.display_name || item.email.split('@')[0],
-            avatar_url: p?.avatar_url,
-            bank_name: p?.bank_name,
-            account_number: p?.account_number,
-            phone_number: p?.phone_number,
-            russia_bank: p?.russia_bank,
+            avatar_url: p?.avatar_url ?? undefined,
             friendship_id: item.friendshipId,
           };
         });
         setFriendsList(combinedFriends);
       } else {
-        setFriendsList([]);
+        if (isCurrentRequest()) setFriendsList([]);
       }
     } catch (err) {
-      console.error('Error fetching friends:', err);
+      if (isCurrentRequest()) console.error('Error fetching friends:', err);
     } finally {
-      setIsLoadingFriends(false);
+      if (isCurrentRequest()) setIsLoadingFriends(false);
     }
   }, [user]);
 
@@ -311,10 +308,7 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
       name: friend.display_name,
       avatarColor: 'bg-emerald-500',
       avatar_url: friend.avatar_url,
-      bank_name: friend.bank_name,
-      account_number: friend.account_number,
-      phone_number: friend.phone_number,
-      russia_bank: friend.russia_bank,
+      userId: friend.id,
     };
     addMemberToGroup(group.id, newMember);
     setAccountMessage(
