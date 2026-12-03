@@ -436,6 +436,33 @@ describe('P3.0B.1-B notification read reliability', () => {
     expect(notifications.every(row => row.description.includes('Verified sender'))).toBe(true);
   });
 
+  it('deduplicates stored and derived share/reply events during full and forced refreshes', async () => {
+    const sender = '11111111-1111-4111-8111-111111111111';
+    const stored = [
+      { id: 'stored-share', type: 'bill_shared', data: { shareId: 'share', billId: 'bill' }, is_read: true },
+      { id: 'stored-reply', type: 'support_reply', data: { messageId: 'message' }, is_read: false },
+      { id: 'transfer', type: 'transfer_reported', data: { billId: 'bill' }, is_read: false },
+    ];
+    cloud.terminal.mockImplementation((table: string) => Promise.resolve({
+      error: null,
+      data: table === 'bill_shares' ? [{ id: 'share', sender_id: sender, bill: { id: 'bill', title: 'Trip' } }]
+        : table === 'support_messages' ? [{ id: 'message', admin_reply: 'Reply' }]
+        : table === 'notifications' ? stored : [],
+    }));
+    cloud.identities.mockResolvedValue([{ id: sender, display_name: 'Verified sender' }]);
+    await useNotificationStore.getState().fetchNotifications(true);
+    const check = () => {
+      const notifications = useNotificationStore.getState().notifications;
+      expect(notifications).toHaveLength(3);
+      expect(notifications).toContainEqual(expect.objectContaining({ id: 'bill_shared:share', isRead: true }));
+      expect(notifications).toContainEqual(expect.objectContaining({ id: 'support_reply:message' }));
+      expect(notifications).toContainEqual(expect.objectContaining({ id: 'transfer' }));
+    };
+    check();
+    await useNotificationStore.getState().fetchNotifications(true);
+    check();
+  });
+
   it('keeps notifications with neutral names after identity failure and retries enrichment', async () => {
     const sender = '11111111-1111-4111-8111-111111111111';
     cloud.terminal.mockImplementation((table: string) => Promise.resolve({

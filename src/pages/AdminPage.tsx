@@ -127,29 +127,15 @@ export function AdminPage() {
     if (!supabase || !defaultTranslation.title.trim() || !defaultTranslation.description.trim()) return;
     setSendingBroadcast(true);
     try {
-      const { data, error } = await supabase.rpc('get_admin_users_list');
-      if (error) throw error;
-      const rows = (data ?? []) as Array<Record<string, unknown>>;
       const i18n = Object.fromEntries(
         (['vi', 'en', 'ru', 'zh'] as const).map((language) => [language, {
           title: broadcastTranslations[language].title.trim() || defaultTranslation.title.trim(),
           description: broadcastTranslations[language].description.trim() || defaultTranslation.description.trim(),
         }]),
       );
-      const notifications = rows
-        .map((row) => String(row.id ?? row.user_id ?? ''))
-        .filter(Boolean)
-        .map((userId) => ({
-          user_id: userId,
-          type: 'system_announcement',
-          title: defaultTranslation.title.trim(),
-          description: defaultTranslation.description.trim(),
-          data: { i18n },
-          is_read: false,
-        }));
-      if (!notifications.length) throw new Error(t('adminNoRecipients', locale));
-      const result = await supabase.from('notifications').insert(notifications);
-      if (result.error) throw result.error;
+      const { data, error } = await supabase.rpc('fairshare_admin_broadcast', { p_i18n: i18n });
+      if (error) throw error;
+      if (typeof data !== 'number' || !Number.isInteger(data) || data < 1) throw new Error(t('adminNoRecipients', locale));
       setBroadcastMessage(t('adminBroadcastSuccess', locale));
       setBroadcastTranslations({ vi: { title: '', description: '' }, en: { title: '', description: '' }, ru: { title: '', description: '' }, zh: { title: '', description: '' } });
       setBroadcastLocale('vi');
@@ -280,18 +266,6 @@ export function AdminPage() {
         .eq('id', msg.id);
 
       if (updateError) throw updateError;
-
-      if (msg.user_id) {
-        await supabase.from('notifications').insert({
-          user_id: msg.user_id,
-          type: 'support_reply',
-          title: 'Phản hồi tới Quản trị viên',
-          description: `Admin đã trả lời yêu cầu "${msg.message.slice(0, 35)}...": ${text}`,
-          is_read: false,
-          data: { messageId: msg.id },
-          created_at: now,
-        });
-      }
 
       setMessages((prev) =>
         prev.map((item) =>

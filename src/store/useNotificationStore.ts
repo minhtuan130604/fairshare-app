@@ -22,6 +22,27 @@ export interface AppNotification {
   };
 }
 
+// Preserve stable synthetic IDs across full and realtime-only refreshes.
+// A persisted share/reply for the same event must not produce a second badge.
+function mergeNotifications(system: AppNotification[], derived: AppNotification[]): AppNotification[] {
+  const byId = new Map(derived.map(row => [row.id, row]));
+  const unmatched: AppNotification[] = [];
+  for (const row of system) {
+    const reference = row.type === 'bill_shared' ? row.data?.shareId
+      : row.type === 'support_reply' ? row.data?.messageId : undefined;
+    const key = typeof reference === 'string' && reference ? `${row.type}:${reference}` : '';
+    const existing = byId.get(key);
+    if (existing) {
+      byId.set(key, { ...existing, isRead: existing.isRead || row.isRead });
+    } else {
+      unmatched.push(row);
+    }
+  }
+  return [...unmatched, ...byId.values()].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+}
+
 interface NotificationState {
   notifications: AppNotification[];
   isLoading: boolean;
@@ -155,9 +176,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         }));
         const others = get().notifications.filter(item => item.id.includes(':'));
         set({
-          notifications: [...systemNotifications, ...others].sort(
-            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-          ),
+          notifications: mergeNotifications(systemNotifications, others),
           isLoading: false,
           error: null,
         });
@@ -288,9 +307,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       if (!valid()) return;
       hasFullNotificationFetch = !identityLookupFailed;
       set({
-        notifications: [...systemNotifications, ...friendNotifications, ...billNotifications, ...supportNotifications].sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-        ),
+        notifications: mergeNotifications(systemNotifications, [...friendNotifications, ...billNotifications, ...supportNotifications]),
         isLoading: false,
         error: null,
       });

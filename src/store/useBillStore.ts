@@ -716,13 +716,14 @@ export const useBillStore = create<BillState>()(
           if (!valid()) return false;
           if (upsertError) throw upsertError;
 
-          const { data: existingShares } = await bounded(supabase
+          const { data: existingShares, error: existingSharesError } = await bounded(supabase
             .from('bill_shares')
             .select('receiver_id')
             .eq('bill_id', cloudBillId)
             .eq('sender_id', user.id)
             .in('receiver_id', receiverIds));
           if (!valid()) return false;
+          if (existingSharesError) throw existingSharesError;
           const alreadySharedWith = new Set(
             (existingShares ?? []).map((row) => row.receiver_id as string)
           );
@@ -734,32 +735,12 @@ export const useBillStore = create<BillState>()(
               receiver_id: receiverId,
             }));
           if (newShares.length > 0) {
-            const { data: insertedShares, error: shareInsertError } = await bounded(supabase
+            // The database share trigger creates the notification atomically.
+            const { error: shareInsertError } = await bounded(supabase
               .from('bill_shares')
-              .insert(newShares)
-              .select('id, receiver_id'));
-          if (!valid()) return false;
+              .insert(newShares));
+            if (!valid()) return false;
             if (shareInsertError) throw shareInsertError;
-
-            const senderName =
-              useProfileStore.getState().profile?.display_name ||
-              user.user_metadata?.display_name ||
-              'Bạn bè';
-            const notifications = (insertedShares ?? []).map((share) => ({
-              user_id: share.receiver_id,
-              type: 'bill_shared',
-              description: `${senderName} đã chia sẻ hóa đơn "${billToStore.title || 'Hóa đơn'}" với bạn.`,
-              data: { billId: cloudBillId, shareId: share.id },
-              is_read: false,
-              created_at: new Date().toISOString(),
-            }));
-            if (notifications.length > 0) {
-              const { error: notificationError } = await bounded(supabase
-                .from('notifications')
-                .insert(notifications));
-          if (!valid()) return false;
-              if (notificationError) throw notificationError;
-            }
           }
           set({ isSyncing: false, syncError: null });
           return true;
