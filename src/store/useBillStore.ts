@@ -6,6 +6,7 @@ import { getAccountIdentities } from '../lib/accountIdentity';
 import { useAuthStore } from './useAuthStore';
 import { SaveQueue, bounded } from './saveQueue';
 import { isValidUUID } from '../utils/isValidUUID';
+import { copyMemberForNewSnapshot } from '../utils/paymentSnapshots';
 import { readDefaultCurrency } from '../utils/currencyPreference';
 import { rememberLocalBillWrite } from '../utils/realtimeBillSnapshot';
 import { calculateBillTotals } from '../utils/calculations';
@@ -153,14 +154,6 @@ const getCurrentUserMember = (): Member => {
     name: defaultMemberName,
     avatarColor: AVATAR_COLORS[0],
     avatar_url: profile?.avatar_url || '',
-    bank_name: profile?.bank_name || '',
-    account_number: profile?.account_number || '',
-    account_holder: profile?.account_holder || '',
-    phone_number: profile?.phone_number || '',
-    russia_bank: profile?.russia_bank || '',
-    custom_qr_url: profile?.custom_qr_url || '',
-    russia_account_holder: profile?.russia_account_holder || '',
-    russia_qr_url: profile?.russia_qr_url || '',
   };
 };
 
@@ -618,7 +611,7 @@ export const useBillStore = create<BillState>()(
           }
           return {
             ...g,
-            members: [...g.members, member],
+            members: [...g.members, copyMemberForNewSnapshot(member, useAuthStore.getState().user?.id)],
           };
         });
         set({ savedGroups: updated });
@@ -1007,13 +1000,6 @@ export const useBillStore = create<BillState>()(
           user?.user_metadata?.picture ||
           '';
 
-        // Kiểm tra thực tế xem người dùng còn bật VietQR hay SBP không
-        const hasVietQr = Boolean(profile?.account_number && profile.account_number.trim());
-        const hasSbp = Boolean(
-          (profile?.phone_number && profile.phone_number.trim()) ||
-          (profile?.russia_qr_url && profile.russia_qr_url.trim())
-        );
-
         // Hàm nhận diện thành viên là CHÍNH TÔI (kể cả khi đang mang tên cũ trong bill)
         const isMeMember = (m: any, index: number, billOwnerId?: string) => {
           if (!m) return false;
@@ -1037,14 +1023,6 @@ export const useBillStore = create<BillState>()(
           id: myId,
           name: newDisplayName || m.name,
           avatar_url: latestAvatar || m.avatar_url,
-          bank_name: hasVietQr ? (profile?.bank_name || '') : '',
-          account_number: hasVietQr ? (profile?.account_number || '') : '',
-          account_holder: hasVietQr ? (profile?.account_holder || '') : '',
-          phone_number: hasSbp ? (profile?.phone_number || '') : '',
-          russia_bank: hasSbp ? (profile?.russia_bank || '') : '',
-          russia_account_holder: hasSbp ? (profile?.russia_account_holder || '') : '',
-          russia_qr_url: hasSbp ? (profile?.russia_qr_url || '') : '',
-          custom_qr_url: profile?.custom_qr_url || '',
         });
 
         // 1. Cập nhật các nhóm đã lưu
@@ -1070,8 +1048,8 @@ export const useBillStore = create<BillState>()(
             return m;
           });
 
-          // Timeline có thể giữ một bản sao member riêng. Đồng bộ cùng dữ liệu
-          // thanh toán/avatar để payload lưu cloud không phụ thuộc vào chế độ bill.
+          // Timeline may hold a separate member copy. Sync identity only;
+          // payment details belong to the profile and consent-scoped RPC.
           const newTimelineMembers = Array.isArray(bill.timelineMembers)
             ? bill.timelineMembers.map((m, idx) => {
                 if (isMeMember(m, idx, (bill as any).user_id)) {
@@ -1357,34 +1335,11 @@ export const useBillStore = create<BillState>()(
       updatePayer: (memberId: string) => {
         const { currentBill } = get();
         if (!currentBill) return;
-        const profile = useProfileStore.getState().profile;
         const user = useAuthStore.getState().user;
-        const isMe =
-          memberId === user?.id ||
-          memberId === USER_SELF_ID ||
-          (profile?.display_name &&
-            currentBill.members.find((m) => m.id === memberId)?.name === profile.display_name);
-        const updatedMembers = currentBill.members.map((m) => {
-          if (m.id !== memberId) return m;
-          if (isMe && profile) {
-            return {
-              ...m,
-              bank_name: profile.bank_name ?? m.bank_name,
-              account_number: profile.account_number ?? m.account_number,
-              account_holder: profile.account_holder ?? m.account_holder,
-              phone_number: profile.phone_number ?? m.phone_number,
-              russia_bank: profile.russia_bank ?? m.russia_bank ?? '',
-              russia_account_holder: profile.russia_account_holder ?? m.russia_account_holder ?? '',
-              russia_qr_url: profile.russia_qr_url ?? m.russia_qr_url ?? '',
-              custom_qr_url: profile.custom_qr_url ?? m.custom_qr_url,
-            };
-          }
-          return m;
-        });
+        // Changing the payer must not copy banking information into the bill.
         const updatedBill = {
           ...currentBill,
           paidByMemberId: memberId,
-          members: updatedMembers,
         };
         set((state) => ({ currentBill: updatedBill, history: withBillInHistory(state, updatedBill) }));
         if (user && !updatedBill.isSharedBill) {
@@ -1616,27 +1571,30 @@ export const useBillStore = create<BillState>()(
       saveCurrentMembersAsGroup: (name: string, selectedMembers?: Omit<Member, 'id'>[], avatarUrl?: string) => {
         const { currentBill, savedGroups } = get();
         if (!name.trim()) return;
-        const groupMembers: Omit<Member, 'id'>[] = selectedMembers ?? (currentBill?.members || []).map((m) => ({
-          name: m.name,
-          userId: m.userId || (useAuthStore.getState().user?.id === m.id ? m.id : undefined),
-          avatarColor: m.avatarColor,
-          avatar_url: m.avatar_url,
-          bank_name: m.bank_name,
-          account_number: m.account_number,
-          account_holder: m.account_holder,
-          phone_number: m.phone_number,
-          russia_bank: m.russia_bank,
-          custom_qr_url: m.custom_qr_url,
-          russia_account_holder: m.russia_account_holder || '',
-          russia_qr_url: m.russia_qr_url || '',
-          bankInfo: m.bankInfo,
-        }));
+        const groupMembers: Omit<Member, 'id'>[] = selectedMembers ?? (currentBill?.members || []).map(original => {
+          const { id, ...member } = copyMemberForNewSnapshot(original, useAuthStore.getState().user?.id);
+          return copyMemberForNewSnapshot({
+            name: member.name,
+            userId: member.userId || (useAuthStore.getState().user?.id === id ? id : undefined),
+            avatarColor: member.avatarColor,
+            avatar_url: member.avatar_url,
+            bank_name: member.bank_name,
+            account_number: member.account_number,
+            account_holder: member.account_holder,
+            phone_number: member.phone_number,
+            russia_bank: member.russia_bank,
+            custom_qr_url: member.custom_qr_url,
+            russia_account_holder: member.russia_account_holder,
+            russia_qr_url: member.russia_qr_url,
+            bankInfo: member.bankInfo,
+          }, useAuthStore.getState().user?.id);
+        });
         if (!groupMembers.length) return;
         const newGroup: MemberGroup = {
           id: generateId(),
           name: name.trim(),
           ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
-          members: groupMembers,
+          members: groupMembers.map(member => copyMemberForNewSnapshot(member, useAuthStore.getState().user?.id)),
           createdAt: new Date().toISOString(),
         };
         const updated = [newGroup, ...savedGroups];
@@ -1671,6 +1629,7 @@ export const useBillStore = create<BillState>()(
           if (verifiedId && currentMemberAccounts.has(verifiedId)) return;
           if (!verifiedId && currentMemberNames.has(rawName.toLowerCase())) return;
           const isMe = Boolean(verifiedId && user?.id && verifiedId === user.id);
+          const sourceMember = copyMemberForNewSnapshot(gm, user?.id);
           newMembersToAdd.push({
             id: isMe ? myId : generateId(),
             name: isMe && profile?.display_name ? profile.display_name : rawName,
@@ -1679,15 +1638,17 @@ export const useBillStore = create<BillState>()(
               gm.avatarColor ||
               AVATAR_COLORS[(safeMembers.length + idx) % AVATAR_COLORS.length],
             avatar_url: isMe ? (myLatestAvatar || gm.avatar_url || '') : (gm.avatar_url || ''),
-            bank_name: isMe ? (profile?.bank_name || gm.bank_name || '') : (gm.bank_name || ''),
-            account_number: isMe ? (profile?.account_number || gm.account_number || '') : (gm.account_number || ''),
-            account_holder: isMe ? (profile?.account_holder || gm.account_holder || '') : (gm.account_holder || ''),
-            phone_number: isMe ? (profile?.phone_number || gm.phone_number || '') : (gm.phone_number || ''),
-            russia_bank: isMe ? (profile?.russia_bank || gm.russia_bank || '') : (gm.russia_bank || ''),
-            custom_qr_url: isMe ? (profile?.custom_qr_url || gm.custom_qr_url || '') : (gm.custom_qr_url || ''),
-            russia_account_holder: isMe ? (profile?.russia_account_holder || '') : (gm.russia_account_holder || ''),
-            russia_qr_url: isMe ? (profile?.russia_qr_url || '') : (gm.russia_qr_url || ''),
-            bankInfo: gm.bankInfo,
+            ...(verifiedId ? {} : {
+              bank_name: sourceMember.bank_name,
+              account_number: sourceMember.account_number,
+              account_holder: sourceMember.account_holder,
+              phone_number: sourceMember.phone_number,
+              russia_bank: sourceMember.russia_bank,
+              custom_qr_url: sourceMember.custom_qr_url,
+              russia_account_holder: sourceMember.russia_account_holder,
+              russia_qr_url: sourceMember.russia_qr_url,
+              bankInfo: sourceMember.bankInfo,
+            }),
           });
           if (verifiedId) currentMemberAccounts.add(verifiedId);
           else currentMemberNames.add(rawName.toLowerCase());
