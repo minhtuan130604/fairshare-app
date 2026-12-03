@@ -600,7 +600,7 @@ export function MemberManager({ mobilePresentation = false, desktopPresentation 
                       {isPayer ? (
                         <p className={`member-manager-payer text-xs font-medium text-accent${neoPresentation ? ' member-mobile-payer' : ''}`}>{t('payer', locale)}</p>
                       ) : member.userId ? (
-                        <p className="text-xs text-emerald-600 dark:text-emerald-400">{locale === 'ru' ? 'Аккаунт привязан' : locale === 'vi' ? 'Đã liên kết tài khoản' : locale === 'zh' ? '已关联账号' : 'Account linked'}</p>
+                        <p className="text-xs text-emerald-600 dark:text-emerald-400">{locale === 'ru' ? 'Аккаунт указан' : locale === 'vi' ? 'Tài khoản được chỉ định' : locale === 'zh' ? '已指定账号' : 'Account assigned'}</p>
                       ) : member.bankInfo ? (
                         <p className="text-xs text-ink-3 truncate num">{member.bankInfo}</p>
                       ) : null}
@@ -667,7 +667,7 @@ export function MemberManager({ mobilePresentation = false, desktopPresentation 
                                 avatar_url: candidate.avatar_url || member.avatar_url,
                               });
                               setLinkingMemberId(null);
-                              showFeedback(locale === 'ru' ? 'Аккаунт связан' : locale === 'vi' ? 'Đã liên kết tài khoản' : locale === 'zh' ? '账号已关联' : 'Account linked');
+                              showFeedback(locale === 'ru' ? 'Аккаунт указан' : locale === 'vi' ? 'Tài khoản được chỉ định' : locale === 'zh' ? '已指定账号' : 'Account assigned');
                             }}>
                             {candidate.avatar_url ? <img className="h-7 w-7 rounded-full object-cover" src={candidate.avatar_url} alt="" /> : <span className="h-7 w-7 rounded-full bg-accent-soft text-accent grid place-items-center">{candidate.name[0]}</span>}
                             <span>{candidate.name}</span>

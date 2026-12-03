@@ -1,4 +1,5 @@
 import { SecureDebtSettlementPanel } from './SecureDebtSettlementPanel';
+import { BillIdentityVerification } from './BillIdentityVerification';
 import { PrivateBillQrArchive } from './PrivateBillQrArchive';
 
 
@@ -76,6 +77,7 @@ function normalizeString(str: string): string {
 }
 
 export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimelineCard = false }: DebtSettlementFlowProps = {}) {
+  const [identityRefresh, setIdentityRefresh] = useState(0);
   const workspaceMode = workspaceSummary != null;
   const store = useBillStore() as any;
   const { currentBill } = store;
@@ -511,6 +513,8 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
     return (
       <>
         {workspaceSummary}
+        {isReceivedBill && <BillIdentityVerification bill={currentBill} locale={locale}
+          viewerId={user.id} onChanged={() => setIdentityRefresh(value => value + 1)} />}
         {legacyDocumentInvalid ? (
           <section className="card p-4 space-y-3" role="status">
             <p className="text-sm font-semibold text-amber-700 dark:text-amber-300">
@@ -577,7 +581,7 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
           </section>
         ) : allSettlements.length > 0 ? (
           <SecureDebtSettlementPanel
-            key={`${currentBill.id}:${user.id}`}
+            key={`${currentBill.id}:${user.id}:${identityRefresh}`}
             bill={currentBill}
             locale={locale}
             profileLookup={profileLookup}
