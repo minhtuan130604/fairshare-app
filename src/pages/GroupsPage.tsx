@@ -11,6 +11,7 @@ import { useBillStore } from '../store/useBillStore';
 import type { Member } from '../types/bill';
 import { uploadProfileImage } from '../lib/storage';
 import { getCachedFriendProfiles, getCachedFriendships, invalidateSocialCache } from '../lib/socialCache';
+import { sendFriendRequest, respondFriendRequest, removeFriendship, friendshipErrorMessage } from '../lib/friendshipService';
 
 interface FriendProfile {
   id: string;
@@ -322,45 +323,18 @@ export function GroupsPage(_props: { onBack: () => void }) {
     if (!beginFriendMutation(mutationKey)) return;
 
     try {
-    if (email === user.email?.toLowerCase()) {
-      setMessage(t('cannotInviteSelf', locale));
-      return;
-    }
-    if (
-      uniqueFriends.some((f) => f.email.toLowerCase() === email) ||
-      pending.some((request) => request.email.toLowerCase() === email)
-    ) {
-      setMessage(t('alreadyInFriends', locale));
-      return;
-    }
-
-    const { data: existingRequests, error: existingError } = await supabase
-      .from('friendships')
-      .select('id, status')
-      .eq('user_id', user.id)
-      .eq('friend_email', email)
-      .in('status', ['pending', 'accepted']);
-    if (existingError) {
-      setMessage(existingError.message);
-      return;
-    }
-    if (existingRequests?.length) {
-      setMessage(t('alreadyInFriends', locale));
-      return;
-    }
-
-    const { error } = await supabase
-      .from('friendships')
-      .insert({ user_id: user.id, friend_email: email, status: 'pending' });
-
-    if (error) {
-      setMessage(error.message);
-    } else {
+      if (email === user.email?.toLowerCase()) {
+        setMessage(t('cannotInviteSelf', locale));
+        return;
+      }
+      await sendFriendRequest(email);
+      if (!mountedRef.current || useAuthStore.getState().user?.id !== user.id) return;
       invalidateSocialCache();
       setMessage(t('friendRequestSent', locale));
       setFriendEmail('');
       void loadFriends();
-    }
+    } catch (error) {
+      if (mountedRef.current && useAuthStore.getState().user?.id === user.id) setMessage(friendshipErrorMessage(error, locale));
     } finally {
       endFriendMutation(mutationKey);
     }
@@ -370,61 +344,30 @@ export function GroupsPage(_props: { onBack: () => void }) {
     if (!supabase || !user) return;
     const mutationKey = operationKey('respond', id);
     if (!beginFriendMutation(mutationKey)) return;
-
     try {
-      if (status === 'accepted') {
-        const { data: request, error: requestError } = await supabase
-          .from('friendships')
-          .select('user_id, friend_id')
-          .eq('id', id)
-          .maybeSingle();
-        if (requestError) {
-          setMessage(requestError.message);
-          return;
-        }
-
-        const senderId = request?.user_id;
-        if (senderId) {
-          const { data: existingFriendship, error: existingError } = await supabase
-            .from('friendships')
-            .select('id')
-            .eq('status', 'accepted')
-            .or(`and(user_id.eq.${senderId},friend_id.eq.${user.id}),and(user_id.eq.${user.id},friend_id.eq.${senderId})`)
-            .maybeSingle();
-          if (existingError) {
-            setMessage(existingError.message);
-            return;
-          }
-          if (existingFriendship) {
-            await supabase.from('friendships').delete().eq('id', id);
-            void loadFriends();
-            return;
-          }
-        }
-      }
-
-      const { error } = await supabase
-        .from('friendships')
-        .update({ status, friend_id: user.id })
-        .eq('id', id);
-      if (error) setMessage(error.message);
-      else invalidateSocialCache();
+      await respondFriendRequest(id, status);
+      if (!mountedRef.current || useAuthStore.getState().user?.id !== user.id) return;
+      invalidateSocialCache();
       void loadFriends();
+    } catch (error) {
+      if (mountedRef.current && useAuthStore.getState().user?.id === user.id) setMessage(friendshipErrorMessage(error, locale));
     } finally {
       endFriendMutation(mutationKey);
     }
   };
 
   const handleRemoveFriend = async (friendshipId: string) => {
-    if (!supabase) return;
+    if (!supabase || !user) return;
     const mutationKey = operationKey('remove', friendshipId);
     if (!beginFriendMutation(mutationKey)) return;
     try {
-      const { error } = await supabase.from('friendships').delete().eq('id', friendshipId);
-      if (error) { setMessage(error.message); return; }
+      await removeFriendship(friendshipId);
+      if (!mountedRef.current || useAuthStore.getState().user?.id !== user.id) return;
       invalidateSocialCache();
       void loadFriends();
       setFriendRemoval(null);
+    } catch (error) {
+      if (mountedRef.current && useAuthStore.getState().user?.id === user.id) setMessage(friendshipErrorMessage(error, locale));
     } finally {
       endFriendMutation(mutationKey);
     }

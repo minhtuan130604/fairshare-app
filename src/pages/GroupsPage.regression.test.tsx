@@ -6,7 +6,7 @@ import { LocaleProvider } from '../hooks/useLocale';
 import { deferred } from '../test/fixtures/persistence';
 
 const cloud = vi.hoisted(() => ({
-  insert: vi.fn(), update: vi.fn(), delete: vi.fn(), request: vi.fn(),
+  insert: vi.fn(), update: vi.fn(), delete: vi.fn(),
 }));
 const social = vi.hoisted(() => ({
   friendships: vi.fn(), profiles: vi.fn(), invalidate: vi.fn(),
@@ -22,23 +22,14 @@ const groupStore = vi.hoisted(() => ({
 
 vi.mock('../lib/supabase', () => ({
   supabase: {
-    from: (table: string) => {
-      if (table !== 'friendships') throw new Error(`Unexpected table: ${table}`);
-      return {
-        select: () => {
-          const query: Record<string, unknown> = {
-            eq: () => query,
-            in: () => cloud.request(),
-            or: () => query,
-            maybeSingle: () => cloud.request(),
-            order: () => Promise.resolve({ data: [], error: null }),
-          };
-          return query;
-        },
-        insert: cloud.insert,
-        update: () => ({ eq: () => cloud.update() }),
-        delete: () => ({ eq: () => cloud.delete() }),
-      };
+    from: (table: string) => { throw new Error(`Unexpected direct table request: ${table}`); },
+    rpc: (name: string, args: Record<string, string>) => {
+      switch (name) {
+        case 'fairshare_send_friend_request': return cloud.insert(args);
+        case 'fairshare_respond_friend_request': return cloud.update(args);
+        case 'fairshare_remove_friendship': return cloud.delete(args);
+        default: throw new Error(`Unexpected RPC: ${name}`);
+      }
     },
   },
   isSupabaseConfigured: true,
@@ -82,9 +73,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   auth.user = { id: 'owner-a', email: 'owner@example.test', user_metadata: { display_name: 'Owner' } };
   cloud.insert.mockReturnValue(new Promise(() => undefined));
-  cloud.update.mockResolvedValue({ error: null });
+  cloud.update.mockResolvedValue({ data: true, error: null });
   cloud.delete.mockReturnValue(new Promise(() => undefined));
-  cloud.request.mockResolvedValue({ data: null, error: null });
   social.friendships.mockResolvedValue([]);
   social.profiles.mockResolvedValue([]);
   groupStore.savedGroups = [];
@@ -96,32 +86,34 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 
 describe('P3.0B.1-A GroupsPage friend reliability', () => {
   it('sends one invitation mutation when the same form is submitted twice while pending', async () => {
-    const pending = deferred<{ error: null }>(); cloud.insert.mockReturnValue(pending.promise);
+    const pending = deferred<{ data: string; error: null }>(); cloud.insert.mockReturnValue(pending.promise);
     await render(); await click(friendsTab());
     await setInput(inviteInput(), 'friend@example.test');
     const form = host.querySelector<HTMLFormElement>('.groups-neo__invite')!;
     await act(async () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
     await act(async () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
     expect(cloud.insert).toHaveBeenCalledTimes(1);
-    pending.resolve({ error: null }); await act(async () => Promise.resolve());
+    expect(cloud.insert).toHaveBeenCalledWith({ p_email: 'friend@example.test' });
+    pending.resolve({ data: 'request-id', error: null }); await act(async () => Promise.resolve());
   });
 
   it('sends one mutation when accept and reject race for the same request', async () => {
-    const lookup = deferred<{ data: { user_id: string; friend_id: null }; error: null }>();
-    cloud.request.mockReturnValueOnce(lookup.promise).mockResolvedValueOnce({ data: null, error: null });
+    const response = deferred<{ data: boolean; error: null }>();
+    cloud.update.mockReturnValueOnce(response.promise);
     social.friendships.mockResolvedValue([{ id: 'request-1', user_id: 'sender', friend_id: null, friend_email: 'owner@example.test', status: 'pending' }]);
     await render(); await click(friendsTab());
     const request = host.querySelector('.groups-neo__request')!;
     const [accept, reject] = request.querySelectorAll('button');
     await click(accept); await click(reject);
-    lookup.resolve({ data: { user_id: 'sender', friend_id: null }, error: null });
+    response.resolve({ data: true, error: null });
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(cloud.update).toHaveBeenCalledTimes(1);
+    expect(cloud.update).toHaveBeenCalledWith({ p_request_id: 'request-1', p_status: 'accepted' });
     expect(cloud.delete).not.toHaveBeenCalled();
   });
 
   it('sends one removal mutation when the same friend removal is confirmed twice', async () => {
-    const deletion = deferred<{ error: null }>(); cloud.delete.mockReturnValue(deletion.promise);
+    const deletion = deferred<{ data: boolean; error: null }>(); cloud.delete.mockReturnValue(deletion.promise);
     social.friendships.mockResolvedValue([{ id: 'friendship-1', user_id: 'owner-a', friend_id: 'friend-1', friend_email: 'friend@example.test', status: 'accepted' }]);
     social.profiles.mockResolvedValue([{ id: 'friend-1', display_name: 'Friend', email: 'friend@example.test' }]);
     await render(); await click(friendsTab());
@@ -129,7 +121,8 @@ describe('P3.0B.1-A GroupsPage friend reliability', () => {
     const confirm = host.querySelector<HTMLButtonElement>('.groups-neo__member-confirm .groups-neo__danger')!;
     await click(confirm); await click(confirm);
     expect(cloud.delete).toHaveBeenCalledTimes(1);
-    deletion.resolve({ error: null }); await act(async () => Promise.resolve());
+    expect(cloud.delete).toHaveBeenCalledWith({ p_friendship_id: 'friendship-1' });
+    deletion.resolve({ data: true, error: null }); await act(async () => Promise.resolve());
   });
 
   it('ignores a late friend load after the page unmounts', async () => {

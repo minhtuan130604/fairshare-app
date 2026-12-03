@@ -1,4 +1,5 @@
 import { getCachedFriendProfiles, getCachedFriendships, invalidateSocialCache } from '../../lib/socialCache';
+import { sendFriendRequest, respondFriendRequest, removeFriendship, friendshipErrorMessage } from '../../lib/friendshipService';
 
 
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -206,45 +207,21 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
     if (!targetEmail || !user || !supabase) return;
 
     if (targetEmail === user.email?.toLowerCase()) {
-      setAccountMessage('Không thể gửi lời mời cho chính mình');
-      setTimeout(() => setAccountMessage(''), 3000);
-      return;
-    }
-
-    if (
-      friendsList.some((friend) => friend.email.toLowerCase() === targetEmail) ||
-      pendingRequests.some((request) => request.email.toLowerCase() === targetEmail)
-    ) {
-      setAccountMessage(t('alreadyInFriends', locale));
+      setAccountMessage(t('cannotInviteSelf', locale));
       setTimeout(() => setAccountMessage(''), 3000);
       return;
     }
 
     setIsSendingRequest(true);
     try {
-      const { data: existingRequests, error: existingError } = await supabase
-        .from('friendships')
-        .select('id, status')
-        .eq('user_id', user.id)
-        .eq('friend_email', targetEmail)
-        .in('status', ['pending', 'accepted']);
-      if (existingError) throw existingError;
-      if (existingRequests?.length) {
-        throw new Error(t('alreadyInFriends', locale));
-      }
-
-      const { error } = await supabase.from('friendships').insert({
-        user_id: user.id,
-        friend_email: targetEmail,
-        status: 'pending',
-      });
-      if (error) throw error;
+      await sendFriendRequest(targetEmail);
+      if (useAuthStore.getState().user?.id !== user.id) return;
       invalidateSocialCache();
       setFriendEmailInput('');
       setAccountMessage(t('friendRequestSent', locale));
       await loadFriendshipsAndProfiles();
-    } catch (err: unknown) {
-      setAccountMessage(err instanceof Error ? err.message : 'Lỗi gửi lời mời');
+    } catch (error) {
+      if (useAuthStore.getState().user?.id === user.id) setAccountMessage(friendshipErrorMessage(error, locale));
     } finally {
       setIsSendingRequest(false);
       setTimeout(() => setAccountMessage(''), 3000);
@@ -254,52 +231,24 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
   const handleRespondRequest = async (id: string, status: 'accepted' | 'rejected') => {
     if (!supabase || !user) return;
     try {
-      if (status === 'accepted') {
-        const { data: request, error: requestError } = await supabase
-          .from('friendships')
-          .select('user_id, friend_id')
-          .eq('id', id)
-          .maybeSingle();
-        if (requestError) throw requestError;
-
-        const senderId = request?.user_id;
-        if (senderId) {
-          const { data: existingFriendship, error: existingError } = await supabase
-            .from('friendships')
-            .select('id')
-            .eq('status', 'accepted')
-            .or(`and(user_id.eq.${senderId},friend_id.eq.${user.id}),and(user_id.eq.${user.id},friend_id.eq.${senderId})`)
-            .maybeSingle();
-          if (existingError) throw existingError;
-          if (existingFriendship) {
-            const { error: deleteError } = await supabase.from('friendships').delete().eq('id', id);
-            if (deleteError) throw deleteError;
-            await loadFriendshipsAndProfiles();
-            return;
-          }
-        }
-      }
-
-      const { error } = await supabase
-        .from('friendships')
-        .update({ status, friend_id: user.id })
-        .eq('id', id);
-      if (error) throw error;
+      await respondFriendRequest(id, status);
+      if (useAuthStore.getState().user?.id !== user.id) return;
       invalidateSocialCache();
       await loadFriendshipsAndProfiles();
-    } catch (err) {
-      console.error(err);
+    } catch (error) {
+      if (useAuthStore.getState().user?.id === user.id) setAccountMessage(friendshipErrorMessage(error, locale));
     }
   };
 
   const handleDeleteFriend = async (friendshipId: string) => {
-    if (!supabase) return;
+    if (!supabase || !user) return;
     try {
-      await supabase.from('friendships').delete().eq('id', friendshipId);
+      await removeFriendship(friendshipId);
+      if (useAuthStore.getState().user?.id !== user.id) return;
       invalidateSocialCache();
       await loadFriendshipsAndProfiles();
-    } catch (err) {
-      console.error(err);
+    } catch (error) {
+      if (useAuthStore.getState().user?.id === user.id) setAccountMessage(friendshipErrorMessage(error, locale));
     }
   };
 
