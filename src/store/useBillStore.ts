@@ -138,15 +138,41 @@ const AVATAR_COLORS = [
 const generateId = () => Math.random().toString(36).substring(2, 11);
 export const USER_SELF_ID = 'member_me_default';
 
+// A member ID is a financial reference, not a mutable profile field.
+// Legacy owner IDs are supported, but guest markers never claim an account.
+const matchesSelfIdentity = (member: Member, ownerId?: string): boolean => {
+  const legacy = (member as Member & { user_id?: string }).user_id;
+  if (member.userId && legacy && member.userId !== legacy) return false;
+  const claim = member.userId || legacy;
+  return ownerId
+    ? (claim ? claim === ownerId : member.id === ownerId)
+      && (member.id !== USER_SELF_ID)
+    : !claim && member.id === USER_SELF_ID;
+};
+
+const canSyncOwnedBill = (bill: BillSession, ownerId?: string): boolean =>
+  !bill.isSharedBill && (!bill.user_id || bill.user_id === ownerId) &&
+  !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection;
+
+// Refuse ambiguous identities instead of silently merging financial members.
+const findSelfMemberId = (bill: BillSession, ownerId?: string): string | undefined => {
+  const members = [...(bill.members || []), ...(bill.timelineMembers || [])];
+  const ids = new Set(members.filter(member => matchesSelfIdentity(member, ownerId)).map(member => member.id));
+  if (ids.size !== 1) return undefined;
+  const id = [...ids][0];
+  return members.every(member => member.id !== id || matchesSelfIdentity(member, ownerId)) ? id : undefined;
+};
+
 const getCurrentUserMember = (): Member => {
   const user = useAuthStore.getState().user;
-  const profile = useProfileStore.getState().profile;
+  const cachedProfile = useProfileStore.getState().profile;
+  const profile = user && cachedProfile?.id === user.id ? cachedProfile : null;
   const defaultMemberName =
     profile?.display_name ||
     user?.user_metadata?.display_name ||
     user?.email?.split('@')[0] ||
     'Tôi';
-  const defaultMemberId = user?.id || profile?.id || USER_SELF_ID;
+  const defaultMemberId = user?.id || USER_SELF_ID;
   return {
     id: defaultMemberId,
     userId: user?.id || undefined,
@@ -965,139 +991,43 @@ export const useBillStore = create<BillState>()(
 
 
       syncProfileToMember: () => {
-        const { currentBill, history, savedGroups } = get();
-        const profile = useProfileStore.getState().profile;
+        const { currentBill, history, savedGroups, workspaceDrafts } = get();
         const user = useAuthStore.getState().user;
-        if (!profile && !user) return;
-
-        const myId = user?.id || profile?.id || USER_SELF_ID;
-        const myEmail = (user?.email || '').trim().toLowerCase();
-        const newDisplayName = (profile?.display_name || user?.user_metadata?.display_name || '').trim();
-        const pName = newDisplayName.toLowerCase();
-        const latestAvatar =
-          profile?.avatar_url ||
-          user?.user_metadata?.avatar_url ||
-          user?.user_metadata?.picture ||
-          '';
-
-        // Hàm nhận diện thành viên là CHÍNH TÔI (kể cả khi đang mang tên cũ trong bill)
-        const isMeMember = (m: any, index: number, billOwnerId?: string) => {
-          if (!m) return false;
-          const n = (m.name || '').trim().toLowerCase();
-          const mEmail = (m.email || '').trim().toLowerCase();
-          return (
-            m.id === myId ||
-            m.userId === myId ||
-            m.id === USER_SELF_ID ||
-            (myEmail && mEmail === myEmail) ||
-            (pName && n === pName) ||
-            n === 'tôi' ||
-            (latestAvatar && m.avatar_url === latestAvatar) ||
-            // Nếu mình là chủ bill và đây là thành viên có gắn avatar/thông tin ngân hàng của mình
-            ((!billOwnerId || billOwnerId === myId) && index === 0 && Boolean(m.avatar_url || m.phone_number || m.account_number))
-          );
+        const ownerId = user?.id;
+        const rawProfile = useProfileStore.getState().profile;
+        const profile = ownerId && rawProfile?.id === ownerId ? rawProfile : null;
+        if (!user) return;
+        const name = (profile?.display_name || user.user_metadata?.display_name || '').trim();
+        const avatar = profile?.avatar_url ?? user.user_metadata?.avatar_url ?? user.user_metadata?.picture;
+        const updateDisplay = <T extends Omit<Member, 'id'>>(member: T): T => {
+          const nextName = name || member.name;
+          const nextAvatar = typeof avatar === 'string' ? avatar : member.avatar_url;
+          if (nextName === member.name && nextAvatar === member.avatar_url) return member;
+          return { ...member, name: nextName, avatar_url: nextAvatar };
         };
-
-        const updateMemberData = (m: Member): Member => ({
-          ...m,
-          id: myId,
-          name: newDisplayName || m.name,
-          avatar_url: latestAvatar || m.avatar_url,
-        });
-
-        // 1. Cập nhật các nhóm đã lưu
-        const updatedGroups = savedGroups.map((g: any) => ({
-          ...g,
-          members: Array.isArray(g.members)
-            ? g.members.map((gm: any, idx: number) => (isMeMember(gm, idx, myId) ? updateMemberData(gm) : gm))
-            : [],
-        }));
-
-        // 2. Hàm cập nhật một Bill bất kỳ (đổi cả ID trong items, expenses và payerId)
-        const syncSingleBill = (bill: BillSession): BillSession => {
-          if (!bill || bill.isSharedBill || !Array.isArray(bill.members)) return bill;
-          let oldMyMemberId: string | null = null;
-          let matchedOnce = false;
-
-          const newMembers = bill.members.map((m, idx) => {
-            if (!matchedOnce && isMeMember(m, idx, (bill as any).user_id)) {
-              matchedOnce = true;
-              oldMyMemberId = m.id;
-              return updateMemberData(m);
-            }
-            return m;
-          });
-
-          // Timeline may hold a separate member copy. Sync identity only;
-          // payment details belong to the profile and consent-scoped RPC.
-          const newTimelineMembers = Array.isArray(bill.timelineMembers)
-            ? bill.timelineMembers.map((m, idx) => {
-                if (isMeMember(m, idx, (bill as any).user_id)) {
-                  if (!matchedOnce) {
-                    matchedOnce = true;
-                    oldMyMemberId = m.id;
-                  }
-                  return updateMemberData(m);
-                }
-                return m;
-              })
-            : bill.timelineMembers;
-
-          if (!matchedOnce) return bill;
-
-          const replaceId = (id: string) => (oldMyMemberId && id === oldMyMemberId ? myId : id);
-
-          const newItems = Array.isArray(bill.items)
-            ? bill.items.map((it) => ({
-                ...it,
-                assignedMemberIds: Array.isArray(it.assignedMemberIds)
-                  ? Array.from(new Set(it.assignedMemberIds.map(replaceId)))
-                  : [],
-              }))
-            : [];
-
-          const newExpenses = Array.isArray(bill.expenses)
-            ? bill.expenses.map((exp) => ({
-                ...exp,
-                payerId: replaceId(exp.payerId),
-                participantIds: Array.isArray(exp.participantIds)
-                  ? Array.from(new Set(exp.participantIds.map(replaceId)))
-                  : [],
-                items: Array.isArray(exp.items)
-                  ? exp.items.map((it) => ({
-                      ...it,
-                      assignedMemberIds: Array.isArray(it.assignedMemberIds)
-                        ? Array.from(new Set(it.assignedMemberIds.map(replaceId)))
-                        : [],
-                    }))
-                  : [],
-              }))
-            : [];
-
-          return {
-            ...bill,
-            members: newMembers,
-            timelineMembers: Array.isArray(newTimelineMembers)
-              ? newTimelineMembers
-              : bill.timelineMembers,
-            paidByMemberId: replaceId(bill.paidByMemberId),
-            items: newItems,
-            expenses: newExpenses,
-          };
+        const syncBill = (bill: BillSession): BillSession => {
+          if (!canSyncOwnedBill(bill, ownerId)) return bill;
+          const selfId = findSelfMemberId(bill, ownerId);
+          if (!selfId) return bill;
+          const members = bill.members.map(member => member.id === selfId ? updateDisplay(member) : member);
+          const timelineMembers = bill.timelineMembers?.map(member => member.id === selfId ? updateDisplay(member) : member);
+          if (members.every((member, index) => member === bill.members[index]) &&
+              (!timelineMembers || timelineMembers.every((member, index) => member === bill.timelineMembers![index]))) return bill;
+          return { ...bill, members, ...(timelineMembers ? { timelineMembers } : {}) };
         };
-
-        const updatedCurrentBill = currentBill ? syncSingleBill(currentBill) : null;
-        const updatedHistory = Array.isArray(history) ? history.map(syncSingleBill) : [];
-
-        set({
-          savedGroups: updatedGroups,
-          currentBill: updatedCurrentBill,
-          history: updatedHistory,
-        });
-
-        if (updatedCurrentBill) {
-          void get().saveBillToCloud(updatedCurrentBill);
+        const updatedCurrentBill = currentBill ? syncBill(currentBill) : null;
+        const updatedHistory = history.map(syncBill);
+        const updatedDrafts = { ...workspaceDrafts };
+        for (const mode of ['SINGLE', 'TIMELINE'] as const) {
+          const draft = workspaceDrafts[mode];
+          if (draft) updatedDrafts[mode] = syncBill(draft);
         }
+        const updatedGroups = savedGroups.map(group => ({
+          ...group,
+          members: group.members.map(member => member.userId === ownerId ? updateDisplay(member) : member),
+        }));
+        set({ currentBill: updatedCurrentBill, history: updatedHistory, workspaceDrafts: updatedDrafts, savedGroups: updatedGroups });
+        if (updatedCurrentBill && updatedCurrentBill !== currentBill) void get().saveBillToCloud(updatedCurrentBill);
       },
 
       setBillMode: (mode: BillMode) => {
@@ -1188,44 +1118,21 @@ export const useBillStore = create<BillState>()(
 
       ensureCurrentUserMember: () => {
         const { currentBill } = get();
-        const defaultMember = getCurrentUserMember();
+        const ownerId = useAuthStore.getState().user?.id;
         if (!currentBill) {
           get().initializeNewBill();
           return;
         }
+        if (!canSyncOwnedBill(currentBill, ownerId)) return;
         const safeMembers = Array.isArray(currentBill.members) ? currentBill.members : [];
-        const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
-        const existingIndex = safeMembers.findIndex(
-          (m) =>
-            m.id === defaultMember.id ||
-            m.id === USER_SELF_ID ||
-            m.name.trim().toLowerCase() === defaultMember.name.trim().toLowerCase() ||
-            m.name === 'Tôi'
-        );
-        if (existingIndex >= 0) {
-          const updatedMembers = [...safeMembers];
-          updatedMembers[existingIndex] = {
-            ...updatedMembers[existingIndex],
-            ...defaultMember,
-            id: updatedMembers[existingIndex].id,
-          };
-          set({
-            currentBill: {
-              ...currentBill,
-              items: safeItems,
-              members: updatedMembers,
-            },
-          });
-        } else {
-          set({
-            currentBill: {
-              ...currentBill,
-              items: safeItems,
-              members: [defaultMember, ...safeMembers],
-              paidByMemberId: currentBill.paidByMemberId || defaultMember.id,
-            },
-          });
+        const timelineMembers = currentBill.timelineMembers || [];
+        // Existing bills are not repaired by guessing identities or adding participants.
+        if (safeMembers.length || timelineMembers.length || currentBill.items?.length || currentBill.expenses?.length) {
+          if (findSelfMemberId(currentBill, ownerId)) get().syncProfileToMember();
+          return;
         }
+        const member = getCurrentUserMember();
+        set({ currentBill: { ...currentBill, members: [member], paidByMemberId: member.id } });
       },
 
       createFreshBill: async (modeOverride?: BillMode): Promise<BillSaveResult> => {
@@ -1530,13 +1437,14 @@ export const useBillStore = create<BillState>()(
 
       updateMember: (memberId: string, updates: Partial<Member>) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || !canSyncOwnedBill(currentBill, useAuthStore.getState().user?.id)) return;
+        if (updates.id !== undefined && updates.id !== memberId) return;
         const safeMembers = Array.isArray(currentBill.members) ? currentBill.members : [];
         // One verified account may be represented by only one member per bill.
         // Never change bill member IDs: item allocations and settlement keys use them.
         if (updates.userId && (
           !isValidUUID(updates.userId) ||
-          safeMembers.some(member => member.id !== memberId && member.userId === updates.userId)
+          [...safeMembers, ...(currentBill.timelineMembers || [])].some(member => member.id !== memberId && member.userId === updates.userId)
         )) return;
         const updatedBill = {
           ...currentBill,
@@ -2457,21 +2365,7 @@ export const useBillStore = create<BillState>()(
           state.currentBill.paidByMemberId = defaultMember.id;
           return;
         }
-        const seenNames = new Set<string>();
-        const uniqueMembers: Member[] = [];
-        for (const m of members) {
-          if (!m) continue;
-          const isMe = m.id === USER_SELF_ID || m.name === 'Tôi';
-          if (isMe) {
-            if (!seenNames.has('__ME__')) {
-              seenNames.add('__ME__');
-              uniqueMembers.push(m);
-            }
-          } else {
-            uniqueMembers.push(m);
-          }
-        }
-        state.currentBill.members = uniqueMembers;
+        // Preserve historical member IDs and allocations. Never deduplicate by name.
       },
     }
   )

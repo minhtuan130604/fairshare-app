@@ -823,3 +823,57 @@ describe('P4 secure received bill reads', () => {
     expect(useBillStore.getState().sharedBills).toEqual([]);
   });
 });
+
+
+describe('P4 stable member identity', () => {
+  it('updates only explicit owner identity without changing financial references', () => {
+    const base = baselineBill({ id: 'stable-member', user_id: owner.id });
+    const guest = { id: 'guest', name: 'Owner', email: owner.email, avatarColor: 'bg-blue-500', avatar_url: 'same-avatar' };
+    const self = { id: 'stable-self', userId: owner.id, name: 'Old name', avatarColor: 'bg-blue-500' };
+    const items = [{ id: 'i', name: 'Item', price: 10, quantity: 1, assignedMemberIds: [guest.id, self.id] }];
+    const expenses = [{ id: 'e', title: 'Stage', time: '12:00', payerId: self.id, participantIds: [guest.id, self.id], items, taxPercent: 0, tipPercent: 0 }];
+    const original = { ...base, members: [guest, self], timelineMembers: [guest, self], items, expenses, paidByMemberId: self.id };
+    useProfileStore.setState({ profile: { id: owner.id, ...profileData('Owner'), avatar_url: 'same-avatar' } });
+    useBillStore.setState({ currentBill: original });
+    useBillStore.getState().syncProfileToMember();
+    const result = useBillStore.getState().currentBill!;
+    expect(result.members[0]).toEqual(guest);
+    expect(result.members[1]).toMatchObject({ id: self.id, userId: owner.id, name: 'Owner' });
+    expect(result.timelineMembers?.[1].id).toBe(self.id);
+    expect(result.items).toBe(items);
+    expect(result.expenses).toBe(expenses);
+    expect(result.paidByMemberId).toBe(self.id);
+  });
+
+  it('does not adopt a same-name guest or add a new participant to an existing bill', () => {
+    const guest = { id: 'guest-only', name: 'Owner', avatarColor: 'bg-blue-500' };
+    const original = { ...baselineBill({ id: 'guest-only-bill', user_id: owner.id }), members: [guest] };
+    useProfileStore.setState({ profile: { id: owner.id, ...profileData('Owner') } });
+    useBillStore.setState({ currentBill: original });
+    useBillStore.getState().ensureCurrentUserMember();
+    expect(useBillStore.getState().currentBill).toBe(original);
+  });
+
+  it('does not synchronize a received bill or rekey a member through updateMember', () => {
+    const original = baselineBill({ id: 'stable-update', user_id: owner.id });
+    useBillStore.setState({ currentBill: original });
+    useBillStore.getState().updateMember(original.members[0].id, { id: 'replacement' });
+    expect(useBillStore.getState().currentBill).toBe(original);
+    const shared = { ...original, user_id: 'other-owner', isSharedBill: true };
+    useBillStore.setState({ currentBill: shared });
+    useBillStore.getState().syncProfileToMember();
+    useBillStore.getState().ensureCurrentUserMember();
+    expect(useBillStore.getState().currentBill).toBe(shared);
+  });
+
+  it('does not synchronize ambiguous duplicate account claims', () => {
+    const original = { ...baselineBill({ id: 'ambiguous-self', user_id: owner.id }), members: [
+      { id: 'first', userId: owner.id, name: 'First', avatarColor: 'bg-blue-500' },
+      { id: 'second', userId: owner.id, name: 'Second', avatarColor: 'bg-blue-500' },
+    ] };
+    useProfileStore.setState({ profile: { id: owner.id, ...profileData('New name') } });
+    useBillStore.setState({ currentBill: original });
+    useBillStore.getState().syncProfileToMember();
+    expect(useBillStore.getState().currentBill).toBe(original);
+  });
+});
