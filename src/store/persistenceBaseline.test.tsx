@@ -18,6 +18,7 @@ vi.mock('../lib/supabase', () => ({
     removeChannel: vi.fn(),
     rpc: (name: string, args: Record<string, unknown> = {}) => {
       if (name === 'fairshare_list_history_light') return cloud.history();
+      if (name === 'fairshare_get_shared_bill') return cloud.shares(args);
       if (name !== 'fairshare_save_bill') {
         throw new Error(`Unexpected RPC: ${name}`);
       }
@@ -38,6 +39,7 @@ vi.mock('../lib/supabase', () => ({
     return {
       upsert: (payload: unknown) => cloud.upsert(table, payload),
       select: () => ({ eq: () => ({
+        eq: () => ({ maybeSingle: () => cloud.profile() }),
         order: () => cloud.bills(),
         maybeSingle: () => cloud.profile(),
         then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) => cloud.shares().then(resolve, reject),
@@ -793,4 +795,31 @@ it('profile fetch begun during a save cannot revert that save after its acknowle
   write.resolve({ error: null }); expect(await saving).toBe(true);
   read.resolve({ data: { id: owner.id, ...profileData('Old read') }, error: null }); await fetching;
   expect(useProfileStore.getState().profile?.display_name).toBe('New acknowledged profile');
+});
+
+
+describe('P4 secure received bill reads', () => {
+  it('revalidates cached shared bills through the secure RPC and closes revoked access', async () => {
+    const shared = { ...baselineBill({ id: 'received-bill', user_id: 'other-owner' }), isSharedBill: true, shareId: 'share-id' };
+    useBillStore.setState({ sharedBills: [shared], currentBill: shared });
+    cloud.shares.mockResolvedValueOnce({ data: null, error: null });
+    await useBillStore.getState().loadBillFromHistory(shared.id);
+    expect(cloud.shares).toHaveBeenCalledWith({ p_bill_id: 'share-id' });
+    expect(cloud.profile).not.toHaveBeenCalled();
+    expect(useBillStore.getState().currentBill).toBeNull();
+    expect(useBillStore.getState().sharedBills).toEqual([]);
+  });
+  it('does not fall back to direct reads when history RPC is unavailable', async () => {
+    cloud.history.mockResolvedValueOnce({ data: null, error: { code: 'PGRST202' } });
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(false);
+    expect(cloud.bills).not.toHaveBeenCalled();
+    expect(cloud.shares).not.toHaveBeenCalled();
+  });
+  it('clears active received bill when authoritative history no longer lists it', async () => {
+    const shared = { ...baselineBill({ id: 'revoked-bill', user_id: 'other-owner' }), isSharedBill: true, shareId: 'share-id' };
+    useBillStore.setState({ sharedBills: [shared], currentBill: shared });
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
+    expect(useBillStore.getState().currentBill).toBeNull();
+    expect(useBillStore.getState().sharedBills).toEqual([]);
+  });
 });

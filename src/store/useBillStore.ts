@@ -2,7 +2,6 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { isBillReadOnly, type BillSession, type BillExpense, type BillMode, type Member, type ExpenseItem, type CurrencyCode, type MemberGroup, type BillCategory } from '../types/bill';
 import { supabase } from '../lib/supabase';
-import { getAccountIdentities } from '../lib/accountIdentity';
 import { useAuthStore } from './useAuthStore';
 import { SaveQueue, bounded } from './saveQueue';
 import { isValidUUID } from '../utils/isValidUUID';
@@ -1767,7 +1766,7 @@ export const useBillStore = create<BillState>()(
 
       saveBillToHistory: async (): Promise<BillSaveResult> => {
         const { currentBill, history } = get();
-        if (!currentBill) return { status: 'skipped' };
+        if (!currentBill || currentBill.isSharedBill || (currentBill.user_id && currentBill.user_id !== useAuthStore.getState().user?.id)) return { status: 'skipped' };
         const existingIndex = history.findIndex((b) => b.id === currentBill.id);
         const updatedHistory =
           existingIndex >= 0
@@ -1802,7 +1801,7 @@ export const useBillStore = create<BillState>()(
           || sharedBills.find((b) => b.id === billId || b.shareId === billId);
         // History rows from fairshare_list_history_light are financial projections.
         // Never open or save a projection as if it were the complete bill.
-        if (bill && !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
+        if (bill && !bill.isSharedBill && (!bill.user_id || bill.user_id === owner) && !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
           const userId = useAuthStore.getState().user?.id;
           const ownerId = bill.user_id || (history.some((item) => item.id === bill.id) ? userId : undefined);
           const isOwnedBill = Boolean(userId && ownerId === userId);
@@ -1823,19 +1822,39 @@ export const useBillStore = create<BillState>()(
         const user = useAuthStore.getState().user;
         if (!user || !supabase) return;
         try {
-          const { data: ownedBill, error: ownedError } = await bounded(supabase.from('bills').select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers').eq('id', billId).maybeSingle());
-          if (!valid() || ownedError) return;
-          let data = ownedBill;
+          let data: any;
           let shareId: string | undefined;
+          if (!bill?.isSharedBill) {
+            const { data: ownedBill, error: ownedError } = await bounded(supabase.from('bills')
+              .select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers')
+              .eq('user_id', user.id).eq('id', billId).maybeSingle());
+            if (!valid()) return;
+            if (ownedError) throw ownedError;
+            if (ownedBill && ownedBill.user_id !== user.id) throw new Error('Invalid owned bill response');
+            data = ownedBill;
+          }
           if (!data) {
-            // The history list uses a bill ID, but bill_shares.id is a distinct UUID.
-            const sharedListRow = sharedBills.find(b => b.id === billId || b.shareId === billId);
-            const actualShareId = sharedListRow?.shareId || billId;
-            const { data: shareRow, error: shareError } = await bounded(supabase.from('bill_shares')
-              .select('id, bill:bills (id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers)').eq('id', actualShareId).eq('receiver_id', user.id).maybeSingle());
-            if (!valid() || shareError) return;
-            data = shareRow?.bill as any;
-            shareId = shareRow?.id;
+            const { data: received, error: sharedError } = await bounded(supabase.rpc('fairshare_get_shared_bill', {
+              p_bill_id: bill?.shareId || billId,
+            }));
+            if (!valid()) return;
+            if (sharedError) throw sharedError;
+            if (received === null) {
+              hydrate(() => set(state => ({
+                sharedBills: state.sharedBills.filter(b => b.id !== billId && b.shareId !== billId && b.id !== bill?.id),
+                currentBill: state.currentBill?.isSharedBill && (state.currentBill.id === billId || state.currentBill.shareId === billId || state.currentBill.id === bill?.id) ? null : state.currentBill,
+                syncError: 'Shared bill unavailable.',
+              })));
+              return;
+            }
+            if (!received || typeof received.id !== 'string' || !received.bill ||
+                typeof received.bill.user_id !== 'string' || received.bill.user_id === user.id ||
+                (received.bill.id !== billId && received.id !== billId && received.bill.id !== bill?.id) ||
+                !received.bill.data || !Array.isArray(received.bill.data.members) || !Array.isArray(received.bill.data.items)) {
+              throw new Error('Invalid shared bill response');
+            }
+            data = received.bill;
+            shareId = received.id;
           }
           if (!valid() || !data) return;
           const raw = (data as any).data || data;
@@ -1847,13 +1866,15 @@ export const useBillStore = create<BillState>()(
             id: data.id,
             user_id: data.user_id,
             isSharedBill: data.user_id !== user.id,
-            shareId: data.user_id !== user.id ? (shareId || billId) : undefined,
+            shareId: data.user_id !== user.id ? shareId : undefined,
+            transfer_confirmations: data.user_id === user.id ? (data.transfer_confirmations ?? raw.transfer_confirmations ?? {}) : {},
+            settled_transfers: data.user_id === user.id ? (data.settled_transfers ?? raw.settled_transfers ?? []) : [],
           };
           hydrate(() => set((state) => ({
             currentBill: loadedBill,
             history: loadedBill.isSharedBill ? state.history : withBillInHistory(state, loadedBill),
             sharedBills: loadedBill.isSharedBill
-              ? state.sharedBills.map(b => b.id === loadedBill.id ? { ...loadedBill, sharedBy: b.sharedBy, shareId: b.shareId } : b)
+              ? [{ ...loadedBill, sharedBy: state.sharedBills.find(b => b.id === loadedBill.id)?.sharedBy }, ...state.sharedBills.filter(b => b.id !== loadedBill.id)]
               : state.sharedBills,
           })));
         } catch (error) {
@@ -1918,7 +1939,7 @@ export const useBillStore = create<BillState>()(
           // One compact RPC replaces two full-JSON queries. It retains all fields
           // needed by History, Reports and the payment-notification counter, but
           // omits image/payment-media blobs and other non-financial details.
-          // Older deployments keep the existing, full-data read path.
+          // Fail closed: never fall back to unprojected received bill data.
           let myBillsData: any[];
           let sharedData: any[];
           const { data: projected, error: projectionError } = await bounded(
@@ -1929,43 +1950,6 @@ export const useBillStore = create<BillState>()(
               Array.isArray((projected as any).owned) && Array.isArray((projected as any).received)) {
             myBillsData = (projected as any).owned;
             sharedData = (projected as any).received;
-          } else if (projectionError?.code === 'PGRST202' || projectionError?.code === '42883') {
-            // Migration SQL is not installed yet. Preserve previous behavior.
-            const { data: ownedRows, error: myError } = await bounded(supabase
-              .from('bills')
-              .select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers')
-              .eq('user_id', user.id)
-              .order('created_at', { ascending: false }));
-            if (!valid()) return false;
-            if (myError) throw myError;
-            const { data: receivedRows, error: sharedError } = await bounded(supabase
-              .from('bill_shares')
-              .select('id, sender_id, bill:bills (id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers)')
-              .eq('receiver_id', user.id));
-            if (!valid()) return false;
-            if (sharedError) throw sharedError;
-            myBillsData = ownedRows || [];
-            const received = receivedRows || [];
-            const senderIds = [...new Set(received
-              .map(row => row.sender_id)
-              .filter((id): id is string => typeof id === 'string' && id.length > 0)
-              .map(id => id.toLowerCase()))];
-            const senderNames = new Map<string, string | null>();
-            if (senderIds.length > 0) {
-              try {
-                const identities = await getAccountIdentities(senderIds);
-                if (!valid()) return false;
-                for (const identity of identities) senderNames.set(identity.id, identity.display_name);
-              } catch {
-                if (!valid()) return false;
-                // Names are optional. Keep the authorized bills even when enrichment fails.
-              }
-            }
-            if (!valid()) return false;
-            sharedData = received.map(row => ({
-              ...row,
-              sender: { display_name: senderNames.get(String(row.sender_id).toLowerCase()) ?? null },
-            }));
           } else {
             throw projectionError || new Error('Invalid history projection response');
           }
@@ -1975,13 +1959,15 @@ export const useBillStore = create<BillState>()(
             .sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
 
           const sharedBillsList = (sharedData || [])
-            .filter((item: any) => Boolean(item.bill))
+            .filter((item: any) => typeof item?.id === 'string' && typeof item.bill?.user_id === 'string' && item.bill.user_id !== user.id && typeof item.bill.id === 'string' && Array.isArray(item.bill.data?.members) && Array.isArray(item.bill.data?.items))
             .map((item: any) => ({
               ...normalizeBillRow(item.bill),
               user_id: item.bill.user_id,
               shareId: item.id,
               sharedBy: item.sender?.display_name || 'Bạn bè',
-              isSharedBill: item.bill.user_id !== user.id,
+              isSharedBill: true,
+              transfer_confirmations: {},
+              settled_transfers: [],
             }));
 
           if (mutation !== billMutationRevision || acknowledgement !== billAcknowledgementRevision) {
@@ -1998,8 +1984,9 @@ export const useBillStore = create<BillState>()(
             const matchedCloudBill =
               myBills.find((b) => b.id === activeBill.id) ||
               sharedBillsList.find((b) => b.id === activeBill.id);
+            if (activeBill.isSharedBill && !sharedBillsList.some(b => b.id === activeBill.id)) refreshedCurrentBill = null;
             // Do not replace an editable full bill with a read-only list projection.
-            if (matchedCloudBill && !(matchedCloudBill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
+            if (matchedCloudBill && (!activeBill.isSharedBill || matchedCloudBill.isSharedBill) && !(matchedCloudBill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
               refreshedCurrentBill = {
                 ...matchedCloudBill,
                 currency: matchedCloudBill.currency,

@@ -50,6 +50,17 @@ export function useRealtimeBills() {
     };
 
 
+    // Received bills cannot subscribe to raw bill rows after owner-only RLS.
+    // Revalidate known shares while visible, including missed DELETE events.
+    const refreshReceived = () => {
+      if (!valid() || document.visibilityState === 'hidden') return;
+      const state = useBillStore.getState();
+      if (state.sharedBills.length || state.currentBill?.isSharedBill) queueRefresh();
+    };
+    const sharedRefreshTimer = setInterval(refreshReceived, 20_000);
+    document.addEventListener('visibilitychange', refreshReceived);
+    window.addEventListener('focus', refreshReceived);
+
     // Lắng nghe cả share mới/xóa và thay đổi xác nhận chuyển khoản của các bill.
     const channel = supabase
       .channel(`realtime-bills-${userId}`)
@@ -136,6 +147,9 @@ export function useRealtimeBills() {
     return () => {
       active = false;
       if (refreshTimer) clearTimeout(refreshTimer);
+      clearInterval(sharedRefreshTimer);
+      document.removeEventListener('visibilitychange', refreshReceived);
+      window.removeEventListener('focus', refreshReceived);
       void supabase?.removeChannel(channel);
     };
   }, [userId, fetchUserBills]);

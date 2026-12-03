@@ -135,37 +135,47 @@ afterEach(() => {
     expect(useBillStore.getState().historyFetchState).toBe('success');
   });
 
-  it('resolves shared history fallback sender without joining profiles', async () => {
+  it('uses the authorized history RPC sender without direct table or identity reads', async () => {
     const sender = '11111111-1111-4111-8111-111111111111';
-    rpcResponse = Promise.resolve({ data: null, error: { code: 'PGRST202' } });
-    cloud.tableRows.mockImplementation((table: string) => ({
-      error: null,
-      data: table === 'bill_shares' ? [{ id: 'share-1', sender_id: sender,
-        bill: { id: 'received', user_id: sender, data: bill('received') } }] : [],
-    }));
-    cloud.identities.mockResolvedValue([{ id: sender, display_name: 'Verified sender' }]);
+    rpcResponse = Promise.resolve({ data: { owned: [], received: [{
+      id: 'share-1', sender: { display_name: 'Verified sender' },
+      bill: { id: 'received', user_id: sender, data: { ...bill('received'), user_id: sender } },
+    }] }, error: null });
     expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
-    expect(cloud.identities).toHaveBeenCalledWith([sender]);
-    expect(cloud.selections.every(row => row.table !== 'profiles' && !row.fields.includes('profiles!'))).toBe(true);
+    expect(cloud.identities).not.toHaveBeenCalled();
+    expect(cloud.selections).toEqual([]);
     expect(useBillStore.getState().sharedBills).toEqual([
       expect.objectContaining({ id: 'received', user_id: sender, shareId: 'share-1', sharedBy: 'Verified sender', isSharedBill: true }),
     ]);
   });
 
-  it('keeps shared history fallback when identity lookup fails', async () => {
+  it('keeps an authorized received bill when the RPC sender name is absent', async () => {
     const sender = '11111111-1111-4111-8111-111111111111';
-    rpcResponse = Promise.resolve({ data: null, error: { code: '42883' } });
-    cloud.tableRows.mockImplementation((table: string) => ({
-      error: null,
-      data: table === 'bill_shares' ? [{ id: 'share-1', sender_id: sender,
-        bill: { id: 'received', user_id: sender, data: bill('received') } }] : [],
-    }));
-    cloud.identities.mockRejectedValue(new Error('identity unavailable'));
+    rpcResponse = Promise.resolve({ data: { owned: [], received: [{
+      id: 'share-1', sender: { display_name: null },
+      bill: { id: 'received', user_id: sender, data: { ...bill('received'), user_id: sender } },
+    }] }, error: null });
     expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
     expect(useBillStore.getState().historyFetchState).toBe('success');
     expect(useBillStore.getState().sharedBills).toEqual([
       expect.objectContaining({ id: 'received', sharedBy: 'Bạn bè', isSharedBill: true }),
     ]);
+    expect(cloud.identities).not.toHaveBeenCalled();
+    expect(cloud.selections).toEqual([]);
+  });
+
+  it.each(['PGRST202', '42883'])('fails closed without direct shared bill fallback on %s', async code => {
+    const existing = bill('existing');
+    useBillStore.setState({ history: [existing] });
+    rpcResponse = Promise.resolve({ data: null, error: { code, message: 'History RPC unavailable' } });
+    cloud.tableRows.mockImplementation(() => { throw new Error('Direct history read forbidden'); });
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(false);
+    expect(useBillStore.getState().historyFetchState).toBe('error');
+    expect(useBillStore.getState().history).toEqual([existing]);
+    expect(useBillStore.getState().sharedBills).toEqual([]);
+    expect(cloud.selections).toEqual([]);
+    expect(cloud.tableRows).not.toHaveBeenCalled();
+    expect(cloud.identities).not.toHaveBeenCalled();
   });
 
   it('ignores a response captured for a previous user session', async () => {

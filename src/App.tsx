@@ -103,11 +103,12 @@ function AppContent() {
 
   // Lắng nghe Realtime trực tiếp cho hóa đơn đang mở
   const currentBillId = currentBill?.id;
+  const activeOwnedBill = Boolean(currentBill && !currentBill.isSharedBill && currentBill.user_id === userId);
   // Keep the mutation guard fresh without tearing down Realtime on every edit.
   const hydrationGuardRef = useRef(captureBillHydrationGuard());
   hydrationGuardRef.current = captureBillHydrationGuard();
   useEffect(() => {
-    if (!currentBillId || !userId || !supabase) return;
+    if (!currentBillId || !userId || !supabase || !activeOwnedBill) return;
 
     const client = supabase;
     let active = true;
@@ -125,7 +126,7 @@ function AppContent() {
         },
         (payload: any) => {
           if (!active || !isBillSessionCurrent(session, userId) || !hydrationGuardRef.current()) return;
-          if (payload.new?.id !== currentBillId) return;
+          if (payload.new?.id !== currentBillId || payload.new?.user_id !== userId) return;
           const raw = payload.new?.data || payload.new || {};
           const newConfirmations =
             raw.transfer_confirmations || payload.new?.transfer_confirmations;
@@ -136,7 +137,7 @@ function AppContent() {
 
           if (newConfirmations !== undefined || newSettled !== undefined) {
             applyRemoteBillUpdate((state) => {
-              if (!state.currentBill || state.currentBill.id !== currentBillId) return state;
+              if (!state.currentBill || state.currentBill.id !== currentBillId || state.currentBill.isSharedBill || state.currentBill.user_id !== userId) return state;
               const nextBill = {
                 ...state.currentBill,
                 transfer_confirmations: newConfirmations ?? state.currentBill.transfer_confirmations,
@@ -157,7 +158,7 @@ function AppContent() {
       active = false;
       void client.removeChannel(channel);
     };
-  }, [currentBillId, userId]);
+  }, [currentBillId, userId, activeOwnedBill]);
 
 
   // Admin is optional for the standard workspace and must fail closed.

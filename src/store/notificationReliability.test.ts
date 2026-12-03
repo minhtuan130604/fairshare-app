@@ -23,6 +23,10 @@ const cloud = vi.hoisted(() => ({
 
 vi.mock('../lib/supabase', () => ({
   supabase: {
+    rpc: (name: string) => {
+      if (name !== 'fairshare_list_received_share_refs') throw new Error(`Unexpected RPC: ${name}`);
+      return cloud.terminal('bill_shares', { userId: auth.user?.id });
+    },
     from: (table: string) => {
       const context: { userId?: string } = {};
       const query: any = {};

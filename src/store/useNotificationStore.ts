@@ -196,15 +196,12 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
       if (!valid()) return;
 
-      // 2. Hóa đơn được chia sẻ (tối ưu: chỉ select đúng id, title của bill)
-      const { data: billRows, error: billError } = await bounded(supabase
-        .from('bill_shares')
-        .select('id, bill_id, sender_id, created_at, bill:bills (id, title)')
-        .eq('receiver_id', user.id)
-        .order('created_at', { ascending: false })
-        .limit(30));
+      // 2. Authorized share metadata; no raw bills join.
+      const { data: shareRefs, error: billError } = await bounded(supabase.rpc('fairshare_list_received_share_refs'));
       if (billError) throw billError;
       if (!valid()) return;
+      if (!Array.isArray(shareRefs)) throw new Error('Invalid received share references');
+      const billRows = shareRefs as Array<{ id: string; bill_id: string; sender_id: string; created_at: string; bill: { id: string; title: string } }>;
 
       // 3. Phản hồi hỗ trợ từ Admin
       const { data: supportRows, error: supportError } = await bounded(supabase

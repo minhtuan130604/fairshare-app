@@ -13,6 +13,10 @@ const testState = vi.hoisted(() => {
 
   const emptyRows = () => ({ data: [], error: null });
   const supabase = {
+    rpc(name: string) {
+      if (name !== 'fairshare_list_received_share_refs') throw new Error(`Unexpected RPC: ${name}`);
+      return Promise.resolve(emptyRows());
+    },
     channel(name: string) {
       const record: any = { name, handlers: [], removed: false, subscribed: false };
       const channel = {
