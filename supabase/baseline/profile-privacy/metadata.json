@@ -1,0 +1,375 @@
+{
+  "tables": [
+    {
+      "owner": "postgres",
+      "privileges": [
+        "postgres=arwdDxtm/postgres"
+      ],
+      "rls_forced": false,
+      "table_name": "snapshot_cleanup_backup",
+      "rls_enabled": true,
+      "schema_name": "fairshare_private"
+    },
+    {
+      "owner": "postgres",
+      "privileges": [
+        "postgres=arwdDxtm/postgres",
+        "service_role=arwdDxtm/postgres"
+      ],
+      "rls_forced": false,
+      "table_name": "fairshare_payment_permissions",
+      "rls_enabled": true,
+      "schema_name": "public"
+    },
+    {
+      "owner": "postgres",
+      "privileges": [
+        "postgres=arwdDxtm/postgres",
+        "service_role=arwdDxtm/postgres",
+        "authenticated=arw/postgres"
+      ],
+      "rls_forced": false,
+      "table_name": "profiles",
+      "rls_enabled": true,
+      "schema_name": "public"
+    }
+  ],
+  "columns": [
+    {
+      "udt_name": "text",
+      "data_type": "text",
+      "table_name": "snapshot_cleanup_backup",
+      "column_name": "entity_type",
+      "is_nullable": "NO",
+      "table_schema": "fairshare_private",
+      "column_default": null,
+      "ordinal_position": 1
+    },
+    {
+      "udt_name": "text",
+      "data_type": "text",
+      "table_name": "snapshot_cleanup_backup",
+      "column_name": "entity_id",
+      "is_nullable": "NO",
+      "table_schema": "fairshare_private",
+      "column_default": null,
+      "ordinal_position": 2
+    },
+    {
+      "udt_name": "jsonb",
+      "data_type": "jsonb",
+      "table_name": "snapshot_cleanup_backup",
+      "column_name": "original_data",
+      "is_nullable": "NO",
+      "table_schema": "fairshare_private",
+      "column_default": null,
+      "ordinal_position": 3
+    },
+    {
+      "udt_name": "jsonb",
+      "data_type": "jsonb",
+      "table_name": "snapshot_cleanup_backup",
+      "column_name": "expected_data",
+      "is_nullable": "NO",
+      "table_schema": "fairshare_private",
+      "column_default": null,
+      "ordinal_position": 4
+    },
+    {
+      "udt_name": "timestamptz",
+      "data_type": "timestamp with time zone",
+      "table_name": "snapshot_cleanup_backup",
+      "column_name": "backed_up_at",
+      "is_nullable": "NO",
+      "table_schema": "fairshare_private",
+      "column_default": "now()",
+      "ordinal_position": 5
+    },
+    {
+      "udt_name": "text",
+      "data_type": "text",
+      "table_name": "fairshare_payment_permissions",
+      "column_name": "bill_id",
+      "is_nullable": "NO",
+      "table_schema": "public",
+      "column_default": null,
+      "ordinal_position": 1
+    },
+    {
+      "udt_name": "uuid",
+      "data_type": "uuid",
+      "table_name": "fairshare_payment_permissions",
+      "column_name": "recipient_user_id",
+      "is_nullable": "NO",
+      "table_schema": "public",
+      "column_default": null,
+      "ordinal_position": 2
+    },
+    {
+      "udt_name": "uuid",
+      "data_type": "uuid",
+      "table_name": "fairshare_payment_permissions",
+      "column_name": "payer_user_id",
+      "is_nullable": "NO",
+      "table_schema": "public",
+      "column_default": null,
+      "ordinal_position": 3
+    },
+    {
+      "udt_name": "timestamptz",
+      "data_type": "timestamp with time zone",
+      "table_name": "fairshare_payment_permissions",
+      "column_name": "created_at",
+      "is_nullable": "NO",
+      "table_schema": "public",
+      "column_default": "now()",
+      "ordinal_position": 4
+    }
+  ],
+  "indexes": [
+    {
+      "indexdef": "CREATE INDEX fairshare_payment_permissions_payer_idx ON public.fairshare_payment_permissions USING btree (payer_user_id, bill_id)",
+      "indexname": "fairshare_payment_permissions_payer_idx",
+      "tablename": "fairshare_payment_permissions",
+      "schemaname": "public"
+    },
+    {
+      "indexdef": "CREATE UNIQUE INDEX fairshare_payment_permissions_pkey ON public.fairshare_payment_permissions USING btree (bill_id, recipient_user_id, payer_user_id)",
+      "indexname": "fairshare_payment_permissions_pkey",
+      "tablename": "fairshare_payment_permissions",
+      "schemaname": "public"
+    },
+    {
+      "indexdef": "CREATE UNIQUE INDEX snapshot_cleanup_backup_pkey ON fairshare_private.snapshot_cleanup_backup USING btree (entity_type, entity_id)",
+      "indexname": "snapshot_cleanup_backup_pkey",
+      "tablename": "snapshot_cleanup_backup",
+      "schemaname": "fairshare_private"
+    }
+  ],
+  "policies": [
+    {
+      "cmd": "INSERT",
+      "qual": null,
+      "roles": [
+        "authenticated"
+      ],
+      "tablename": "profiles",
+      "permissive": "PERMISSIVE",
+      "policyname": "profiles_insert_own",
+      "schemaname": "public",
+      "with_check": "(id = ( SELECT auth.uid() AS uid))"
+    },
+    {
+      "cmd": "SELECT",
+      "qual": "(id = ( SELECT auth.uid() AS uid))",
+      "roles": [
+        "authenticated"
+      ],
+      "tablename": "profiles",
+      "permissive": "PERMISSIVE",
+      "policyname": "profiles_select_own",
+      "schemaname": "public",
+      "with_check": null
+    },
+    {
+      "cmd": "UPDATE",
+      "qual": "(id = ( SELECT auth.uid() AS uid))",
+      "roles": [
+        "authenticated"
+      ],
+      "tablename": "profiles",
+      "permissive": "PERMISSIVE",
+      "policyname": "profiles_update_own",
+      "schemaname": "public",
+      "with_check": "(id = ( SELECT auth.uid() AS uid))"
+    }
+  ],
+  "triggers": [
+    {
+      "enabled": "O",
+      "definition": "CREATE TRIGGER fairshare_guard_bill_payment_snapshots BEFORE INSERT OR UPDATE OF data ON bills FOR EACH ROW EXECUTE FUNCTION fairshare_private.guard_bill_payment_snapshots()",
+      "table_name": "bills",
+      "schema_name": "public",
+      "trigger_name": "fairshare_guard_bill_payment_snapshots"
+    },
+    {
+      "enabled": "O",
+      "definition": "CREATE TRIGGER fairshare_guard_group_payment_snapshots BEFORE INSERT OR UPDATE OF member_groups ON profiles FOR EACH ROW EXECUTE FUNCTION fairshare_private.guard_group_payment_snapshots()",
+      "table_name": "profiles",
+      "schema_name": "public",
+      "trigger_name": "fairshare_guard_group_payment_snapshots"
+    }
+  ],
+  "functions": [
+    {
+      "owner": "postgres",
+      "arguments": "",
+      "definition": "CREATE OR REPLACE FUNCTION fairshare_private.guard_bill_payment_snapshots()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n    v_array_key text;\r\nBEGIN\r\n\r\n    IF jsonb_typeof(NEW.data)\r\n       IS DISTINCT FROM 'object' THEN\r\n        RETURN NEW;\r\n    END IF;\r\n\r\n    FOREACH v_array_key IN ARRAY\r\n        ARRAY['members', 'timelineMembers']\r\n    LOOP\r\n\r\n        IF jsonb_typeof(\r\n            NEW.data->v_array_key\r\n        ) = 'array' THEN\r\n\r\n            NEW.data := jsonb_set(\r\n                NEW.data,\r\n                ARRAY[v_array_key],\r\n\r\n                fairshare_private\r\n                    .strip_linked_payment_snapshots(\r\n                        NEW.data->v_array_key\r\n                    ),\r\n\r\n                false\r\n            );\r\n\r\n        END IF;\r\n\r\n    END LOOP;\r\n\r\n    RETURN NEW;\r\n\r\nEND;\r\n$function$\n",
+      "privileges": [
+        "postgres=X/postgres"
+      ],
+      "schema_name": "fairshare_private",
+      "configuration": [
+        "search_path=\"\""
+      ],
+      "function_name": "guard_bill_payment_snapshots",
+      "security_definer": true
+    },
+    {
+      "owner": "postgres",
+      "arguments": "",
+      "definition": "CREATE OR REPLACE FUNCTION fairshare_private.guard_group_payment_snapshots()\n RETURNS trigger\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n    v_group record;\r\n    v_clean_group jsonb;\r\n    v_groups jsonb := '[]'::jsonb;\r\nBEGIN\r\n\r\n    IF jsonb_typeof(NEW.member_groups)\r\n       IS DISTINCT FROM 'array' THEN\r\n        RETURN NEW;\r\n    END IF;\r\n\r\n\r\n    FOR v_group IN\r\n\r\n        SELECT g.value AS group_data\r\n\r\n        FROM jsonb_array_elements(\r\n            NEW.member_groups\r\n        ) WITH ORDINALITY AS g(value, position)\r\n\r\n        ORDER BY g.position\r\n\r\n    LOOP\r\n\r\n        v_clean_group := v_group.group_data;\r\n\r\n        IF jsonb_typeof(\r\n            v_clean_group->'members'\r\n        ) = 'array' THEN\r\n\r\n            v_clean_group := jsonb_set(\r\n                v_clean_group,\r\n\r\n                '{members}',\r\n\r\n                fairshare_private\r\n                    .strip_linked_payment_snapshots(\r\n                        v_clean_group->'members'\r\n                    ),\r\n\r\n                false\r\n            );\r\n\r\n        END IF;\r\n\r\n        v_groups :=\r\n            v_groups ||\r\n            jsonb_build_array(v_clean_group);\r\n\r\n    END LOOP;\r\n\r\n\r\n    NEW.member_groups := v_groups;\r\n\r\n    RETURN NEW;\r\n\r\nEND;\r\n$function$\n",
+      "privileges": [
+        "postgres=X/postgres"
+      ],
+      "schema_name": "fairshare_private",
+      "configuration": [
+        "search_path=\"\""
+      ],
+      "function_name": "guard_group_payment_snapshots",
+      "security_definer": true
+    },
+    {
+      "owner": "postgres",
+      "arguments": "p_members jsonb",
+      "definition": "CREATE OR REPLACE FUNCTION fairshare_private.strip_linked_payment_snapshots(p_members jsonb)\n RETURNS jsonb\n LANGUAGE sql\n STABLE\n SET search_path TO ''\nAS $function$\r\n\r\n    SELECT CASE\r\n\r\n        WHEN jsonb_typeof(p_members) = 'array'\r\n\r\n        THEN COALESCE(\r\n            (\r\n                SELECT jsonb_agg(\r\n                    CASE\r\n\r\n                        WHEN jsonb_typeof(m.member) = 'object'\r\n\r\n                        AND EXISTS (\r\n                            SELECT 1\r\n                            FROM public.profiles AS p\r\n\r\n                            WHERE p.id::text = COALESCE(\r\n                                NULLIF(\r\n                                    m.member->>'userId',\r\n                                    ''\r\n                                ),\r\n                                NULLIF(\r\n                                    m.member->>'user_id',\r\n                                    ''\r\n                                ),\r\n                                NULLIF(\r\n                                    m.member->>'id',\r\n                                    ''\r\n                                )\r\n                            )\r\n                        )\r\n\r\n                        THEN m.member - ARRAY[\r\n                            'bank_name',\r\n                            'account_number',\r\n                            'account_holder',\r\n                            'phone_number',\r\n                            'russia_bank',\r\n                            'russia_account_holder',\r\n                            'russia_qr_url',\r\n                            'custom_qr_url',\r\n                            'bankInfo'\r\n                        ]::text[]\r\n\r\n                        ELSE m.member\r\n\r\n                    END\r\n                    ORDER BY m.position\r\n                )\r\n\r\n                FROM jsonb_array_elements(p_members)\r\n                WITH ORDINALITY AS m(member, position)\r\n            ),\r\n            '[]'::jsonb\r\n        )\r\n\r\n        ELSE p_members\r\n\r\n    END;\r\n\r\n$function$\n",
+      "privileges": [
+        "postgres=X/postgres"
+      ],
+      "schema_name": "fairshare_private",
+      "configuration": [
+        "search_path=\"\""
+      ],
+      "function_name": "strip_linked_payment_snapshots",
+      "security_definer": false
+    },
+    {
+      "owner": "postgres",
+      "arguments": "p_account_ids uuid[]",
+      "definition": "CREATE OR REPLACE FUNCTION public.fairshare_get_account_identities(p_account_ids uuid[])\n RETURNS TABLE(id uuid, display_name text, username text, avatar_url text)\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n    v_actor uuid := auth.uid();\r\n    v_email text := lower(\r\n        COALESCE(auth.jwt()->>'email', '')\r\n    );\r\nBEGIN\r\n    IF v_actor IS NULL THEN\r\n        RAISE EXCEPTION 'Authentication required'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    IF COALESCE(cardinality(p_account_ids), 0) > 100 THEN\r\n        RAISE EXCEPTION 'Too many account IDs'\r\n            USING ERRCODE = '22023';\r\n    END IF;\r\n\r\n    RETURN QUERY\r\n    SELECT\r\n        p.id,\r\n        p.display_name,\r\n        p.username,\r\n        CASE\r\n            WHEN p.avatar_url ~* '^https://'\r\n            THEN p.avatar_url\r\n            ELSE NULL\r\n        END\r\n    FROM public.profiles AS p\r\n    WHERE p.id = ANY(p_account_ids)\r\n      AND (\r\n          p.id = v_actor\r\n\r\n          -- Accepted friendship.\r\n          OR EXISTS (\r\n              SELECT 1\r\n              FROM public.friendships AS f\r\n              WHERE f.status = 'accepted'\r\n                AND (\r\n                    (\r\n                        f.user_id = v_actor\r\n                        AND f.friend_id = p.id\r\n                    )\r\n                    OR\r\n                    (\r\n                        f.friend_id = v_actor\r\n                        AND f.user_id = p.id\r\n                    )\r\n                )\r\n          )\r\n\r\n          -- Sender of an incoming pending invitation.\r\n          OR EXISTS (\r\n              SELECT 1\r\n              FROM public.friendships AS f\r\n              WHERE f.status = 'pending'\r\n                AND f.user_id = p.id\r\n                AND (\r\n                    f.friend_id = v_actor\r\n                    OR (\r\n                        f.friend_id IS NULL\r\n                        AND v_email <> ''\r\n                        AND lower(f.friend_email) = v_email\r\n                    )\r\n                )\r\n          )\r\n\r\n          -- Existing direct bill-sharing relationship.\r\n          OR EXISTS (\r\n              SELECT 1\r\n              FROM public.bill_shares AS s\r\n              JOIN public.bills AS b\r\n                ON b.id = s.bill_id\r\n               AND b.user_id = s.sender_id\r\n              WHERE (\r\n                  s.sender_id = v_actor\r\n                  AND s.receiver_id = p.id\r\n              )\r\n              OR (\r\n                  s.receiver_id = v_actor\r\n                  AND s.sender_id = p.id\r\n              )\r\n          )\r\n      )\r\n    ORDER BY p.id;\r\nEND;\r\n$function$\n",
+      "privileges": [
+        "postgres=X/postgres",
+        "service_role=X/postgres",
+        "authenticated=X/postgres"
+      ],
+      "schema_name": "public",
+      "configuration": [
+        "search_path=\"\""
+      ],
+      "function_name": "fairshare_get_account_identities",
+      "security_definer": true
+    },
+    {
+      "owner": "postgres",
+      "arguments": "",
+      "definition": "CREATE OR REPLACE FUNCTION public.fairshare_get_friend_profiles()\n RETURNS TABLE(id uuid, display_name text, username text, avatar_url text)\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n    v_actor uuid := auth.uid();\r\nBEGIN\r\n    IF v_actor IS NULL THEN\r\n        RAISE EXCEPTION 'Authentication required'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    RETURN QUERY\r\n    SELECT\r\n        p.id,\r\n        p.display_name,\r\n        p.username,\r\n        CASE\r\n            WHEN p.avatar_url ~* '^https://'\r\n            THEN p.avatar_url\r\n            ELSE NULL\r\n        END\r\n    FROM public.profiles AS p\r\n    WHERE p.id <> v_actor\r\n      AND EXISTS (\r\n          SELECT 1\r\n          FROM public.friendships AS f\r\n          WHERE f.status = 'accepted'\r\n            AND (\r\n                (\r\n                    f.user_id = v_actor\r\n                    AND f.friend_id = p.id\r\n                )\r\n                OR\r\n                (\r\n                    f.friend_id = v_actor\r\n                    AND f.user_id = p.id\r\n                )\r\n            )\r\n      )\r\n    ORDER BY\r\n        lower(COALESCE(p.display_name, '')),\r\n        p.id;\r\nEND;\r\n$function$\n",
+      "privileges": [
+        "postgres=X/postgres",
+        "service_role=X/postgres",
+        "authenticated=X/postgres"
+      ],
+      "schema_name": "public",
+      "configuration": [
+        "search_path=\"\""
+      ],
+      "function_name": "fairshare_get_friend_profiles",
+      "security_definer": true
+    },
+    {
+      "owner": "postgres",
+      "arguments": "p_bill_id text, p_transfer_key text",
+      "definition": "CREATE OR REPLACE FUNCTION public.fairshare_get_payment_details(p_bill_id text, p_transfer_key text)\n RETURNS jsonb\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n    v_actor uuid := auth.uid();\r\n    v_bill public.bills%ROWTYPE;\r\n    v_transfer record;\r\n    v_result jsonb;\r\nBEGIN\r\n    IF v_actor IS NULL THEN\r\n        RAISE EXCEPTION 'Authentication required'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    IF p_bill_id IS NULL\r\n       OR p_transfer_key IS NULL\r\n       OR length(p_bill_id) > 200\r\n       OR length(p_transfer_key) > 500 THEN\r\n        RAISE EXCEPTION 'Invalid transfer reference'\r\n            USING ERRCODE = '22023';\r\n    END IF;\r\n\r\n    SELECT b.*\r\n    INTO v_bill\r\n    FROM public.bills AS b\r\n    WHERE b.id = p_bill_id;\r\n\r\n    IF NOT FOUND THEN\r\n        RAISE EXCEPTION 'Bill unavailable'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    IF v_bill.user_id <> v_actor\r\n       AND NOT EXISTS (\r\n           SELECT 1\r\n           FROM public.bill_shares AS s\r\n           WHERE s.bill_id = p_bill_id\r\n             AND s.sender_id = v_bill.user_id\r\n             AND s.receiver_id = v_actor\r\n       ) THEN\r\n        RAISE EXCEPTION 'No access to this bill'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    SELECT t.*\r\n    INTO v_transfer\r\n    FROM fairshare_private.payment_ledger(\r\n        v_bill.data,\r\n        v_bill.user_id\r\n    ) AS t\r\n    WHERE t.transfer_key = p_transfer_key;\r\n\r\n    IF NOT FOUND THEN\r\n        RETURN NULL;\r\n    END IF;\r\n\r\n    IF v_transfer.receiver_user_id IS NULL\r\n       OR v_transfer.payer_user_id IS NULL\r\n       OR v_transfer.receiver_user_id =\r\n          v_transfer.payer_user_id THEN\r\n        RETURN NULL;\r\n    END IF;\r\n\r\n    IF v_actor <> v_transfer.payer_user_id\r\n       AND v_actor <> v_transfer.receiver_user_id THEN\r\n        RAISE EXCEPTION 'Transfer access denied'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    -- Verify that both parties retain bill access.\r\n    IF EXISTS (\r\n        SELECT 1\r\n        FROM unnest(\r\n            ARRAY[\r\n                v_transfer.payer_user_id,\r\n                v_transfer.receiver_user_id\r\n            ]::uuid[]\r\n        ) AS parties(account_id)\r\n        WHERE parties.account_id <> v_bill.user_id\r\n          AND NOT EXISTS (\r\n              SELECT 1\r\n              FROM public.bill_shares AS s\r\n              WHERE s.bill_id = p_bill_id\r\n                AND s.sender_id = v_bill.user_id\r\n                AND s.receiver_id = parties.account_id\r\n          )\r\n    ) THEN\r\n        RETURN NULL;\r\n    END IF;\r\n\r\n    -- A recipient can always read their own details.\r\n    -- A payer needs the recipient's explicit permission.\r\n    IF v_actor <> v_transfer.receiver_user_id\r\n       AND NOT EXISTS (\r\n           SELECT 1\r\n           FROM public.fairshare_payment_permissions AS pp\r\n           WHERE pp.bill_id = p_bill_id\r\n             AND pp.recipient_user_id =\r\n                 v_transfer.receiver_user_id\r\n             AND pp.payer_user_id = v_actor\r\n       ) THEN\r\n        RETURN NULL;\r\n    END IF;\r\n\r\n    SELECT\r\n        CASE v_bill.data->>'currency'\r\n            WHEN 'VND' THEN jsonb_build_object(\r\n                'bank_name', p.bank_name,\r\n                'account_number', p.account_number,\r\n                'account_holder', p.account_holder\r\n            )\r\n\r\n            WHEN 'RUB' THEN jsonb_build_object(\r\n                'phone_number', p.phone_number,\r\n                'russia_bank', p.russia_bank,\r\n                'russia_account_holder',\r\n                    p.russia_account_holder,\r\n                'russia_qr_url',\r\n                    CASE\r\n                        WHEN p.russia_qr_url ~* '^https://'\r\n                        THEN p.russia_qr_url\r\n                        ELSE NULL\r\n                    END\r\n            )\r\n\r\n            ELSE NULL\r\n        END\r\n    INTO v_result\r\n    FROM public.profiles AS p\r\n    WHERE p.id = v_transfer.receiver_user_id;\r\n\r\n    RETURN v_result;\r\nEND;\r\n$function$\n",
+      "privileges": [
+        "postgres=X/postgres",
+        "service_role=X/postgres",
+        "authenticated=X/postgres"
+      ],
+      "schema_name": "public",
+      "configuration": [
+        "search_path=\"\""
+      ],
+      "function_name": "fairshare_get_payment_details",
+      "security_definer": true
+    },
+    {
+      "owner": "postgres",
+      "arguments": "p_bill_id text",
+      "definition": "CREATE OR REPLACE FUNCTION public.fairshare_get_payment_permissions(p_bill_id text)\n RETURNS TABLE(payer_user_id uuid)\n LANGUAGE plpgsql\n STABLE SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n    v_actor uuid := auth.uid();\r\nBEGIN\r\n    IF v_actor IS NULL THEN\r\n        RAISE EXCEPTION 'Authentication required'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    IF p_bill_id IS NULL\r\n       OR length(p_bill_id) NOT BETWEEN 1 AND 200 THEN\r\n        RAISE EXCEPTION 'Invalid bill reference'\r\n            USING ERRCODE = '22023';\r\n    END IF;\r\n\r\n    RETURN QUERY\r\n    SELECT pp.payer_user_id\r\n    FROM public.fairshare_payment_permissions AS pp\r\n    JOIN public.bills AS b\r\n        ON b.id = pp.bill_id\r\n    WHERE pp.bill_id = p_bill_id\r\n      AND pp.recipient_user_id = v_actor\r\n      AND (\r\n          b.user_id = v_actor\r\n          OR EXISTS (\r\n              SELECT 1\r\n              FROM public.bill_shares AS s\r\n              WHERE s.bill_id = b.id\r\n                AND s.sender_id = b.user_id\r\n                AND s.receiver_id = v_actor\r\n          )\r\n      )\r\n      AND (\r\n          b.user_id = pp.payer_user_id\r\n          OR EXISTS (\r\n              SELECT 1\r\n              FROM public.bill_shares AS s\r\n              WHERE s.bill_id = b.id\r\n                AND s.sender_id = b.user_id\r\n                AND s.receiver_id = pp.payer_user_id\r\n          )\r\n      )\r\n    ORDER BY pp.payer_user_id;\r\nEND;\r\n$function$\n",
+      "privileges": [
+        "postgres=X/postgres",
+        "service_role=X/postgres",
+        "authenticated=X/postgres"
+      ],
+      "schema_name": "public",
+      "configuration": [
+        "search_path=\"\""
+      ],
+      "function_name": "fairshare_get_payment_permissions",
+      "security_definer": true
+    },
+    {
+      "owner": "postgres",
+      "arguments": "p_bill_id text, p_payer_user_id uuid, p_allowed boolean",
+      "definition": "CREATE OR REPLACE FUNCTION public.fairshare_set_payment_permission(p_bill_id text, p_payer_user_id uuid, p_allowed boolean)\n RETURNS boolean\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n    v_actor uuid := auth.uid();\r\n    v_bill public.bills%ROWTYPE;\r\nBEGIN\r\n    IF v_actor IS NULL THEN\r\n        RAISE EXCEPTION 'Authentication required'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    IF p_bill_id IS NULL\r\n       OR p_payer_user_id IS NULL\r\n       OR p_payer_user_id = v_actor\r\n       OR p_allowed IS NULL THEN\r\n        RAISE EXCEPTION 'Invalid payment permission'\r\n            USING ERRCODE = '22023';\r\n    END IF;\r\n\r\n    -- Revocation must remain possible even if\r\n    -- the bill relationship has changed.\r\n    IF NOT p_allowed THEN\r\n        DELETE FROM public.fairshare_payment_permissions\r\n        WHERE bill_id = p_bill_id\r\n          AND recipient_user_id = v_actor\r\n          AND payer_user_id = p_payer_user_id;\r\n\r\n        RETURN false;\r\n    END IF;\r\n\r\n    SELECT b.*\r\n    INTO v_bill\r\n    FROM public.bills AS b\r\n    WHERE b.id = p_bill_id\r\n    FOR UPDATE;\r\n\r\n    IF NOT FOUND THEN\r\n        RAISE EXCEPTION 'Bill unavailable'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    -- Both parties must independently have bill access.\r\n    IF v_bill.user_id <> v_actor\r\n       AND NOT EXISTS (\r\n           SELECT 1\r\n           FROM public.bill_shares AS s\r\n           WHERE s.bill_id = p_bill_id\r\n             AND s.sender_id = v_bill.user_id\r\n             AND s.receiver_id = v_actor\r\n       ) THEN\r\n        RAISE EXCEPTION 'No access to this bill'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    IF v_bill.user_id <> p_payer_user_id\r\n       AND NOT EXISTS (\r\n           SELECT 1\r\n           FROM public.bill_shares AS s\r\n           WHERE s.bill_id = p_bill_id\r\n             AND s.sender_id = v_bill.user_id\r\n             AND s.receiver_id = p_payer_user_id\r\n       ) THEN\r\n        RAISE EXCEPTION 'Payer has no bill access'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    -- Require an existing transfer from payer\r\n    -- to the authenticated recipient.\r\n    IF NOT EXISTS (\r\n        SELECT 1\r\n        FROM fairshare_private.payment_ledger(\r\n            v_bill.data,\r\n            v_bill.user_id\r\n        ) AS t\r\n        WHERE t.receiver_user_id = v_actor\r\n          AND t.payer_user_id = p_payer_user_id\r\n          AND t.amount > 0\r\n    ) THEN\r\n        RAISE EXCEPTION 'No matching transfer'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    INSERT INTO public.fairshare_payment_permissions (\r\n        bill_id,\r\n        recipient_user_id,\r\n        payer_user_id\r\n    )\r\n    VALUES (\r\n        p_bill_id,\r\n        v_actor,\r\n        p_payer_user_id\r\n    )\r\n    ON CONFLICT DO NOTHING;\r\n\r\n    RETURN true;\r\nEND;\r\n$function$\n",
+      "privileges": [
+        "postgres=X/postgres",
+        "service_role=X/postgres",
+        "authenticated=X/postgres"
+      ],
+      "schema_name": "public",
+      "configuration": [
+        "search_path=\"\""
+      ],
+      "function_name": "fairshare_set_payment_permission",
+      "security_definer": true
+    }
+  ],
+  "checkpoint": "P3.1C-Profile-Privacy",
+  "git_commit": "11ebf07",
+  "constraints": [
+    {
+      "validated": true,
+      "definition": "FOREIGN KEY (bill_id) REFERENCES bills(id) ON DELETE CASCADE",
+      "table_name": "fairshare_payment_permissions",
+      "schema_name": "public",
+      "constraint_name": "fairshare_payment_permissions_bill_id_fkey"
+    },
+    {
+      "validated": true,
+      "definition": "FOREIGN KEY (payer_user_id) REFERENCES auth.users(id) ON DELETE CASCADE",
+      "table_name": "fairshare_payment_permissions",
+      "schema_name": "public",
+      "constraint_name": "fairshare_payment_permissions_payer_user_id_fkey"
+    },
+    {
+      "validated": true,
+      "definition": "PRIMARY KEY (bill_id, recipient_user_id, payer_user_id)",
+      "table_name": "fairshare_payment_permissions",
+      "schema_name": "public",
+      "constraint_name": "fairshare_payment_permissions_pkey"
+    },
+    {
+      "validated": true,
+      "definition": "FOREIGN KEY (recipient_user_id) REFERENCES auth.users(id) ON DELETE CASCADE",
+      "table_name": "fairshare_payment_permissions",
+      "schema_name": "public",
+      "constraint_name": "fairshare_payment_permissions_recipient_user_id_fkey"
+    },
+    {
+      "validated": true,
+      "definition": "CHECK (recipient_user_id <> payer_user_id)",
+      "table_name": "fairshare_payment_permissions",
+      "schema_name": "public",
+      "constraint_name": "payment_permission_distinct_users"
+    },
+    {
+      "validated": true,
+      "definition": "PRIMARY KEY (entity_type, entity_id)",
+      "table_name": "snapshot_cleanup_backup",
+      "schema_name": "fairshare_private",
+      "constraint_name": "snapshot_cleanup_backup_pkey"
+    }
+  ],
+  "exported_at": "2026-12-03T14:58:31.522974+00:00",
+  "database_version": "17.11"
+}
