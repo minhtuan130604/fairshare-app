@@ -3,6 +3,7 @@ import { OCR_TIMEOUT_MS, requestReceipt } from './ocrClient';
 
 const receipt = {
   language: 'ru', title: 'Кафе', category: 'dining', vatRate: null, serviceRate: 0,
+  vatMode: 'none', vatRates: [], serviceMode: 'none', reportedServiceRate: null, roundingAdjustment: null, discountAmount: null,
   items: [{ name: 'Чай', quantity: 1, price: 79.99 }], detectedTotal: 79.99,
 };
 
@@ -54,4 +55,13 @@ describe('OCR client security contract', () => {
       vi.useRealTimers();
     }
   });
+});
+
+// R2 must also handle an older deployed OCR function returning the R1 shape.
+it('normalizes old positive VAT to an informational rate without retrying', async () => {
+  const invoke = vi.fn(async () => ({ data: { language: 'ru', title: '', category: 'shopping',
+    vatRate: 18, serviceRate: 0, items: [{ name: 'Tea', quantity: 1, price: 100 }], detectedTotal: 100 }, error: null }));
+  const result = await requestReceipt('image', invoke);
+  expect(result).toMatchObject({ vatRate: 0, vatMode: 'unknown', vatRates: [18] });
+  expect(invoke).toHaveBeenCalledTimes(1);
 });

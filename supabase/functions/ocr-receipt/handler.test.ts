@@ -22,6 +22,7 @@ const userId = '11111111-1111-4111-8111-111111111111';
 const requestId = '22222222-2222-4222-8222-222222222222';
 const usageId = '33333333-3333-4333-8333-333333333333';
 const receipt = { language: 'ru', title: 'Кафе', category: 'dining', vatRate: null, serviceRate: 0,
+  vatMode: 'none', vatRates: [], serviceMode: 'none', reportedServiceRate: null, roundingAdjustment: null, discountAmount: null,
   items: [{ name: 'Чай', quantity: 1.25, price: 79.99 }], detectedTotal: 99.9875 };
 function makeRequest(body: unknown = { base64Image: JPEG, requestId }, token = 'token', method = 'POST') {
   return new Request('https://example.test/ocr', { method,
@@ -183,4 +184,78 @@ Deno.test('provider errors and incomplete output do not retry', async () => {
     catch (error) { assert(error instanceof OcrFailure); equal(error.code, code); }
     equal(count, 1);
   }
+});
+
+Deno.test('included mixed VAT stays informational and duplicate receipt lines survive', async () => {
+  const items = [
+    { name: 'Cider', price: 74.9, quantity: 1 },
+    { name: 'Pomelo', price: 99.9, quantity: 1.484 },
+    { name: 'Bag', price: 4.9, quantity: 1 },
+    { name: 'Tea', price: 59.9, quantity: 1 },
+    { name: 'Milk', price: 49.9, quantity: 1 },
+    ...Array.from({ length: 3 }, () => ({ name: 'Herring', price: 49.9, quantity: 1 })),
+    ...Array.from({ length: 2 }, () => ({ name: 'Chocolate', price: 64.9, quantity: 1 })),
+    { name: 'Olives', price: 49.9, quantity: 1 },
+    { name: 'Peas', price: 69.9, quantity: 1 },
+  ];
+  const modelOutput = { ...receipt, category: 'shopping', items, vatMode: 'included', vatRate: 18,
+    vatRates: [10, 18], detectedTotal: 737, roundingAdjustment: -0.15 };
+  const { handler, calls } = setup({ recognize: async () => modelOutput });
+  const response = await handler(makeRequest());
+  equal(response.status, 200);
+  const result = await response.json();
+  equal(result.vatRate, 0);
+  equal(result.vatRates, [10, 18]);
+  equal(result.roundingAdjustment, -0.15);
+  equal(result.items, items);
+  equal(result.detectedTotal, 737);
+  equal(validateReceipt(result), result);
+  equal(calls.at(-1), ['complete', userId, usageId, true, null]);
+});
+Deno.test('legacy positive rates without modes never become additive fees', () => {
+  const result = validateReceipt({ language: 'ru', title: '', category: 'shopping', vatRate: 18,
+    serviceRate: 5, items: [{ name: 'Tea', quantity: 1, price: 100 }], detectedTotal: 100 });
+  assert(result);
+  equal([result.vatRate, result.serviceRate, result.vatMode, result.serviceMode], [0, 0, 'unknown', 'unknown']);
+  equal(result.vatRates, [18]);
+  equal(result.reportedServiceRate, 5);
+  equal(validateReceipt(result), result);
+});
+Deno.test('uniform separate VAT and service are preserved when the arithmetic supports them', () => {
+  const result = validateReceipt({ ...receipt, vatMode: 'excluded', vatRate: 10, vatRates: [10],
+    serviceMode: 'excluded', serviceRate: 5, reportedServiceRate: 5,
+    items: [{ name: 'Meal', quantity: 1, price: 100 }], detectedTotal: 115 });
+  assert(result);
+  equal([result.vatRate, result.serviceRate], [10, 5]);
+  equal(validateReceipt(result), result);
+});
+Deno.test('contradictory excluded VAT is not added even when the receipt is incomplete', () => {
+  const result = validateReceipt({ ...receipt, vatMode: 'excluded', vatRate: 18, vatRates: [18],
+    items: [{ name: 'Recognized lines', quantity: 1, price: 687.25 }], detectedTotal: 737 });
+  assert(result);
+  equal([result.vatMode, result.vatRate], ['unknown', 0]);
+  equal(result.items[0].price, 687.25);
+});
+Deno.test('mixed excluded VAT cannot be applied as one bill-wide rate', () => {
+  const result = validateReceipt({ ...receipt, vatMode: 'excluded', vatRate: 18, vatRates: [10, 18],
+    items: [{ name: 'Meal', quantity: 1, price: 100 }], detectedTotal: 118 });
+  assert(result);
+  equal([result.vatMode, result.vatRate], ['unknown', 0]);
+  equal(result.vatRates, [10, 18]);
+});
+Deno.test('invalid charge metadata is rejected rather than coerced', () => {
+  for (const patch of [{ vatMode: 'maybe' }, { vatRates: [10, '18'] }, { vatRates: [101] },
+    { serviceMode: null }, { reportedServiceRate: '5' }, { roundingAdjustment: '-0.15' },
+    { discountAmount: -1 }, { roundingAdjustment: Infinity }]) {
+    equal(validateReceipt({ ...receipt, ...patch }), null);
+  }
+});
+Deno.test('included service charge and printed discounts stay informational', () => {
+  const result = validateReceipt({ ...receipt, serviceMode: 'included', serviceRate: 5, reportedServiceRate: 5,
+    discountAmount: 2.5 });
+  assert(result);
+  equal(result.serviceRate, 0);
+  equal(result.reportedServiceRate, 5);
+  equal(result.discountAmount, 2.5);
+  equal(validateReceipt(result), result);
 });

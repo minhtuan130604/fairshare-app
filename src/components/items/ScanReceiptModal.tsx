@@ -18,7 +18,8 @@ import { useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { formatCurrency } from '../../utils/formatters';
 import { recognizeReceipt } from '../../utils/ocr';
-import { MAX_AMOUNT, MAX_ITEMS, validItem, boundedNumber, validRate } from '../../../supabase/functions/ocr-receipt/receiptValidation';
+import { MAX_AMOUNT, MAX_ITEMS, validItem, boundedNumber, validRate, type ReceiptChargeInfo } from '../../../supabase/functions/ocr-receipt/receiptValidation';
+import { receiptReviewTotal, receiptTotalDiff, receiptFeesCompatible } from '../../utils/ocrReview';
 import { parseReceipt, type ParsedReceipt, type ScannedItem } from '../../utils/receiptParser';
 import {
   RECEIPT_LANGUAGES,
@@ -64,38 +65,12 @@ const LANG_OPTIONS: { id: ReceiptLangId; label: string; hintKey?: string }[] = [
   { id: 'ru', label: RECEIPT_LANGUAGES.ru.label },
 ];
 
-function formatRecognizedRates(
-  locale: string,
-  vatRate: number | null,
-  serviceRate: number | null,
-): string {
-  const rates: string[] = [];
-  if (vatRate !== null && vatRate > 0) {
-    rates.push(
-      locale === 'vi'
-        ? `VAT ${vatRate}%`
-        : locale === 'ru'
-          ? `НДС ${vatRate}%`
-          : locale === 'zh'
-            ? `${vatRate}% 增值税`
-            : `${vatRate}% VAT`,
-    );
-  }
-  if (serviceRate !== null && serviceRate > 0) {
-    rates.push(
-      locale === 'vi'
-        ? `Phí dịch vụ ${serviceRate}%`
-        : locale === 'ru'
-          ? `сервисный сбор ${serviceRate}%`
-          : locale === 'zh'
-            ? `${serviceRate}% 服务费`
-            : `${serviceRate}% Service Charge`,
-    );
-  }
-  const conjunction =
-    locale === 'vi' ? ' và ' : locale === 'en' ? ' and ' : locale === 'ru' ? ' и ' : ' 和 ';
-  return rates.join(conjunction);
-}
+const CHARGE_COPY = {
+  vi: { vat: 'VAT ghi trên hóa đơn', service: 'Phí dịch vụ ghi trên hóa đơn', included: 'Đã bao gồm trong giá', excluded: 'Tính riêng', unknown: 'Chưa rõ cách tính · không tự cộng', none: 'Không có', additionalVat: 'VAT cộng thêm', additionalService: 'Phí dịch vụ cộng thêm', rounding: 'Làm tròn trên hóa đơn', discount: 'Chiết khấu trên hóa đơn', infoOnly: 'Thông tin đối chiếu, không tự điều chỉnh giá món.', difference: 'Chênh lệch với tổng in trên hóa đơn', check: 'Kiểm tra món bị thiếu, khoản làm tròn hoặc chiết khấu trước khi thêm.', subset: 'Chỉ tính các món đã chọn.', conflict: 'Hóa đơn hoặc khoản chi đã có món với mức thuế/phí khác. Hãy dùng khoản chi mới hoặc kiểm tra mức thuế/phí hiện tại trước khi thêm.', acknowledge: 'Tôi đã kiểm tra và chấp nhận số tiền sẽ thêm khác tổng trên hóa đơn.' },
+  en: { vat: 'Printed VAT', service: 'Printed service charge', included: 'Included in prices', excluded: 'Charged separately', unknown: 'Unclear · not added automatically', none: 'None', additionalVat: 'Additional VAT', additionalService: 'Additional service charge', rounding: 'Printed rounding adjustment', discount: 'Printed discount', infoOnly: 'For comparison only; item prices are not adjusted automatically.', difference: 'Difference from printed total', check: 'Check missing items, rounding or discounts before adding.', subset: 'Only selected items are included.', conflict: 'This bill or expense already contains items with different fees. Use a new expense/bill or review the existing fees before adding.', acknowledge: 'I reviewed and accept that the amount to add differs from the printed total.' },
+  ru: { vat: 'НДС по чеку', service: 'Сервисный сбор по чеку', included: 'Включён в цену', excluded: 'Начисляется отдельно', unknown: 'Неясно · не начисляется автоматически', none: 'Нет', additionalVat: 'Дополнительный НДС', additionalService: 'Доп. сервисный сбор', rounding: 'Округление по чеку', discount: 'Скидка по чеку', infoOnly: 'Для сверки. Цены позиций автоматически не меняются.', difference: 'Разница с итогом чека', check: 'Проверьте пропущенные позиции, округление и скидки.', subset: 'Учтены только выбранные позиции.', conflict: 'В счёте или расходе уже есть позиции с другими сборами. Создайте новый счёт или расход либо проверьте текущие сборы.', acknowledge: 'Я проверил сумму и согласен с отличием от итога чека.' },
+  zh: { vat: '收据所列增值税', service: '收据所列服务费', included: '已包含在价格中', excluded: '另行收取', unknown: '不明确 · 不自动加收', none: '无', additionalVat: '额外增值税', additionalService: '额外服务费', rounding: '收据舍入调整', discount: '收据折扣', infoOnly: '仅供核对，不自动修改商品价格。', difference: '与收据总额的差额', check: '添加前请核对遗漏商品、舍入和折扣。', subset: '仅计算所选商品。', conflict: '当前账单或支出已有不同税费的商品，请使用新账单或支出，或先核对现有税费。', acknowledge: '我已核对并接受添加金额与收据总额不同。' },
+} as const;
 
 function inferCurrencyFromScan(
   text: string,
@@ -126,6 +101,8 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   const [detectedTotal, setDetectedTotal] = useState<number | null>(null);
   const [detectedVatRate, setDetectedVatRate] = useState<number | null>(null);
   const [detectedServiceRate, setDetectedServiceRate] = useState<number | null>(null);
+  const [receiptCharges, setReceiptCharges] = useState<ReceiptChargeInfo | null>(null);
+  const [acknowledgedReview, setAcknowledgedReview] = useState<string | null>(null);
   const [detectedCurrency, setDetectedCurrency] = useState<CurrencyCode>('VND' as CurrencyCode);
   const [detectedCategory, setDetectedCategory] = useState<BillCategory>('dining');
   const [customCategoryName, setCustomCategoryName] = useState<string>('');
@@ -144,6 +121,7 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   const previewRef = useRef<string | null>(null);
   const openingIdRef = useRef(0);
   const copy = SCAN_COPY[locale as keyof typeof SCAN_COPY] ?? SCAN_COPY.en;
+  const chargeCopy = CHARGE_COPY[locale as keyof typeof CHARGE_COPY] ?? CHARGE_COPY.en;
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
 
@@ -258,6 +236,8 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       setDetectedTotal(null);
       setDetectedVatRate(null);
       setDetectedServiceRate(null);
+      setReceiptCharges(null);
+      setAcknowledgedReview(null);
       setDetectedTitle('');
       setDetectedCategory('dining');
       setCustomCategoryName('');
@@ -399,6 +379,8 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       setDetectedTotal(parsed.detectedTotal);
       setDetectedVatRate(result.vatRate ?? null);
       setDetectedServiceRate(result.serviceRate ?? null);
+      setReceiptCharges(result.receiptCharges ?? null);
+      setAcknowledgedReview(null);
       setStage('review');
       setEditingKey(null);
     } catch (err) {
@@ -440,19 +422,17 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     (sum, draft) => sum + draft.price * draft.quantity,
     0,
   );
-  // Same subtotal-only VAT + service convention as calculateBillTotals (P1.2).
-  // Rates not recognized by OCR are treated as zero for the scan preview.
-  const selectedTotalWithFees = selectedTotal * (
-    1 + Math.max(0, detectedVatRate ?? 0) / 100
-      + Math.max(0, detectedServiceRate ?? 0) / 100
-  );
-  const canConfirm = validSelection && validRate(detectedVatRate ?? 0) &&
-    validRate(detectedServiceRate ?? 0) &&
-    boundedNumber(selectedTotalWithFees, 0, MAX_AMOUNT);
-
-  const hasTaxOrService =
-    (detectedVatRate !== null && detectedVatRate > 0) ||
-    (detectedServiceRate !== null && detectedServiceRate > 0);
+  const selectedTotalWithFees = receiptReviewTotal(selectedTotal, detectedVatRate, detectedServiceRate);
+  const target = expenseId === undefined ? currentBill : currentBill.expenses?.find((expense: { id: string }) => expense.id === expenseId);
+  const feesCompatible = receiptFeesCompatible(target, detectedVatRate, detectedServiceRate);
+  const validReview = validSelection && validRate(detectedVatRate ?? 0) &&
+    validRate(detectedServiceRate ?? 0) && boundedNumber(selectedTotalWithFees, 0, MAX_AMOUNT);
+  const difference = detectedTotal === null ? null : receiptTotalDiff(selectedTotalWithFees, detectedTotal, detectedCurrency);
+  const allSelected = selected.length === drafts.length;
+  const needsAcknowledgement = validReview && allSelected && difference !== null && difference !== 0;
+  // Changing any price, selection, or fee invalidates an earlier acceptance.
+  const reviewKey = JSON.stringify([drafts, detectedVatRate, detectedServiceRate, detectedCurrency, detectedTotal]);
+  const canConfirm = validReview && feesCompatible && (!needsAcknowledgement || acknowledgedReview === reviewKey);
 
   const confirm = () => {
     const session = sessionRef.current;
@@ -462,7 +442,8 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       liveBill?.id !== session.billId || liveAccountId !== session.accountId ||
       (session.expenseId !== undefined && !liveBill.expenses?.some(expense => expense.id === session.expenseId)) ||
       isBillReadOnly(liveBill, liveAccountId)) return;
-    if (!canConfirm) return;
+    const liveTarget = session.expenseId === undefined ? liveBill : liveBill.expenses?.find(expense => expense.id === session.expenseId);
+    if (!canConfirm || !receiptFeesCompatible(liveTarget, detectedVatRate, detectedServiceRate)) return;
     confirmationRef.current = true;
 
     // 1. Cập nhật loại tiền tệ
@@ -481,10 +462,9 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
       updateBillTitle(detectedTitle);
     }
 
-    // 4. Apply recognized VAT/service without zeroing manually configured rates.
-    const rateUpdates: Record<string, number> = {};
-    if (detectedVatRate !== null && detectedVatRate > 0) rateUpdates.taxPercent = detectedVatRate;
-    if (detectedServiceRate !== null && detectedServiceRate > 0) rateUpdates.tipPercent = detectedServiceRate;
+    // 4. Only additive fees are stored. Explicit zero clears stale rates on
+    // an empty target; a nonempty target was checked for matching fees above.
+    const rateUpdates = { taxPercent: detectedVatRate ?? 0, tipPercent: detectedServiceRate ?? 0 };
     if (targetExpenseId) {
       // One expense update for category + fees; avoids modifying other legs.
       updateExpense(targetExpenseId, { ...rateUpdates, category: finalCategory });
@@ -562,13 +542,12 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   const footer = stage === 'review' ? (
     <div className="scan-figma-footer">
       <div className="scan-figma-total"><span>{ui.total}</span><strong>{formatCurrency(selectedTotalWithFees, detectedCurrency)}</strong></div>
-      {detectedTotal !== null && Math.abs(detectedTotal - selectedTotalWithFees) > 1 && (
-        <p className="scan-figma-total-note">{hasTaxOrService
-          ? t('receiptIncludesTaxFees', locale, { total: formatCurrency(detectedTotal, detectedCurrency), rates: formatRecognizedRates(locale, detectedVatRate, detectedServiceRate) })
-          : `${t('receiptPrintedTotal', locale, { amount: formatCurrency(detectedTotal, detectedCurrency) })} · ${t('reviewItemsWarning', locale)}`}
-        </p>
-      )}
-      {!canConfirm && <p className="scan-figma-total-note" role="status">{({ vi: 'Kiểm tra tên, số lượng, giá và thuế/phí của các món đã chọn.', en: 'Check the names, quantities, prices and fees of selected items.', ru: 'Проверьте названия, количество, цены и сборы выбранных позиций.', zh: '请检查所选商品的名称、数量、价格和费用。' } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? 'Check selected items and fees.'}</p>}
+      {detectedTotal !== null && <p className="scan-figma-total-note">{t('receiptPrintedTotal', locale, { amount: formatCurrency(detectedTotal, detectedCurrency) })}</p>}
+      {!allSelected && <p className="scan-figma-total-note">{chargeCopy.subset}</p>}
+      {allSelected && difference !== null && difference !== 0 && <p className="scan-figma-total-note" role="status">{chargeCopy.difference}: {difference > 0 ? '+' : ''}{formatCurrency(difference, detectedCurrency)}. {chargeCopy.check}</p>}
+      {needsAcknowledgement && <label className="scan-figma-total-note"><input type="checkbox" checked={acknowledgedReview === reviewKey} onChange={event => setAcknowledgedReview(event.target.checked ? reviewKey : null)} /> {chargeCopy.acknowledge}</label>}
+      {!feesCompatible && <p className="scan-figma-total-note" role="status">{chargeCopy.conflict}</p>}
+      {!validReview && <p className="scan-figma-total-note" role="status">{({ vi: 'Kiểm tra tên, số lượng, giá và thuế/phí của các món đã chọn.', en: 'Check the names, quantities, prices and fees of selected items.', ru: 'Проверьте названия, количество, цены и сборы выбранных позиций.', zh: '请检查所选商品的名称、数量、价格和费用。' } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? 'Check selected items and fees.'}</p>}
       <button type="button" className="scan-figma-confirm" onClick={confirm} disabled={!canConfirm}>
         <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> {ui.confirm}
       </button>
@@ -781,11 +760,18 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
           </section>
           <section className="scan-figma-fees">
             <div className="scan-figma-fees-top"><strong>{ui.fees}</strong><button type="button" onClick={() => setFeesExpanded(!feesExpanded)} aria-expanded={feesExpanded}>{locale === 'vi' ? 'Sửa' : locale === 'ru' ? 'Изменить' : locale === 'zh' ? '编辑' : 'Edit'} ›</button></div>
-            <p>VAT / Tax {detectedVatRate ?? 0}% · Tip / Service {detectedServiceRate ?? 0}%</p>
+            {receiptCharges && <>
+              <p>{chargeCopy.vat}{receiptCharges.vatRates.length ? ` ${receiptCharges.vatRates.map(rate => `${rate}%`).join(' / ')}` : ''} · {chargeCopy[receiptCharges.vatMode]}</p>
+              <p>{chargeCopy.service}{receiptCharges.reportedServiceRate !== null ? ` ${receiptCharges.reportedServiceRate}%` : ''} · {chargeCopy[receiptCharges.serviceMode]}</p>
+              {receiptCharges.roundingAdjustment !== null && receiptCharges.roundingAdjustment !== 0 && <p>{chargeCopy.rounding}: {receiptCharges.roundingAdjustment > 0 ? '+' : ''}{formatCurrency(receiptCharges.roundingAdjustment, detectedCurrency)}</p>}
+              {receiptCharges.discountAmount !== null && receiptCharges.discountAmount > 0 && <p>{chargeCopy.discount}: {formatCurrency(receiptCharges.discountAmount, detectedCurrency)}</p>}
+              {(receiptCharges.roundingAdjustment !== null && receiptCharges.roundingAdjustment !== 0 || receiptCharges.discountAmount !== null && receiptCharges.discountAmount > 0) && <p>{chargeCopy.infoOnly}</p>}
+            </>}
+            <p>{chargeCopy.additionalVat}: {detectedVatRate ?? 0}% · {chargeCopy.additionalService}: {detectedServiceRate ?? 0}%</p>
             {feesExpanded && (
               <div className="scan-figma-fee-fields">
-                <label>VAT / Tax %<input type="number" min="0" max="100" value={detectedVatRate ?? 0} onChange={event => setDetectedVatRate(Number(event.target.value))} /></label>
-                <label>Tip / Service %<input type="number" min="0" max="100" value={detectedServiceRate ?? 0} onChange={event => setDetectedServiceRate(Number(event.target.value))} /></label>
+                <label>{chargeCopy.additionalVat} %<input type="number" min="0" max="100" value={detectedVatRate ?? 0} onChange={event => setDetectedVatRate(Number(event.target.value))} /></label>
+                <label>{chargeCopy.additionalService} %<input type="number" min="0" max="100" value={detectedServiceRate ?? 0} onChange={event => setDetectedServiceRate(Number(event.target.value))} /></label>
               </div>
             )}
             <p className="scan-figma-fees-hint">{copy.privacy}</p>

@@ -48,6 +48,7 @@ vi.mock('./store/useBillStore', async () => {
     useBillStore: create(() => ({
     currentBill: null as BillSession | null, theme: 'light', isSyncing: false, savedGroups: [],
     addItem: boundary.addItem, updateItem: boundary.updateItem, updateExpenseItem: boundary.updateExpenseItem,
+    updateTax: vi.fn(), updateTip: vi.fn(),
     removeItem: vi.fn(), toggleMemberOnItem: vi.fn(), assignAllMembersToItem: vi.fn(),
     importBillFromURL: vi.fn(), loadBillFromHistory: vi.fn(), initializeNewBill: vi.fn(), updateBillTitle: vi.fn(),
     syncProfileToMember: vi.fn(), updateExpense: vi.fn(), removeExpense: vi.fn(), addItemToExpense: vi.fn(), addMember: vi.fn(), applyGroupToBill: vi.fn(),
@@ -721,6 +722,9 @@ it('OCR confirmation requires the original bill and expense and prevents duplica
       currentBill: baselineBill({
         id: 'confirmation-test-bill',
         mode: 'SINGLE',
+        items: [],
+        taxPercent: 0,
+        tipPercent: 0,
         expenses: [],
       }),
     });
@@ -737,6 +741,7 @@ it('OCR confirmation requires the original bill and expense and prevents duplica
   const validConfirm = confirmButton();
 
   expect(validConfirm).not.toBeNull();
+  expect(validConfirm!.disabled).toBe(false);
   expect(boundary.addItem).not.toHaveBeenCalled();
 
   // Two immediate clicks within the same React batch.
@@ -760,6 +765,60 @@ it('OCR confirmation requires the original bill and expense and prevents duplica
   ).not.toHaveBeenCalled();
 });
 
+
+it('OCR cannot reprice existing items with incompatible bill-wide fees', async () => {
+  useBillStore.setState({ currentBill: baselineBill({
+    mode: 'SINGLE',
+    items: [baselineBill().items[0]],
+    taxPercent: 18,
+    tipPercent: 0,
+    expenses: [],
+  }) });
+  boundary.recognize.mockResolvedValue({
+    ...recognition,
+    result: { ...recognition.result, vatRate: 0, serviceRate: 0, detectedTotal: 123 },
+  });
+  await mountOcr();
+  await scan();
+  expect(reviewName()).not.toBeNull();
+  expect(confirmButton()).not.toBeNull();
+  expect(confirmButton()!.disabled).toBe(true);
+  expect(host.textContent).toContain('already contains items with different fees');
+  await click(confirmButton());
+  expect(boundary.addItem).not.toHaveBeenCalled();
+});
+
+it('OCR requires explicit acceptance of a printed total mismatch before confirmation', async () => {
+  useBillStore.setState({ currentBill: baselineBill({
+    mode: 'SINGLE',
+    items: [],
+    taxPercent: 0,
+    tipPercent: 0,
+    expenses: [],
+  }) });
+  boundary.recognize.mockResolvedValue({
+    ...recognition,
+    result: { ...recognition.result, vatRate: 0, serviceRate: 0, detectedTotal: 124 },
+  });
+  await mountOcr();
+  await scan();
+  expect(reviewName()).not.toBeNull();
+  expect(confirmButton()).not.toBeNull();
+  expect(confirmButton()!.disabled).toBe(true);
+  await click(confirmButton());
+  expect(boundary.addItem).not.toHaveBeenCalled();
+
+  const acknowledgement = host.querySelector<HTMLInputElement>(
+    '.scan-figma-footer input[type="checkbox"]',
+  );
+  expect(acknowledgement).not.toBeNull();
+  expect(acknowledgement!.checked).toBe(false);
+  await click(acknowledgement);
+  expect(confirmButton()!.disabled).toBe(false);
+  await click(confirmButton());
+  expect(boundary.addItem).toHaveBeenCalledOnce();
+  expect(boundary.addItem).toHaveBeenCalledWith(expect.objectContaining({ price: 123, quantity: 1 }));
+});
 
 it('payment save waits for the result, retains the draft on failure and permits retry', async () => {
   vi.useFakeTimers();

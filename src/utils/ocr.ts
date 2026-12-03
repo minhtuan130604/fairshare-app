@@ -4,6 +4,7 @@ import type { BillCategory } from '../types/bill';
 import { CATEGORY_OPTIONS } from '../components/bill/categoryCatalog';
 import supabase from '../lib/supabase';
 import { requestReceipt } from './ocrClient';
+import type { ReceiptChargeInfo } from '../../supabase/functions/ocr-receipt/receiptValidation';
 
 
 export type OcrProvider = 'groq';
@@ -16,6 +17,7 @@ export interface RecognizeResult {
   detectedTotal?: number | null;
   vatRate?: number | null;
   serviceRate?: number | null;
+  receiptCharges?: ReceiptChargeInfo;
   title?: string;
   category?: BillCategory;
   language?: ReceiptLangId;
@@ -127,6 +129,11 @@ async function callGroqVision(
       detectedTotal,
       vatRate,
       serviceRate,
+      receiptCharges: {
+        vatMode: data.vatMode, vatRates: data.vatRates,
+        serviceMode: data.serviceMode, reportedServiceRate: data.reportedServiceRate,
+        roundingAdjustment: data.roundingAdjustment, discountAmount: data.discountAmount,
+      },
       title: detectedTitle,
       category: detectedCategory,
       language: detectedLangId,
