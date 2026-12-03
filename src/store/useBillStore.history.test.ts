@@ -11,10 +11,27 @@ import type { BillSession } from '../types/bill';
 
 const authState = { user: { id: 'user-a' } as { id: string } | null };
 let rpcResponse: Promise<unknown> | null = null;
+const cloud = vi.hoisted(() => ({
+  identities: vi.fn(),
+  tableRows: vi.fn(),
+  selections: [] as Array<{ table: string; fields: string }>,
+}));
+
+vi.mock('../lib/accountIdentity', () => ({ getAccountIdentities: cloud.identities }));
 
 vi.mock('../lib/supabase', () => ({
   supabase: {
     rpc: vi.fn(() => rpcResponse),
+    from: (table: string) => {
+      const query = {
+        select: (fields: string) => { cloud.selections.push({ table, fields }); return query; },
+        eq: () => query,
+        order: () => query,
+        then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+          Promise.resolve(cloud.tableRows(table)).then(resolve, reject),
+      };
+      return query;
+    },
   },
 }));
 
@@ -50,6 +67,10 @@ describe('history hydration reliability', () => {
   sessionStorage.clear();
 
   authState.user = { id: 'user-a' };
+
+  cloud.identities.mockReset().mockResolvedValue([]);
+  cloud.tableRows.mockReset().mockReturnValue({ data: [], error: null });
+  cloud.selections.length = 0;
 
   rpcResponse = Promise.resolve({
     data: {
@@ -112,6 +133,39 @@ afterEach(() => {
     await useBillStore.getState().fetchUserBills(true);
     expect(useBillStore.getState().history.map((item) => item.id)).toContain('fresh');
     expect(useBillStore.getState().historyFetchState).toBe('success');
+  });
+
+  it('resolves shared history fallback sender without joining profiles', async () => {
+    const sender = '11111111-1111-4111-8111-111111111111';
+    rpcResponse = Promise.resolve({ data: null, error: { code: 'PGRST202' } });
+    cloud.tableRows.mockImplementation((table: string) => ({
+      error: null,
+      data: table === 'bill_shares' ? [{ id: 'share-1', sender_id: sender,
+        bill: { id: 'received', user_id: sender, data: bill('received') } }] : [],
+    }));
+    cloud.identities.mockResolvedValue([{ id: sender, display_name: 'Verified sender' }]);
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
+    expect(cloud.identities).toHaveBeenCalledWith([sender]);
+    expect(cloud.selections.every(row => row.table !== 'profiles' && !row.fields.includes('profiles!'))).toBe(true);
+    expect(useBillStore.getState().sharedBills).toEqual([
+      expect.objectContaining({ id: 'received', user_id: sender, shareId: 'share-1', sharedBy: 'Verified sender', isSharedBill: true }),
+    ]);
+  });
+
+  it('keeps shared history fallback when identity lookup fails', async () => {
+    const sender = '11111111-1111-4111-8111-111111111111';
+    rpcResponse = Promise.resolve({ data: null, error: { code: '42883' } });
+    cloud.tableRows.mockImplementation((table: string) => ({
+      error: null,
+      data: table === 'bill_shares' ? [{ id: 'share-1', sender_id: sender,
+        bill: { id: 'received', user_id: sender, data: bill('received') } }] : [],
+    }));
+    cloud.identities.mockRejectedValue(new Error('identity unavailable'));
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
+    expect(useBillStore.getState().historyFetchState).toBe('success');
+    expect(useBillStore.getState().sharedBills).toEqual([
+      expect.objectContaining({ id: 'received', sharedBy: 'Bạn bè', isSharedBill: true }),
+    ]);
   });
 
   it('ignores a response captured for a previous user session', async () => {

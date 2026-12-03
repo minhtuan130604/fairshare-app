@@ -17,6 +17,8 @@ const auth = vi.hoisted(() => ({
 
 const cloud = vi.hoisted(() => ({
   terminal: vi.fn(),
+  identities: vi.fn(),
+  selections: [] as Array<{ table: string; fields: string }>,
 }));
 
 vi.mock('../lib/supabase', () => ({
@@ -26,7 +28,6 @@ vi.mock('../lib/supabase', () => ({
       const query: any = {};
 
       for (const method of [
-        'select',
         'order',
         'limit',
         'not',
@@ -34,6 +35,11 @@ vi.mock('../lib/supabase', () => ({
       ]) {
         query[method] = vi.fn(() => query);
       }
+
+      query.select = vi.fn((fields: string) => {
+        cloud.selections.push({ table, fields });
+        return query;
+      });
 
       query.eq = vi.fn(
         (field: string, value: unknown) => {
@@ -72,6 +78,8 @@ vi.mock('../lib/supabase', () => ({
     },
   },
 }));
+
+vi.mock('../lib/accountIdentity', () => ({ getAccountIdentities: cloud.identities }));
 
 vi.mock('./useAuthStore', () => ({
   useAuthStore: {
@@ -171,6 +179,8 @@ beforeEach(() => {
   };
 
   cloud.terminal.mockReset();
+  cloud.identities.mockReset().mockResolvedValue([]);
+  cloud.selections.length = 0;
 
   cloud.terminal.mockImplementation(
     (table: string) => Promise.resolve(rows(table)),
@@ -406,6 +416,62 @@ describe('P3.0B.1-B notification read reliability', () => {
       await vi.advanceTimersByTimeAsync(0);
       await pending;
     }
+  });
+
+  it('batches sender identities for invitations and shared bills without profile reads', async () => {
+    const sender = '11111111-1111-4111-8111-111111111111';
+    cloud.terminal.mockImplementation((table: string) => Promise.resolve({
+      error: null,
+      data: table === 'friendships' ? [{ id: 'invite', user_id: sender, friend_email: 'recipient@example.test' }]
+        : table === 'bill_shares' ? [{ id: 'share', sender_id: sender, bill: { id: 'bill', title: 'Trip' } }]
+        : [],
+    }));
+    cloud.identities.mockResolvedValue([{ id: sender, display_name: 'Verified sender' }]);
+    await useNotificationStore.getState().fetchNotifications(true);
+    expect(cloud.identities).toHaveBeenCalledTimes(1);
+    expect(cloud.identities).toHaveBeenCalledWith([sender]);
+    expect(cloud.selections.every(row => row.table !== 'profiles' && !row.fields.includes('profiles!'))).toBe(true);
+    const notifications = useNotificationStore.getState().notifications;
+    expect(notifications).toHaveLength(2);
+    expect(notifications.every(row => row.description.includes('Verified sender'))).toBe(true);
+  });
+
+  it('keeps notifications with neutral names after identity failure and retries enrichment', async () => {
+    const sender = '11111111-1111-4111-8111-111111111111';
+    cloud.terminal.mockImplementation((table: string) => Promise.resolve({
+      error: null,
+      data: table === 'friendships' ? [{ id: 'invite', user_id: sender, friend_email: 'recipient@example.test' }] : [],
+    }));
+    cloud.identities.mockRejectedValueOnce(new Error('identity unavailable'));
+    await useNotificationStore.getState().fetchNotifications(true);
+    expect(useNotificationStore.getState().notifications).toEqual([
+      expect.objectContaining({ id: 'friend_request:invite', description: 'Bạn mới muốn kết bạn với bạn' }),
+    ]);
+    expect(useNotificationStore.getState().isLoading).toBe(false);
+    expect(useNotificationStore.getState().error).toBeNull();
+    cloud.identities.mockResolvedValue([{ id: sender, display_name: 'Verified sender' }]);
+    await useNotificationStore.getState().fetchNotifications(true);
+    expect(cloud.identities).toHaveBeenCalledTimes(2);
+    expect(useNotificationStore.getState().notifications[0].description).toContain('Verified sender');
+  });
+
+  it('ignores a sender lookup completed after cancellation', async () => {
+    const sender = '11111111-1111-4111-8111-111111111111';
+    const pendingIdentity = deferred<unknown>();
+    cloud.terminal.mockImplementation((table: string) => Promise.resolve({
+      error: null,
+      data: table === 'friendships' ? [{ id: 'invite', user_id: sender }] : [],
+    }));
+    cloud.identities.mockReturnValue(pendingIdentity.promise);
+    const request = useNotificationStore.getState().fetchNotifications(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cloud.identities).toHaveBeenCalledTimes(1);
+    useNotificationStore.getState().cancelNotificationRefresh('user-a');
+    auth.user = { id: 'user-b', email: 'b@example.test' };
+    pendingIdentity.resolve([{ id: sender, display_name: 'Old sender' }]);
+    await request;
+    expect(useNotificationStore.getState().notifications).toEqual([]);
+    expect(useNotificationStore.getState().isLoading).toBe(false);
   });
 
   it('clears loading immediately when the active refresh is cancelled', async () => {

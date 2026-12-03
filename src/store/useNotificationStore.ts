@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { supabase } from '../lib/supabase';
+import { getAccountIdentities } from '../lib/accountIdentity';
 import { useAuthStore } from './useAuthStore';
 import { bounded } from './saveQueue';
 
@@ -174,21 +175,17 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       const { data: friendshipRows, error: friendshipError } = await bounded(friendshipQuery.order('created_at', { ascending: false }));
       if (friendshipError) throw friendshipError;
 
-      const senderIds = (friendshipRows || []).map((row) => row.user_id).filter(Boolean);
-      const { data: senderProfiles, error: senderProfileError } = senderIds.length
-        ? await bounded(supabase.from('profiles').select('id, display_name').in('id', senderIds))
-        : { data: [], error: null };
-      if (senderProfileError) throw senderProfileError;
-      const senderNames = new Map((senderProfiles || []).map((profile) => [profile.id, profile.display_name]));
+      if (!valid()) return;
 
       // 2. Hóa đơn được chia sẻ (tối ưu: chỉ select đúng id, title của bill)
       const { data: billRows, error: billError } = await bounded(supabase
         .from('bill_shares')
-        .select('id, bill_id, created_at, bill:bills (id, title), sender:profiles!sender_id (display_name)')
+        .select('id, bill_id, sender_id, created_at, bill:bills (id, title)')
         .eq('receiver_id', user.id)
         .order('created_at', { ascending: false })
         .limit(30));
       if (billError) throw billError;
+      if (!valid()) return;
 
       // 3. Phản hồi hỗ trợ từ Admin
       const { data: supportRows, error: supportError } = await bounded(supabase
@@ -199,6 +196,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         .order('replied_at', { ascending: false })
         .limit(10));
       if (supportError) throw supportError;
+      if (!valid()) return;
 
       // 4. Thông báo hệ thống
       const { data: systemRows, error: systemError } = await bounded(supabase
@@ -208,11 +206,33 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         .order('created_at', { ascending: false })
         .limit(30));
       if (systemError) throw systemError;
+      if (!valid()) return;
 
+      // Sender names are optional enrichment, never the source of notification access.
+      // Resolve both sets together; a failed lookup must not discard primary rows.
+      const senderIds = [...new Set([
+        ...(friendshipRows || []).map(row => row.user_id),
+        ...(billRows || []).map(row => row.sender_id),
+      ].filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .map(id => id.toLowerCase()))];
+      const senderNames = new Map<string, string | null>();
+      let identityLookupFailed = false;
+      if (senderIds.length > 0) {
+        try {
+          const identities = await getAccountIdentities(senderIds);
+          if (!valid()) return;
+          for (const identity of identities) senderNames.set(identity.id, identity.display_name);
+        } catch {
+          if (!valid()) return;
+          // Retry enrichment on the next full or forced refresh, not in a tight loop.
+          identityLookupFailed = true;
+        }
+      }
+      if (!valid()) return;
       const readIds = getReadIds(user.id);
 
       const friendNotifications: AppNotification[] = (friendshipRows || []).map((row) => {
-        const sender = senderNames.get(row.user_id) || row.friend_email?.split('@')[0] || 'Bạn mới';
+        const sender = senderNames.get(String(row.user_id).toLowerCase()) || 'Bạn mới';
         return {
           id: `friend_request:${row.id}`,
           type: 'friend_request',
@@ -227,13 +247,13 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       const billNotifications: AppNotification[] = (billRows || []).flatMap((row) => {
         const bill = Array.isArray(row.bill) ? row.bill[0] : row.bill;
         if (!bill) return [];
-        const sender = Array.isArray(row.sender) ? row.sender[0] : row.sender;
+        const sender = senderNames.get(String(row.sender_id).toLowerCase());
         const notificationId = `bill_shared:${row.id}`;
         return [{
           id: notificationId,
           type: 'bill_shared' as const,
           title: 'Hóa đơn được chia sẻ',
-          description: `${sender?.display_name || 'Bạn bè'} đã chia sẻ “${bill.title || 'Hóa đơn'}” với bạn`,
+          description: `${sender || 'Bạn bè'} đã chia sẻ “${bill.title || 'Hóa đơn'}” với bạn`,
           createdAt: row.created_at || new Date().toISOString(),
           isRead: readIds.has(notificationId),
           data: { billId: bill.id || row.bill_id },
@@ -266,7 +286,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       }));
 
       if (!valid()) return;
-      hasFullNotificationFetch = true;
+      hasFullNotificationFetch = !identityLookupFailed;
       set({
         notifications: [...systemNotifications, ...friendNotifications, ...billNotifications, ...supportNotifications].sort(
           (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { isBillReadOnly, type BillSession, type BillExpense, type BillMode, type Member, type ExpenseItem, type CurrencyCode, type MemberGroup, type BillCategory } from '../types/bill';
 import { supabase } from '../lib/supabase';
+import { getAccountIdentities } from '../lib/accountIdentity';
 import { useAuthStore } from './useAuthStore';
 import { SaveQueue, bounded } from './saveQueue';
 import { isValidUUID } from '../utils/isValidUUID';
@@ -1997,12 +1998,32 @@ export const useBillStore = create<BillState>()(
             if (myError) throw myError;
             const { data: receivedRows, error: sharedError } = await bounded(supabase
               .from('bill_shares')
-              .select('id, bill:bills (id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers), sender:profiles!sender_id (display_name)')
+              .select('id, sender_id, bill:bills (id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers)')
               .eq('receiver_id', user.id));
             if (!valid()) return false;
             if (sharedError) throw sharedError;
             myBillsData = ownedRows || [];
-            sharedData = receivedRows || [];
+            const received = receivedRows || [];
+            const senderIds = [...new Set(received
+              .map(row => row.sender_id)
+              .filter((id): id is string => typeof id === 'string' && id.length > 0)
+              .map(id => id.toLowerCase()))];
+            const senderNames = new Map<string, string | null>();
+            if (senderIds.length > 0) {
+              try {
+                const identities = await getAccountIdentities(senderIds);
+                if (!valid()) return false;
+                for (const identity of identities) senderNames.set(identity.id, identity.display_name);
+              } catch {
+                if (!valid()) return false;
+                // Names are optional. Keep the authorized bills even when enrichment fails.
+              }
+            }
+            if (!valid()) return false;
+            sharedData = received.map(row => ({
+              ...row,
+              sender: { display_name: senderNames.get(String(row.sender_id).toLowerCase()) ?? null },
+            }));
           } else {
             throw projectionError || new Error('Invalid history projection response');
           }
