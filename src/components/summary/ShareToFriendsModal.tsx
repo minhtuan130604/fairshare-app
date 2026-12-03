@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import {
   X,
   Send,
@@ -12,7 +12,10 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useBillStore } from '../../store/useBillStore';
 import { useLocale, t, type Locale } from '../../hooks/useLocale';
 import { supabase } from '../../lib/supabase';
-import type { FriendProfile } from '../profile/UserDashboardModal';
+import { getCachedFriendProfiles } from '../../lib/socialCache';
+import { captureIdentitySession } from '../../lib/accountIdentity';
+
+type FriendProfile = { id: string; display_name: string; avatar_url: string | null };
 
 interface ShareToFriendsModalProps {
   isOpen: boolean;
@@ -40,24 +43,19 @@ const getMessage = (
   messages: { vi: string; en: string; ru: string; zh: string },
 ) => messages[locale as keyof typeof messages] ?? messages.vi;
 
-function normalizeString(str: string): string {
-  return (str || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'd')
-    .toLowerCase()
-    .trim();
+export function ShareToFriendsModal(props: ShareToFriendsModalProps) {
+  const owner = useAuthStore(state => state.user?.id);
+  return <ShareFriendsSession key={JSON.stringify([owner, props.billId, props.isOpen])} {...props} />;
 }
 
-export function ShareToFriendsModal({
+function ShareFriendsSession({
   isOpen,
   onClose,
   billId,
   initialGroupId = 'all',
 }: ShareToFriendsModalProps) {
   const { user } = useAuthStore();
-  const { shareBillWithFriends, currentBill, savedGroups } = useBillStore() as any;
+  const { shareBillWithFriends, currentBill, savedGroups } = useBillStore();
   const { locale } = useLocale();
 
   const [friends, setFriends] = useState<FriendProfile[]>([]);
@@ -68,16 +66,14 @@ export function ShareToFriendsModal({
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  // Tập hợp tên các thành viên có trong hóa đơn hiện tại để so khớp
-  const billMemberNames = useMemo(() => {
-    if (!currentBill || !Array.isArray(currentBill.members)) return new Set<string>();
-    return new Set(
-      currentBill.members.map((m: any) => normalizeString(m.name || ''))
-    );
-  }, [currentBill?.members]);
+  const billMemberIds = useMemo(() => new Set(
+    [...(currentBill?.members || []), ...(currentBill?.timelineMembers || [])]
+      .map(member => member.userId).filter(Boolean)
+  ), [currentBill?.members, currentBill?.timelineMembers]);
 
   useEffect(() => {
     let cancelled = false;
+    const session = captureIdentitySession();
 
     async function loadFriends() {
       if (!isOpen) return;
@@ -103,66 +99,15 @@ export function ShareToFriendsModal({
 
       setIsLoading(true);
       try {
-        const { data: friendships, error: friendshipError } = await supabase
-          .from('friendships')
-          .select('user_id, friend_id, friend_email')
-          .eq('status', 'accepted')
-          .or(`user_id.eq.${user.id},friend_id.eq.${user.id}`);
-
-        if (friendshipError) throw friendshipError;
-        if (cancelled) return;
-
-        const targetUserIds = Array.from(
-          new Set(
-            (friendships ?? [])
-              .map((friendship) =>
-                friendship.user_id === user.id
-                  ? friendship.friend_id
-                  : friendship.user_id,
-              )
-              .filter((id): id is string => Boolean(id) && id !== user.id),
-          ),
-        );
-
-        if (targetUserIds.length === 0) {
-          setFriends([]);
-          return;
-        }
-
-        const { data: profiles, error: profilesError } = await supabase
-          .from('profiles')
-          .select('id, display_name, avatar_url')
-          .in('id', targetUserIds);
-
-        if (profilesError) throw profilesError;
-        if (cancelled) return;
-
-        const profilesById = new Map(
-          (profiles ?? []).map((profile) => [profile.id, profile]),
-        );
-
-        const list: FriendProfile[] = targetUserIds.map((id) => {
-          const profile = profilesById.get(id);
-          return {
-            id,
-            email: '',
-            display_name: profile?.display_name || 'Bạn bè',
-            avatar_url: profile?.avatar_url || null,
-            friendship_id: '',
-          };
-        });
-
-        setFriends(list);
-
-        // Tự động tick chọn sẵn những bạn bè có tên trong hóa đơn hiện tại
-        const matchedInBillIds = list
-          .filter((f) => billMemberNames.has(normalizeString(f.display_name)))
-          .map((f) => f.id);
-
-        setSelectedFriendIds(matchedInBillIds);
+        const rows = await getCachedFriendProfiles();
+        if (cancelled || !session.current()) return;
+        setFriends(rows.filter(p => p.id !== user.id).map(p => ({
+          id: p.id, display_name: p.display_name || p.username || p.id.slice(0, 8),
+          avatar_url: p.avatar_url,
+        })));
       } catch (error) {
         console.error('Không thể tải danh sách bạn bè:', error);
-        if (!cancelled) {
+        if (!cancelled && session.current()) {
           setErrorMsg(
             getMessage(locale, {
               vi: 'Không thể tải danh sách bạn bè. Hãy thử tải lại.',
@@ -173,7 +118,7 @@ export function ShareToFriendsModal({
           );
         }
       } finally {
-        if (!cancelled) setIsLoading(false);
+        if (!cancelled && session.current()) setIsLoading(false);
       }
     }
 
@@ -181,30 +126,34 @@ export function ShareToFriendsModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, user?.id, locale, billMemberNames, initialGroupId]);
+  }, [isOpen, user?.id, locale, initialGroupId]);
 
   // Lọc danh sách hiển thị theo Nhóm đã chọn
   const displayedFriends = useMemo(() => {
     if (selectedGroupId === 'all') return friends;
 
-    const group = (savedGroups || []).find((g: any) => g.id === selectedGroupId);
-    if (!group || !Array.isArray(group.members)) return friends;
+    const group = (savedGroups || []).find(g => g.id === selectedGroupId);
+    if (!group || !Array.isArray(group.members)) return [];
 
-    const groupMemberNames = new Set(
-      group.members.map((m: any) => normalizeString(m.name || ''))
-    );
-
-    return friends.filter((f) =>
-      groupMemberNames.has(normalizeString(f.display_name))
-    );
+    const groupMemberIds = new Set(group.members.map(m => m.userId));
+    return friends.filter(f => groupMemberIds.has(f.id));
   }, [friends, selectedGroupId, savedGroups]);
 
-  const selectedGroup = selectedGroupId === 'all' ? null : (savedGroups || []).find((group: any) => group.id === selectedGroupId);
-  const groupUnconnectedMembers: string[] = selectedGroup && Array.isArray(selectedGroup.members)
-    ? Array.from(new Set<string>(selectedGroup.members
-        .map((member: any) => String(member.name || '').trim())
-        .filter((name: string) => name && !friends.some(friend => normalizeString(friend.display_name) === normalizeString(name)))))
-    : [];
+  const selectedGroup = selectedGroupId === 'all' ? null : savedGroups.find(group => group.id === selectedGroupId);
+  const groupUnconnectedMembers = [...new Set((selectedGroup?.members || [])
+    .filter(member => member.userId !== user?.id && !friends.some(friend => friend.id === member.userId))
+    .map(member => member.name.trim()).filter(Boolean))];
+
+  const sendingRef = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (closeTimer.current !== null) clearTimeout(closeTimer.current);
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -231,22 +180,29 @@ export function ShareToFriendsModal({
   // Chỉ chọn những người có tên trong hóa đơn
   const handleSelectOnlyInBill = () => {
     const inBillIds = displayedFriends
-      .filter((f) => billMemberNames.has(normalizeString(f.display_name)))
+      .filter((f) => billMemberIds.has(f.id))
       .map((f) => f.id);
     setSelectedFriendIds(inBillIds);
   };
 
   const handleSend = async () => {
-    if (isSending || selectedFriendIds.length === 0) return;
+    if (sendingRef.current || !user || useAuthStore.getState().user?.id !== user.id || useBillStore.getState().currentBill?.id !== billId) return;
+    const recipients = selectedFriendIds.filter(id => friends.some(friend => friend.id === id));
+    if (!recipients.length) return;
+    const session = captureIdentitySession();
+    const current = () => mounted.current && session.current();
+    sendingRef.current = true;
 
     setIsSending(true);
     setErrorMsg('');
     try {
-      const ok = await shareBillWithFriends(billId, selectedFriendIds);
+      const ok = await shareBillWithFriends(billId, recipients);
+      if (!current()) return;
       if (ok) {
         setSuccessMsg(t('billSharedSuccess', locale));
         void useBillStore.getState().fetchUserBills();
-        window.setTimeout(() => {
+        closeTimer.current = setTimeout(() => {
+          if (!current()) return;
           setSuccessMsg('');
           onClose();
         }, 1800);
@@ -264,6 +220,7 @@ export function ShareToFriendsModal({
         );
       }
     } catch (error) {
+      if (!current()) return;
       console.error('Lỗi khi chia sẻ hóa đơn:', error);
       setErrorMsg(
         getMessage(locale, {
@@ -274,7 +231,8 @@ export function ShareToFriendsModal({
         }),
       );
     } finally {
-      setIsSending(false);
+      sendingRef.current = false;
+      if (current()) setIsSending(false);
     }
   };
 
@@ -336,7 +294,7 @@ export function ShareToFriendsModal({
                     >
                       {locale === 'vi' ? 'Tất cả bạn bè' : 'All friends'}
                     </button>
-                    {savedGroups.map((group: any) => (
+                    {savedGroups.map(group => (
                       <button
                         key={group.id}
                         type="button"
@@ -379,7 +337,7 @@ export function ShareToFriendsModal({
                   type="button"
                   onClick={handleSelectOnlyInBill}
                   className="flex items-center gap-1 text-accent font-semibold hover:underline cursor-pointer text-[11px]"
-                  title={locale === 'vi' ? 'Chỉ chọn người có tên trong hóa đơn' : 'Select members in this bill'}
+                  title={locale === 'vi' ? 'Chỉ chọn tài khoản đã liên kết trong hóa đơn' : 'Select members in this bill'}
                 >
                   <Filter className="w-3 h-3" />
                   <span>{locale === 'vi' ? 'Chỉ người trong bill' : 'Only in bill'}</span>
@@ -409,7 +367,7 @@ export function ShareToFriendsModal({
                 <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
                   {displayedFriends.map((friend) => {
                     const isSelected = selectedFriendIds.includes(friend.id);
-                    const isInBill = billMemberNames.has(normalizeString(friend.display_name));
+                    const isInBill = billMemberIds.has(friend.id);
 
                     return (
                       <button
