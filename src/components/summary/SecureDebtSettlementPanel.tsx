@@ -391,16 +391,19 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
                 </span>
               </div>
 
-              <SecurePaymentDetails
+              {!loading && <SecurePaymentDetails
+                key={JSON.stringify([row.key, row.payerUserId, row.receiverUserId, bill.currency])}
+                billId={bill.id}
+                transferKey={row.key}
+                payerName={from.name}
                 receiverUserId={row.receiverUserId}
                 payerUserId={row.payerUserId}
                 viewerUserId={viewerUserId}
-                profileLookup={profileLookup}
                 amount={row.amount}
                 currency={bill.currency}
                 billTitle={bill.title || 'FairShare'}
                 locale={locale}
-              />
+              />}
               {action && (
                 <button
                   type="button"

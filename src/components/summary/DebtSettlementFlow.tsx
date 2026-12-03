@@ -32,6 +32,7 @@ import { useLocale, t } from '../../hooks/useLocale';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { supabase } from '../../lib/supabase';
+import { getAccountIdentities } from '../../lib/accountIdentity';
 import { isBillReadOnly, type Member } from '../../types/bill';
 import { isValidUUID } from '../../utils/isValidUUID';
 import { getPreviewPaymentState, resolvePreviewViewer } from '../singleBill/previewState';
@@ -64,33 +65,6 @@ interface MissingInfoData {
   isMe: boolean;
 }
 
-// Deduplicate *concurrent* profile loads shared by mounted mobile and desktop
-// settlement views. No post-response cache of bank/QR details: each new view
-// can revalidate payment details after another user updates their profile.
-type SettlementProfileLookup = Record<string, any>;
-const settlementProfileRequests = new Map<string, Promise<SettlementProfileLookup>>();
-
-function getSettlementProfiles(ids: string[], viewerUserId: string): Promise<SettlementProfileLookup> {
-  if (!supabase || ids.length === 0) return Promise.resolve({});
-  const key = `${viewerUserId}|${ids.join(',')}`;
-  const prior = settlementProfileRequests.get(key);
-  if (prior) return prior;
-  const promise = Promise.resolve(supabase
-    .from('profiles')
-    .select('id, display_name, avatar_url, bank_name, account_number, account_holder, phone_number, russia_bank, russia_account_holder, russia_qr_url, custom_qr_url')
-    .in('id', ids))
-    .then(({ data, error }) => {
-      if (error) throw error;
-      return (data || []).reduce((lookup: SettlementProfileLookup, row: any) => {
-        lookup[row.id] = row;
-        return lookup;
-      }, {});
-    })
-    .finally(() => { settlementProfileRequests.delete(key); });
-  settlementProfileRequests.set(key, promise);
-  return promise;
-}
-
 function normalizeString(str: string): string {
   return (str || '')
     .normalize('NFD')
@@ -114,7 +88,7 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
     | ((transferKey: string, role: 'payer' | 'receiver') => Promise<void>)
     | undefined;
 
-  const [profileLookup, setProfileLookup] = useState<Record<string, any>>({});
+  const [identityState, setIdentityState] = useState<{ key: string; lookup: Record<string, any> }>({ key: '', lookup: {} });
 
   // Only refresh for a different bill, membership identity, or auth user.
   // Array references change frequently during bill editing; stable IDs don't.
@@ -127,18 +101,20 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
     .filter((id: unknown): id is string => typeof id === 'string' && isValidUUID(id));
   const profileIdentityKey = Array.from(new Set(profileIdsKey)).sort().join(',');
 
+  const lookupKey = JSON.stringify([user?.id, currentBill?.id, profileIdentityKey]);
+  const profileLookup = useMemo(() => identityState.key === lookupKey ? identityState.lookup : {}, [identityState, lookupKey]);
   useEffect(() => {
     let cancelled = false;
-    const ids = profileIdentityKey ? profileIdentityKey.split(',') : [];
-    if (!supabase || ids.length === 0) {
-      setProfileLookup({});
-      return () => { cancelled = true; };
-    }
-    void getSettlementProfiles(ids, user?.id || 'guest')
-      .then((next) => { if (!cancelled) setProfileLookup(next); })
-      .catch(() => { if (!cancelled) setProfileLookup({}); });
+    if (!user?.id || !supabase || !profileIdentityKey) return;
+    void getAccountIdentities(profileIdentityKey.split(','))
+      .then(rows => {
+        if (!cancelled && useAuthStore.getState().user?.id === user.id) {
+          setIdentityState({ key: lookupKey, lookup: Object.fromEntries(rows.map(row => [row.id, row])) });
+        }
+      })
+      .catch(() => { if (!cancelled) setIdentityState({ key: lookupKey, lookup: {} }); });
     return () => { cancelled = true; };
-  }, [currentBill?.id, profileIdentityKey, user?.id]);
+  }, [lookupKey, profileIdentityKey, user?.id]);
 
   const [activeQr, setActiveQr] = useState<ActiveQrData | null>(null);
   const [missingInfoModal, setMissingInfoModal] = useState<MissingInfoData | null>(null);
@@ -162,16 +138,10 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
 
     return members.map((member: any) => {
       const memberUserId = member.userId || member.user_id || member.id;
-      const byId = profileLookup[memberUserId];
-      const ownerId = (currentBill as any)?.user_id;
-      const ownerProfile = profileLookup[ownerId];
-      const byName = Object.values(profileLookup).find(
-        (candidate: any) => normalizeString(candidate.display_name || '') === normalizeString(member.name || '')
-      );
-      const profileData = byId || (memberUserId === ownerId ? ownerProfile : (workspaceMode || isReceivedBill) ? undefined : byName);
-      return profileData ? { ...member, ...profileData, id: member.id } : member;
+      const identity = profileLookup[memberUserId];
+      return identity ? { ...member, avatar_url: identity.avatar_url || member.avatar_url } : member;
     });
-  }, [currentBill?.id, currentBill?.members, currentBill?.timelineMembers, currentBill?.user_id, profileLookup, workspaceMode, isReceivedBill]);
+  }, [currentBill?.members, currentBill?.timelineMembers, profileLookup]);
 
   // Đọc lựa chọn đã lưu khi hóa đơn hiện tại được tải hoặc thay đổi.
   useEffect(() => {
