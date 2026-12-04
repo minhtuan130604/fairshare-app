@@ -17,12 +17,14 @@ import { PublicBillPage } from './PublicBillPage';
 const mocks = vi.hoisted(() => ({
   rpc: vi.fn(),
   from: vi.fn(),
+  invoke: vi.fn(),
 }));
 
 vi.mock('../lib/supabase', () => ({
   supabase: {
     rpc: mocks.rpc,
     from: mocks.from,
+    functions: { invoke: mocks.invoke },
   },
 }));
 
@@ -103,6 +105,7 @@ describe('Public bill security and read reliability', () => {
 
     mocks.rpc.mockReset();
     mocks.from.mockReset();
+    mocks.invoke.mockReset().mockResolvedValue({ data: null, error: new Error("QR unavailable") });
 
     mocks.from.mockImplementation(() => {
       throw new Error(
@@ -363,9 +366,50 @@ describe('Public bill security and read reliability', () => {
     expect(mocks.rpc).toHaveBeenLastCalledWith('fairshare_get_public_payment_details', { p_bill_id: BILL_ID, p_token: VALID_TOKEN, p_from_member_id: 'payer', p_to_member_id: 'owner' });
     expect(host.textContent).toContain('+70000000000');
     expect(host.textContent).not.toContain('PRIVATE_QR');
+    expect(mocks.invoke).not.toHaveBeenCalled();
     await act(async () => { select.value = 'all'; select.dispatchEvent(new Event('change', { bubbles: true })); });
     expect(host.textContent).not.toContain('+70000000000');
     expect(mocks.from).not.toHaveBeenCalled();
+  });
+
+  it('loads the private RUB QR only for an opted-in capability and explicit details view', async () => {
+    const fixture = {
+      ...createPublicBill(), paymentRecipientMemberId: 'owner', paymentQrAllowed: true,
+      data: { ...createPublicBill().data, currency: 'RUB', paidByMemberId: 'owner',
+        members: [{ id: 'owner', name: 'Owner', avatarColor: 'bg-blue-500' }, { id: 'payer', name: 'Payer', avatarColor: 'bg-green-500' }],
+        items: [{ id: 'i1', name: 'Dinner', price: 1000, quantity: 1, assignedMemberIds: ['owner','payer'] }],
+      },
+    };
+    mocks.rpc.mockResolvedValueOnce({ data: fixture, error: null }).mockResolvedValueOnce({ data: { phone_number: '+70000000000' }, error: null });
+    await renderPage();
+    const select = host.querySelector('select')!;
+    await act(async () => { select.value = 'payer'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    const button = [...host.querySelectorAll('button')].find(item => item.textContent?.includes('View payment details'))!;
+    await act(async () => { button.click(); });
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    expect(mocks.invoke).toHaveBeenCalledWith('public-payment-qr', expect.objectContaining({ body: { billId: BILL_ID, token: VALID_TOKEN, fromId: 'payer', toId: 'owner' } }));
+    expect(host.textContent).toContain('+70000000000');
+    await act(async () => { select.value = 'all'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(host.textContent).not.toContain('+70000000000');
+  });
+
+  it('does not round a fractional VND payment into the VietQR amount', async () => {
+    const fixture = {
+      ...createPublicBill(), paymentRecipientMemberId: 'owner', paymentQrAllowed: true,
+      data: { ...createPublicBill().data, currency: 'VND', paidByMemberId: 'owner',
+        members: [{ id: 'owner', name: 'Owner', avatarColor: 'bg-blue-500' }, { id: 'payer', name: 'Payer', avatarColor: 'bg-green-500' }],
+        items: [{ id: 'i1', name: 'Dinner', price: 101, quantity: 1, assignedMemberIds: ['owner','payer'] }],
+      },
+    };
+    mocks.rpc.mockResolvedValueOnce({ data: fixture, error: null }).mockResolvedValueOnce({ data: { bank_name: 'VCB', account_number: '1234567890' }, error: null });
+    await renderPage();
+    const select = host.querySelector('select')!;
+    await act(async () => { select.value = 'payer'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    const button = [...host.querySelectorAll('button')].find(item => item.textContent?.includes('View payment details'))!;
+    await act(async () => { button.click(); });
+    expect(host.querySelector('img')?.getAttribute('src')).toBe('https://img.vietqr.io/image/VCB-1234567890-compact2.png');
+    expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
 });

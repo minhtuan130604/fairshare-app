@@ -90,6 +90,7 @@ interface BillState {
   // Cloud Sync cho Nhóm & Chia sẻ bạn bè
   syncGroupsToCloud: (groups?: MemberGroup[], force?: boolean) => Promise<void>;
   fetchUserGroups: () => Promise<void>;
+  shareAccessRevision: number;
   shareBillWithFriends: (billId: string, friendUserIds: string[]) => Promise<boolean>;
   // Item actions
   addItem: (item: Omit<ExpenseItem, 'id'>) => void;
@@ -613,6 +614,7 @@ const setSessionSyncTime = (key: string, userId: string): void => {
 export const useBillStore = create<BillState>()(
   persist(
     (set, get) => ({
+      shareAccessRevision: 0,
       cloudSave: null,
       cloudSaves: {},
       persistenceOwner: null,
@@ -716,11 +718,12 @@ export const useBillStore = create<BillState>()(
           const { data, error } = await bounded(client.rpc('fairshare_share_bill', {
             p_bill_id: billId, p_receiver_ids: receiverIds,
           }));
-          if (!stillCurrent()) return false;
+          if (!valid()) return false;
           // Zero means the requested recipients already had access.
           if (error || typeof data !== 'number' || !Number.isInteger(data) ||
               data < 0 || data > receiverIds.length) return false;
-          return true;
+          if (data > 0) set(state => ({ shareAccessRevision: state.shareAccessRevision + 1 }));
+          return stillCurrent();
         } catch {
           // Recipient pickers already show localized errors on false.
           return false;
@@ -1776,11 +1779,13 @@ export const useBillStore = create<BillState>()(
 
         const now = Date.now();
         const hasHistory = get().history.length > 0;
-        const coldHistory = get().historyFetchState === 'idle' && !hasHistory && get().sharedBills.length === 0;
+        const startupHistory = get().historyFetchState === 'idle';
+        const initialHistory = get().history;
+        const initialShared = get().sharedBills;
         if (isFetchingBills) return false;
         // Chỉ cooldown khi store đã có dữ liệu. State rỗng luôn phải được hydrate từ cloud.
-        if (!force && hasHistory && now - lastFetchBillsTime < FETCH_BILLS_COOLDOWN_MS) return true;
-        if (!force && hasHistory && now - getSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id) < FETCH_BILLS_COOLDOWN_MS) return true;
+        if (!force && !startupHistory && hasHistory && now - lastFetchBillsTime < FETCH_BILLS_COOLDOWN_MS) return true;
+        if (!force && !startupHistory && hasHistory && now - getSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id) < FETCH_BILLS_COOLDOWN_MS) return true;
         if (!force && !hasHistory && get().historyFetchState === 'success' && now - getSessionSyncTime(BILLS_SYNC_TIME_KEY, user.id) < FETCH_BILLS_COOLDOWN_MS) return true;
 
         // Không chặn thao tác Đồng bộ chủ động bởi khóa chống dội ngược.
@@ -1835,7 +1840,8 @@ export const useBillStore = create<BillState>()(
               // more under a fresh guard. Never relax the guard for local edits.
               const state = get();
               const hasDirtyBills = [...dirtyBills.keys()].some(key => key.startsWith(user.id + ':'));
-              if (attempt === 0 && coldHistory && !hasDirtyBills && state.history.length === 0 && state.sharedBills.length === 0) {
+              if (attempt === 0 && startupHistory && !hasDirtyBills && acknowledgement === billAcknowledgementRevision &&
+                  state.history === initialHistory && state.sharedBills === initialShared) {
                 mutation = billMutationRevision;
                 acknowledgement = billAcknowledgementRevision;
                 navigation = loadGeneration;
@@ -1893,6 +1899,11 @@ export const useBillStore = create<BillState>()(
             }
           }
 
+          // A pending received-bill read can predate an authoritative revocation.
+          // Invalidate it before committing the new share list, not after it can
+          // reintroduce a removed record. Owned data is still guarded above.
+          const receivedShareIds = new Set(sharedBillsList.map(bill => bill.shareId));
+          if (get().sharedBills.some(bill => !receivedShareIds.has(bill.shareId))) billMutationRevision++;
           hydrate(() => set({
             history: safeHistory,
             historyFetchState: 'success',
@@ -2147,6 +2158,7 @@ export const useBillStore = create<BillState>()(
           }
         } catch { /* In-memory session guards remain authoritative. */ }
         hydrate(() => set({
+          shareAccessRevision: 0,
           cloudSave: null,
           cloudSaves: {},
           persistenceOwner: null,

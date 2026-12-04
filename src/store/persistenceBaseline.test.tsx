@@ -821,6 +821,18 @@ describe('P4 secure received bill reads', () => {
     expect(cloud.bills).not.toHaveBeenCalled();
     expect(cloud.shares).not.toHaveBeenCalled();
   });
+  it('cannot reopen a received bill from a read predating authoritative share removal', async () => {
+    const shared = { ...baselineBill({ id: 'remote-revoked', user_id: 'other-owner' }), isSharedBill: true, shareId: 'old-share' };
+    useBillStore.setState({ sharedBills: [shared], currentBill: shared });
+    const response = deferred<CloudReply>(); cloud.shares.mockReturnValueOnce(response.promise);
+    const loading = useBillStore.getState().loadBillFromHistory(shared.id);
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
+    response.resolve({ data: { id: shared.shareId, bill: { id: shared.id, user_id: shared.user_id, data: shared } }, error: null });
+    await loading;
+    expect(useBillStore.getState().sharedBills).toEqual([]);
+    expect(useBillStore.getState().currentBill).toBeNull();
+    expect(useBillStore.getState().syncError).toBeNull();
+  });
   it('clears active received bill when authoritative history no longer lists it', async () => {
     const shared = { ...baselineBill({ id: 'revoked-bill', user_id: 'other-owner' }), isSharedBill: true, shareId: 'share-id' };
     useBillStore.setState({ sharedBills: [shared], currentBill: shared });
@@ -885,6 +897,21 @@ describe('P4 stable member identity', () => {
 });
 
 describe('P4 History R2 startup reliability', () => {
+  it('retries startup with cached owned history after blank workspace initialization', async () => {
+    const cached = { ...baselineBill({ id: 'cached' }), __historyProjection: true };
+    useBillStore.setState({ history: [cached], historyFetchState: 'idle' });
+    const first = deferred<CloudReply>(); const second = deferred<CloudReply>();
+    cloud.history.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    sessionStorage.setItem('fairshare_last_bills_fetch_time:' + owner.id, String(Date.now()));
+    const fetching = useBillStore.getState().fetchUserBills();
+    useBillStore.getState().initializeNewBill();
+    first.resolve(historyReply()); await advance(0);
+    expect(cloud.history).toHaveBeenCalledTimes(2);
+    second.resolve(historyReply([{ id: 'cached', data: cached }]));
+    expect(await fetching).toBe(true);
+    expect(useBillStore.getState().syncError).toBeNull();
+    expect(useBillStore.getState().history.map(bill => bill.id)).toEqual(['cached']);
+  });
   it('discards a cold read invalidated by empty workspace initialization and retries once', async () => {
     const first = deferred<CloudReply>(); const second = deferred<CloudReply>();
     cloud.history.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);

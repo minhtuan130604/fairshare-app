@@ -28,6 +28,7 @@ const normaliseBill = (row: Record<string, unknown>): BillSession => {
 
 export function PublicBillPage({ billId, token }: PublicBillPageProps) {
   const [bill, setBill] = useState<BillSession | null>(null);
+  const [paymentQrAllowed, setPaymentQrAllowed] = useState(false);
   const [paymentRecipientMemberId, setPaymentRecipientMemberId] = useState<string | null>(null);
   const [selectedMemberId, setSelectedMemberId] = useState('all');
   const [selectedTransferKey, setSelectedTransferKey] = useState('');
@@ -48,6 +49,7 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
     let active = true;
     setBill(null);
     setPaymentRecipientMemberId(null);
+    setPaymentQrAllowed(false);
     setStatus('loading');
     setSelectedMemberId('all');
     setSelectedTransferKey('');
@@ -81,6 +83,7 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
           return;
         }
         setBill(normaliseBill(row as Record<string, unknown>));
+        setPaymentQrAllowed(row.paymentQrAllowed === true);
         setPaymentRecipientMemberId(typeof row.paymentRecipientMemberId === 'string' ? row.paymentRecipientMemberId : null);
         setStatus('ready');
       } catch {
@@ -207,7 +210,7 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
            <div className="mt-3 space-y-1 rounded-xl bg-surface-2 p-3"><p className="break-words text-sm text-ink-2">{billMembers.find(member => member.id === activeTransfer.toMemberId)?.name || '—'}</p><p className="break-words text-xl font-bold tabular-nums text-accent">{formatAmount(activeTransfer.amount)}</p></div>
            <button type="button" onClick={() => void copyAmount()} className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-line px-3 py-3 text-center text-sm font-semibold hover:bg-surface-2">{copiedKey === 'amount' ? <Check className="h-4 w-4 shrink-0" /> : <Copy className="h-4 w-4 shrink-0" />}{copiedKey === 'amount' ? t('copied_amount', locale) : t('copy_amount', locale, { amount: formatAmount(amountToCopy) })}</button>
            {copiedKey === 'copy-error' && <p role="alert" className="mt-2 text-xs text-rose-500">{{vi:'Không thể sao chép. Hãy sao chép thủ công.',en:'Copy failed. Please copy manually.',ru:'Не удалось скопировать. Скопируйте вручную.',zh:'复制失败，请手动复制。'}[locale]}</p>}
-           {paymentRecipientMemberId === activeTransfer.toMemberId ? <PublicPaymentDetails key={JSON.stringify([billId, token, activeTransfer.fromMemberId, activeTransfer.toMemberId])} billId={billId} token={token} fromId={activeTransfer.fromMemberId} toId={activeTransfer.toMemberId} currency={bill.currency} locale={locale} /> : <p className="mt-3 text-xs leading-relaxed text-ink-3">{{vi:'Người nhận chưa cho phép công khai thông tin chuyển khoản qua link này. Hãy liên hệ người nhận hoặc mở hóa đơn được chia sẻ trong FairShare.',en:'The recipient has not enabled public payment details for this link. Contact them or open your shared bill in FairShare.',ru:'Получатель не открыл реквизиты для этой ссылки. Свяжитесь с ним или откройте общий счёт в FairShare.',zh:'收款人未允许通过此链接公开收款信息。请联系收款人或在 FairShare 中打开共享账单。'}[locale]}</p>}
+           {paymentRecipientMemberId === activeTransfer.toMemberId ? <PublicPaymentDetails key={JSON.stringify([billId, token, activeTransfer.fromMemberId, activeTransfer.toMemberId, activeTransfer.amount, paymentQrAllowed])} billId={billId} token={token} fromId={activeTransfer.fromMemberId} toId={activeTransfer.toMemberId} currency={bill.currency} locale={locale} qrAllowed={paymentQrAllowed} amount={activeTransfer.amount} /> : <p className="mt-3 text-xs leading-relaxed text-ink-3">{{vi:'Người nhận chưa cho phép công khai thông tin chuyển khoản qua link này. Hãy liên hệ người nhận hoặc mở hóa đơn được chia sẻ trong FairShare.',en:'The recipient has not enabled public payment details for this link. Contact them or open your shared bill in FairShare.',ru:'Получатель не открыл реквизиты для этой ссылки. Свяжитесь с ним или откройте общий счёт в FairShare.',zh:'收款人未允许通过此链接公开收款信息。请联系收款人或在 FairShare 中打开共享账单。'}[locale]}</p>}
           </> : <p className="mt-3 text-sm text-ink-3">{locale === 'ru' ? 'Выберите конкретного получателя выше. Нельзя использовать реквизиты владельца счёта по умолчанию.' : locale === 'vi' ? 'Chọn người nhận ở trên. Không tự dùng tài khoản chủ hóa đơn.' : locale === 'zh' ? '请选择实际收款人，不能默认使用账单所有者账户。' : 'Choose a recipient above. The bill owner is not automatically the payee.'}</p>}
         </section>}
         <button type="button" onClick={() => { window.location.href = '/'; }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-3 py-3 text-center text-sm font-semibold text-white hover:opacity-90 sm:rounded-2xl sm:py-4">{t('create_bill_cta', locale)} <ArrowRight className="h-4 w-4 shrink-0" /></button>
@@ -219,13 +222,40 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
 
 
 
-function PublicPaymentDetails({ billId, token, fromId, toId, currency, locale }: { billId: string; token: string; fromId: string; toId: string; currency: BillSession['currency']; locale: 'vi' | 'en' | 'ru' | 'zh' }) {
+function PublicPaymentDetails({ billId, token, fromId, toId, currency, locale, qrAllowed, amount }: { qrAllowed: boolean; amount: number; billId: string; token: string; fromId: string; toId: string; currency: BillSession['currency']; locale: 'vi' | 'en' | 'ru' | 'zh' }) {
+  const [qr, setQr] = useState<string | null>(null);
+  const [qrStatus, setQrStatus] = useState<'idle' | 'loading' | 'unavailable' | 'ready'>('idle');
+  const [vietQr, setVietQr] = useState<string | null>(null);
   const [fields, setFields] = useState<{ label: string; value: string }[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const live = useRef(true);
   const pending = useRef(false);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  useEffect(() => {
+    if (!fields || !qrAllowed || currency !== 'RUB' || !supabase) return;
+    const client = supabase;
+    setQrStatus('loading');
+    let active = true; let objectUrl: string | undefined;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const { data, error } = await bounded(client.functions.invoke<Blob>('public-payment-qr', {
+          body: { billId, token, fromId, toId }, signal: controller.signal,
+        }));
+        if (!active) return;
+        if (error || !(data instanceof Blob) || !data.size || data.size > 2 * 1024 * 1024) throw new Error('QR unavailable');
+        const header = new Uint8Array(await data.slice(0, 12).arrayBuffer());
+        const mime = header[0] === 255 && header[1] === 216 && header[2] === 255 ? 'image/jpeg'
+          : [137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => header[i] === byte) ? 'image/png'
+          : String.fromCharCode(...header.slice(0, 4)) === 'RIFF' && String.fromCharCode(...header.slice(8, 12)) === 'WEBP' ? 'image/webp' : null;
+        if (!active) return;
+        if (!mime) throw new Error('Invalid QR image');
+        objectUrl = URL.createObjectURL(data.slice(0, data.size, mime)); setQr(objectUrl); setQrStatus('ready');
+      } catch { if (active) setQrStatus('unavailable'); }
+    })();
+    return () => { active = false; controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [fields, qrAllowed, currency, billId, token, fromId, toId]);
   const copy = {
     vi: { show:'Xem thông tin chuyển khoản', hide:'Ẩn thông tin chuyển khoản', bank:'Ngân hàng', account:'Số tài khoản', phone:'Số điện thoại SBP', holder:'Chủ tài khoản', unavailable:'Thông tin không còn được phép hiển thị hoặc chưa được thiết lập.', error:'Không thể tải thông tin. Vui lòng thử lại.', copied:'Đã sao chép', copy:'Sao chép', failed:'Không thể sao chép' },
     en: { show:'View payment details', hide:'Hide payment details', bank:'Bank', account:'Account number', phone:'SBP phone', holder:'Account holder', unavailable:'Details are no longer available or have not been set up.', error:'Could not load details. Please retry.', copied:'Copied', copy:'Copy', failed:'Copy failed' },
@@ -235,7 +265,7 @@ function PublicPaymentDetails({ billId, token, fromId, toId, currency, locale }:
   const toggle = async () => {
     if (pending.current) return;
     setNotice('');
-    if (fields) { setFields(null); return; }
+    if (fields) { setFields(null); setQr(null); setVietQr(null); setQrStatus('idle'); return; }
     if (!supabase) { setNotice(copy.error); return; }
     pending.current = true; setBusy(true);
     try {
@@ -248,6 +278,11 @@ function PublicPaymentDetails({ billId, token, fromId, toId, currency, locale }:
       const keys = currency === 'RUB' ? [['russia_bank',copy.bank],['phone_number',copy.phone],['russia_account_holder',copy.holder]] : [['bank_name',copy.bank],['account_number',copy.account],['account_holder',copy.holder]];
       const next = keys.flatMap(([key,label]) => typeof data[key] === 'string' && data[key].trim() ? [{ label, value: data[key] as string }] : []);
       if (!next.length) { setNotice(copy.unavailable); return; }
+      if (qrAllowed && currency === "VND" && typeof data.bank_name === "string" && /^[A-Za-z0-9]{2,20}$/.test(data.bank_name) &&
+          typeof data.account_number === "string" && /^[0-9]{4,34}$/.test(data.account_number)) {
+        // Never encode a rounded amount. Fractional VND uses an account-only QR.
+        setVietQr(`https://img.vietqr.io/image/${data.bank_name}-${data.account_number}-compact2.png${Number.isSafeInteger(amount) && amount > 0 ? `?amount=${amount}` : ""}`);
+      }
       setFields(next);
     } catch { if (live.current) setNotice(copy.error); }
     finally { pending.current = false; if (live.current) setBusy(false); }
@@ -255,6 +290,9 @@ function PublicPaymentDetails({ billId, token, fromId, toId, currency, locale }:
   return <div className="mt-3 space-y-2">
     <button type="button" aria-expanded={Boolean(fields)} disabled={busy} onClick={() => void toggle()} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent/10 px-3 py-3 text-center text-sm font-semibold text-accent disabled:opacity-50"><CreditCard size={16} className="shrink-0" />{busy ? t('loading',locale) : fields ? copy.hide : copy.show}</button>
     {fields && <div className="space-y-2 rounded-xl border border-line p-3">{fields.map(field => <div key={field.label} className="flex items-center justify-between gap-2"><div className="min-w-0"><p className="text-xs text-ink-3">{field.label}</p><p className="break-all text-sm font-semibold">{field.value}</p></div><button type="button" aria-label={`${copy.copy}: ${field.label}`} className="shrink-0 rounded-lg border border-line p-2 text-accent" onClick={() => { void (async () => { try { await navigator.clipboard.writeText(field.value); if (live.current) setNotice(copy.copied); } catch { if (live.current) setNotice(copy.failed); } })(); }}><Copy size={16} /></button></div>)}</div>}
+    {fields && qrAllowed && currency === 'RUB' && qrStatus === 'loading' && <p role="status" className="text-center text-xs text-ink-3">{t('loading', locale)}</p>}
+    {fields && qrAllowed && currency === 'RUB' && qrStatus === 'unavailable' && <p role="status" className="text-center text-xs text-ink-3">{{vi:'QR chưa khả dụng. Bạn vẫn có thể chuyển khoản bằng thông tin trên.',en:'QR unavailable. You can still use the payment details above.',ru:'QR недоступен. Используйте реквизиты выше.',zh:'二维码暂不可用，可使用上方收款信息。'}[locale]}</p>}
+    {fields && qrAllowed && (qr || vietQr) && <div className="flex justify-center rounded-xl border border-line p-3"><img src={qr || vietQr || undefined} alt={t("paymentQrAlt", locale)} className="h-44 w-44 rounded-lg bg-white object-contain p-2" referrerPolicy="no-referrer" onError={event => { event.currentTarget.style.display = "none"; }} /></div>}
     {notice && <p role="status" className="text-xs text-ink-2">{notice}</p>}
   </div>;
 }
