@@ -18,6 +18,8 @@ const auth = vi.hoisted(() => ({
 const groupStore = vi.hoisted(() => ({
   savedGroups: [] as Array<{ id: string; name: string; members: Array<Record<string, unknown>> }>,
   addMemberToGroup: vi.fn<(groupId: string, member: Record<string, unknown>) => void>(),
+  saveGroup: vi.fn(),
+  updateGroup: vi.fn(),
 }));
 
 vi.mock('../lib/supabase', () => ({
@@ -40,17 +42,18 @@ vi.mock('../lib/socialCache', () => ({
   invalidateSocialCache: () => social.invalidate(),
 }));
 vi.mock('../lib/storage', () => ({ uploadProfileImage: vi.fn() }));
+import { uploadProfileImage } from '../lib/storage';
 vi.mock('../components/mascot/PipEmptyArtwork', () => ({ PipEmptyArtwork: () => null }));
 vi.mock('../components/ui/Avatar', () => ({ Avatar: ({ name }: { name: string }) => <span>{name}</span> }));
 vi.mock('../store/useAuthStore', () => {
-  const useAuthStore = Object.assign(() => ({ user: auth.user }), { getState: () => ({ user: auth.user }) });
+  const useAuthStore = Object.assign(() => ({ user: auth.user }), { getState: () => ({ user: auth.user }), subscribe: () => () => {} });
   return { useAuthStore };
 });
 vi.mock('../store/useProfileStore', () => ({ useProfileStore: (selector: (state: { profile: null }) => unknown) => selector({ profile: null }) }));
 vi.mock('../store/useBillStore', () => ({
   useBillStore: () => ({
-    savedGroups: groupStore.savedGroups, saveCurrentMembersAsGroup: vi.fn(), deleteGroup: vi.fn(),
-    removeMemberFromGroup: vi.fn(), addMemberToGroup: groupStore.addMemberToGroup, updateGroupDetails: vi.fn(),
+    savedGroups: groupStore.savedGroups, saveCurrentMembersAsGroup: groupStore.saveGroup, deleteGroup: vi.fn(),
+    removeMemberFromGroup: vi.fn(), addMemberToGroup: groupStore.addMemberToGroup, updateGroupDetails: groupStore.updateGroup,
     fetchUserGroups: vi.fn(), syncError: null,
   }),
 }));
@@ -213,5 +216,60 @@ describe('P3.0B.1-A GroupsPage friend reliability', () => {
     loading.resolve([{ id: 'late', user_id: 'friend', friend_id: 'owner-a', friend_email: 'friend@example.test', status: 'accepted' }]);
     await act(async () => Promise.resolve());
     expect(host.textContent).not.toContain('friend@example.test');
+  });
+});
+
+
+describe('P5.3 group avatar upload lifecycle', () => {
+  const openCreate = async () => {
+    await render();
+    await click(host.querySelector('button.groups-neo__primary'));
+    const dialog = host.querySelector<HTMLFormElement>('form[role="dialog"]')!;
+    await setInput(dialog.querySelector<HTMLInputElement>('#groups-new-name')!, 'Photo group');
+    return dialog;
+  };
+  const choosePhoto = async (dialog: HTMLFormElement) => {
+    const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const photo = new File(['image'], 'photo.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { configurable: true, value: [photo] });
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })));
+  };
+  const submit = (dialog: HTMLFormElement) => act(async () => dialog.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+
+  it('does not create a group when an avatar upload completes after account change', async () => {
+    const pending = deferred<string>();
+    vi.mocked(uploadProfileImage).mockReturnValueOnce(pending.promise);
+    const dialog = await openCreate();
+    await choosePhoto(dialog);
+    await submit(dialog);
+    expect(uploadProfileImage).toHaveBeenCalledTimes(1);
+    auth.user = { id: 'owner-b', email: 'b@example.test', user_metadata: { display_name: 'B' } };
+    await act(async () => pending.resolve('https://example.test/old.png'));
+    expect(groupStore.saveGroup).not.toHaveBeenCalled();
+  });
+
+  it('does not create a group when the upload finishes after the dialog is cancelled', async () => {
+    const pending = deferred<string>();
+    vi.mocked(uploadProfileImage).mockReturnValueOnce(pending.promise);
+    const dialog = await openCreate();
+    await choosePhoto(dialog);
+    await submit(dialog);
+    await click(dialog.querySelector('.groups-neo__dialog-head button'));
+    await act(async () => pending.resolve('https://example.test/old.png'));
+    expect(groupStore.saveGroup).not.toHaveBeenCalled();
+  });
+
+  it('prevents duplicate create submits while an avatar upload is pending', async () => {
+    const pending = deferred<string>();
+    vi.mocked(uploadProfileImage).mockReturnValueOnce(pending.promise);
+    const dialog = await openCreate();
+    await choosePhoto(dialog);
+    await act(async () => {
+      dialog.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      dialog.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(uploadProfileImage).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve('https://example.test/new.png'));
+    expect(groupStore.saveGroup).toHaveBeenCalledTimes(1);
   });
 });

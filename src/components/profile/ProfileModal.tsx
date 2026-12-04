@@ -1,11 +1,14 @@
 
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useLayoutEffect, useRef } from 'react';
 import { useProfileStore } from '../../store/useProfileStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { RUSSIA_BANKS } from '../../constants/banks';
 import { useLocale, t } from '../../hooks/useLocale';
 import { uploadProfileImage } from '../../lib/storage';
+import { captureIdentitySession } from '../../lib/accountIdentity';
+import { isPrivatePaymentQrReference } from '../../lib/paymentQrReference';
+import { PrivatePaymentQrImage } from '../summary/PrivatePaymentQrImage';
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -26,8 +29,9 @@ export const POPULAR_BANKS = [
 ];
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) => {
-  const { profile, saveProfile, isLoading, error } = useProfileStore();
+  const { profile: storedProfile, saveProfile, isLoading, error } = useProfileStore();
   const { user } = useAuthStore();
+  const profile = user && storedProfile?.id !== user.id ? null : storedProfile;
   const { locale } = useLocale();
 
   const [displayName, setDisplayName] = useState('');
@@ -44,7 +48,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Đồng bộ dữ liệu mỗi khi mở Modal hoặc profile thay đổi
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (isOpen) {
       setDisplayName(profile?.display_name || user?.user_metadata?.display_name || '');
       setBankName(profile?.bank_name || '');
@@ -58,22 +62,52 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
     }
   }, [isOpen, profile, user]);
 
+  const uploadOperationRef = useRef(0);
+  const uploadBusyRef = useRef(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const cancelUpload = () => {
+    uploadOperationRef.current += 1;
+    uploadBusyRef.current = false;
+    setIsUploading(false);
+  };
+  useLayoutEffect(() => {
+    uploadBusyRef.current = false;
+    setIsUploading(false);
+    return () => { uploadOperationRef.current += 1; };
+  }, [isOpen, user?.id]);
+  const beginImageUpload = () => {
+    const identity = captureIdentitySession();
+    const operation = ++uploadOperationRef.current;
+    return () => Boolean(identity.owner && identity.owner === user?.id && identity.current() &&
+      !useAuthStore.getState().isTransitioning && uploadOperationRef.current === operation);
+  };
+
   if (!isOpen) return null;
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.currentTarget.value = '';
     if (!file) return;
+    if (uploadBusyRef.current || isLoading) return;
+    const current = beginImageUpload();
+    if (!current()) return;
+    const operation = uploadOperationRef.current;
+    uploadBusyRef.current = true;
+    setIsUploading(true);
 
     try {
-      const publicUrl = await uploadProfileImage(file, 'russia_qr');
-      if (publicUrl) setRussiaQrUrl(publicUrl);
-    } catch (error) {
-      alert(error instanceof Error ? error.message : 'Không thể tải ảnh lên.');
+      const reference = await uploadProfileImage(file, 'russia_qr');
+      if (reference && current()) setRussiaQrUrl(reference);
+    } catch {
+      if (current()) alert(t('avatarError', locale));
+    } finally {
+      if (uploadOperationRef.current === operation) { uploadBusyRef.current = false; setIsUploading(false); }
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (uploadBusyRef.current) return;
     setSuccessMessage(null);
 
     const success = await saveProfile({
@@ -253,14 +287,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
             <h4 className="text-sm font-bold text-slate-800 dark:text-slate-200">{t('uploadRussiaQr', locale)}</h4>
             <div className="flex items-center gap-4">
               {russiaQrUrl ? (
-                <img src={russiaQrUrl} alt="Russia SBP QR Preview" className="w-20 h-20 rounded-lg border border-slate-200 dark:border-slate-700 bg-white object-contain p-1" />
+                isPrivatePaymentQrReference(russiaQrUrl) ? <PrivatePaymentQrImage reference={russiaQrUrl} ownerId={user?.id} alt="Russia SBP QR Preview" className="w-20 h-20 rounded-lg border border-slate-200 dark:border-slate-700 bg-white object-contain p-1" /> : <img src={russiaQrUrl} alt="Russia SBP QR Preview" className="w-20 h-20 rounded-lg border border-slate-200 dark:border-slate-700 bg-white object-contain p-1" />
               ) : (
                 <div className="w-20 h-20 rounded-lg border border-dashed border-slate-300 dark:border-slate-600 flex items-center justify-center text-slate-400 text-xs">Chưa có</div>
               )}
               <div className="flex-1 space-y-2">
-                <input type="file" accept="image/*" onChange={handleFileUpload} className="block w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 cursor-pointer" />
+                <input type="file" accept="image/jpeg,image/png,image/webp" disabled={isLoading || isUploading} onChange={handleFileUpload} className="block w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 cursor-pointer" />
                 {russiaQrUrl && (
-                  <button type="button" onClick={() => setRussiaQrUrl('')} className="text-xs text-red-600 hover:underline font-medium">{t('deleteQrImg', locale)}</button>
+                  <button type="button" onClick={() => { cancelUpload(); setRussiaQrUrl(''); }} className="text-xs text-red-600 hover:underline font-medium">{t('deleteQrImg', locale)}</button>
                 )}
               </div>
             </div>
@@ -276,7 +310,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ isOpen, onClose }) =
             </button>
             <button
               type="submit"
-              disabled={isLoading}
+              disabled={isLoading || isUploading}
               className="px-6 py-2.5 rounded-xl text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700 shadow-lg shadow-emerald-600/20 transition disabled:opacity-50 flex items-center gap-2"
             >
               {isLoading && (

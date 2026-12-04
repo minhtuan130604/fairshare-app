@@ -1,5 +1,5 @@
 import { readDefaultCurrency } from '../utils/currencyPreference';
-import { useEffect, useState, useRef, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useState, useRef, type FormEvent, type KeyboardEvent } from 'react';
 import { 
   Check, 
   CreditCard, 
@@ -22,6 +22,7 @@ import { useLocale, t } from '../hooks/useLocale';
 import { supabase } from '../lib/supabase';
 import { invalidateSocialCache } from '../lib/socialCache';
 import { uploadProfileImage } from '../lib/storage';
+import { captureIdentitySession } from '../lib/accountIdentity';
 import { isPrivatePaymentQrReference } from '../lib/paymentQrReference';
 import { PrivatePaymentQrImage } from '../components/summary/PrivatePaymentQrImage';
 import { POPULAR_BANKS } from '../components/profile/ProfileModal';
@@ -248,6 +249,15 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   const hydratedAccountIdRef = useRef<string | null>(null);
   const activeDialogRef = useRef<ProfileDialog | null>(null);
   const profileSaveSessionRef = useRef(0);
+  const imageUploadOperationRef = useRef(0);
+  const imageUploadBusyRef = useRef(false);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const cancelImageUpload = () => {
+    imageUploadOperationRef.current += 1;
+    imageUploadBusyRef.current = false;
+    setIsUploadingImage(false);
+  };
+  useLayoutEffect(() => () => { imageUploadOperationRef.current += 1; }, []);
   const isSavingNameRef = useRef(false);
   const nameSaveOperationRef = useRef(0);
   const nameSavingOperationRef = useRef<number | null>(null);
@@ -299,6 +309,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
     const accountChanged = hydratedAccountIdRef.current !== accountId;
     if (accountChanged) {
       hydratedAccountIdRef.current = accountId;
+      cancelImageUpload();
       profileSaveSessionRef.current += 1;
       nameSaveOperationRef.current += 1;
       paymentSaveOperationRef.current += 1;
@@ -368,6 +379,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
 
 
   const openDialog = (dialog: ProfileDialog) => {
+    cancelImageUpload();
     setMessage('');
     if (dialog === 'profile' || dialog === 'payments') {
       hydrateDraftFromProfile(profile, user);
@@ -378,6 +390,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   };
 
   const closeDialog = () => {
+    cancelImageUpload();
     setPendingRemoveMethod(null);
     activeDialogRef.current = null;
     profileSaveSessionRef.current += 1;
@@ -505,7 +518,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
 
   // Hàm lưu riêng tên hiển thị
   const handleSaveDisplayName = async () => {
-    if (isSavingNameRef.current) return;
+    if (isSavingNameRef.current || imageUploadBusyRef.current) return;
     isSavingNameRef.current = true;
     const saveSession = profileSaveSessionRef.current;
     const operation = ++nameSaveOperationRef.current;
@@ -584,10 +597,34 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
     }
   };
 
+  const beginImageUpload = (dialog: ProfileDialog) => {
+    if (imageUploadBusyRef.current || isSavingNameRef.current || isSavingPaymentRef.current) return null;
+    const identity = captureIdentitySession();
+    const dialogSession = profileSaveSessionRef.current;
+    const operation = ++imageUploadOperationRef.current;
+    const current = () => Boolean(identity.owner && identity.owner === user?.id && identity.current() &&
+      !useAuthStore.getState().isTransitioning && imageUploadOperationRef.current === operation &&
+      profileSaveSessionRef.current === dialogSession && activeDialogRef.current === dialog);
+    if (!current()) return null;
+    imageUploadBusyRef.current = true;
+    setIsUploadingImage(true);
+    return {
+      current,
+      finish: () => {
+        if (imageUploadOperationRef.current !== operation) return;
+        imageUploadBusyRef.current = false;
+        setIsUploadingImage(false);
+      },
+    };
+  };
+
   const handleAvatarChange = async (file: File) => {
+    const operation = beginImageUpload('profile');
+    if (!operation) return;
+    const { current, finish } = operation;
     try {
       const newUrl = await uploadProfileImage(file, 'avatar');
-      if (!newUrl) return;
+      if (!newUrl || !current()) return;
       setAvatarUrl(newUrl);
       const ok = await saveProfile({
           display_name: displayName,
@@ -598,20 +635,22 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
           russia_bank: russiaBank,
           russia_account_holder: russiaAccountHolder,
           russia_qr_url: russiaQrUrl,
-          custom_qr_url: profile?.custom_qr_url || '',
+          custom_qr_url: profile && profile.id === user?.id ? profile.custom_qr_url || '' : '',
           avatar_url: newUrl,
         });
+      if (!current()) return;
       setMessage(ok ? (useProfileStore.getState().saveMode === 'local' ? t('savedLocally', locale) : t('avatarSuccess', locale)) : t('avatarError', locale));
     } catch {
-      setMessage(t('avatarError', locale));
+      if (current()) setMessage(t('avatarError', locale));
+    } finally {
+      finish();
     }
   };
 
   const handleQrChange = async (file: File) => {
-    const accountId = useAuthStore.getState().user?.id;
-    const session = profileSaveSessionRef.current;
-    const current = () => Boolean(accountId && useAuthStore.getState().user?.id === accountId && profileSaveSessionRef.current === session && activeDialogRef.current === 'payments');
-    if (!current()) return;
+    const operation = beginImageUpload('payments');
+    if (!operation) return;
+    const { current, finish } = operation;
     try {
       const newUrl = await uploadProfileImage(file, 'russia_qr');
       if (!newUrl || !current()) return;
@@ -625,23 +664,27 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
         russia_bank: russiaBank,
         russia_account_holder: russiaAccountHolder,
         russia_qr_url: newUrl,
-        custom_qr_url: profile?.custom_qr_url || '',
+        custom_qr_url: profile && profile.id === user?.id ? profile.custom_qr_url || '' : '',
         avatar_url: avatarUrl,
       });
       if (!current()) return;
       setMessage(ok ? (useProfileStore.getState().saveMode === 'local' ? t('savedLocally', locale) : t('updateProfileSuccess', locale)) : t('avatarError', locale));
     } catch {
       if (current()) setMessage(t('avatarError', locale));
+    } finally {
+      finish();
     }
   };
 
   const handleRemoveMethod = (type: PaymentMethodType) => {
+    if (imageUploadBusyRef.current) return;
     setActiveMethods((prev) => prev.filter((m) => m !== type));
     if (type === 'vietqr') {
       setAccountNumber('');
       setAccountHolder('');
       setBankName('');
     } else if (type === 'sbp') {
+      cancelImageUpload();
       setPhoneNumber('');
       setRussiaBank('');
       setRussiaAccountHolder('');
@@ -659,7 +702,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
 
   const handleSavePaymentProfile = async (e?: FormEvent) => {
     if (e) e.preventDefault();
-    if (isSavingPaymentRef.current) return;
+    if (isSavingPaymentRef.current || imageUploadBusyRef.current) return;
     isSavingPaymentRef.current = true;
     const saveSession = profileSaveSessionRef.current;
     const operation = ++paymentSaveOperationRef.current;
@@ -943,7 +986,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                   <button
                     type="button"
                     onClick={() => void handleSaveDisplayName()}
-                    disabled={isSavingName}
+                    disabled={isSavingName || isUploadingImage}
                     className={`btn text-xs px-3.5 shrink-0 transition-all cursor-pointer ${
                       nameSuccess
                         ? 'bg-primary text-on-primary font-bold'
@@ -1016,17 +1059,20 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                 <div className="space-y-1">
                   <input
                     ref={avatarInputRef}
+                    disabled={isUploadingImage || isSavingName}
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp"
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
-                      if (file) handleAvatarChange(file);
+                      e.currentTarget.value = '';
+                      if (file) void handleAvatarChange(file);
                     }}
                   />
                   <button
                     type="button"
                     onClick={() => avatarInputRef.current?.click()}
+                    disabled={isUploadingImage || isSavingName}
                     className="btn btn-secondary cursor-pointer text-xs"
                   >
                     <Upload className="h-3.5 w-3.5" />
@@ -1073,7 +1119,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                     </p>
                     <button
                       type="button"
-                      onClick={() => setPendingRemoveMethod('vietqr')}
+                      disabled={isUploadingImage} onClick={() => setPendingRemoveMethod('vietqr')}
                       className="text-neutral-500 hover:text-rose-400 transition p-1 text-xs inline-flex items-center gap-1 cursor-pointer"
                       title={t('removePaymentMethod', locale)}
                     >
@@ -1127,7 +1173,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                     </p>
                     <button
                       type="button"
-                      onClick={() => setPendingRemoveMethod('sbp')}
+                      disabled={isUploadingImage} onClick={() => setPendingRemoveMethod('sbp')}
                       className="text-neutral-500 hover:text-rose-400 transition p-1 text-xs inline-flex items-center gap-1 cursor-pointer"
                       title={t('removePaymentMethod', locale)}
                     >
@@ -1175,16 +1221,17 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                         <div className="flex h-20 w-20 items-center justify-center rounded-xl border border-dashed border-white/20 text-xs text-ink-3">Chưa có</div>
                       )}
                       <div className="flex flex-col gap-2">
-                        <input ref={qrInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => {
+                        <input ref={qrInputRef} disabled={isUploadingImage || isSavingPayment} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => {
                           const file = e.target.files?.[0];
-                          if (file) handleQrChange(file);
+                          e.currentTarget.value = '';
+                          if (file) void handleQrChange(file);
                         }} />
-                        <button type="button" onClick={() => qrInputRef.current?.click()} className="btn btn-secondary text-xs cursor-pointer">
+                        <button type="button" onClick={() => qrInputRef.current?.click()} disabled={isUploadingImage || isSavingPayment} className="btn btn-secondary text-xs cursor-pointer">
                           <Upload className="h-3.5 w-3.5" />
                           <span>{t('uploadRussiaQr', locale)}</span>
                         </button>
                         {russiaQrUrl && (
-                          <button type="button" onClick={() => setRussiaQrUrl('')} className="px-2.5 py-1 text-xs text-neutral-400 hover:text-rose-400 transition inline-flex items-center gap-1 cursor-pointer">
+                          <button type="button" disabled={isUploadingImage} onClick={() => { if (!imageUploadBusyRef.current) { cancelImageUpload(); setRussiaQrUrl(''); } }} className="px-2.5 py-1 text-xs text-neutral-400 hover:text-rose-400 transition inline-flex items-center gap-1 cursor-pointer">
                             <Trash2 className="h-3 w-3" />
                             <span>{t('deleteQrImg', locale)}</span>
                           </button>
@@ -1238,7 +1285,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
             <button
               type="button"
               onClick={() => void handleSavePaymentProfile()}
-              disabled={isLoading || isSavingPayment}
+              disabled={isLoading || isSavingPayment || isUploadingImage}
               className={`w-full py-3 text-xs font-bold rounded-2xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer ${
                 saveSuccess
                   ? 'bg-primary text-on-primary font-extrabold'

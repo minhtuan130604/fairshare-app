@@ -1,6 +1,6 @@
 import { PipEmptyArtwork } from '../components/mascot/PipEmptyArtwork';
 import './GroupsPage.css';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Check, ChevronDown, Plus, Search, Trash2, UserPlus, Users, X, ImagePlus, Pencil, LogOut, Camera } from 'lucide-react';
 import { Avatar } from '../components/ui/Avatar';
 import { useLocale, t } from '../hooks/useLocale';
@@ -10,6 +10,7 @@ import { useProfileStore } from '../store/useProfileStore';
 import { useBillStore } from '../store/useBillStore';
 import type { Member } from '../types/bill';
 import { uploadProfileImage } from '../lib/storage';
+import { captureIdentitySession } from '../lib/accountIdentity';
 import { getCachedFriendProfiles, getCachedFriendships, invalidateSocialCache } from '../lib/socialCache';
 import { sendFriendRequest, respondFriendRequest, removeFriendship, friendshipErrorMessage } from '../lib/friendshipService';
 
@@ -60,6 +61,10 @@ export function GroupsPage(_props: { onBack: () => void }) {
   const [pendingGroupPhotoPreview, setPendingGroupPhotoPreview] = useState('');
   const [clearGroupPhoto, setClearGroupPhoto] = useState(false);
   const [groupSaving, setGroupSaving] = useState(false);
+  const groupSaveRef = useRef(false);
+  const groupOperationRef = useRef(0);
+  const groupPhotoRef = useRef(0);
+  const groupOwnerRef = useRef(user?.id);
   const [groupRemovalId, setGroupRemovalId] = useState<string | null>(null);
   const [memberRemoval, setMemberRemoval] = useState<{ groupId: string; memberName: string } | null>(null);
   const [friendRemoval, setFriendRemoval] = useState<FriendProfile | null>(null);
@@ -88,38 +93,86 @@ export function GroupsPage(_props: { onBack: () => void }) {
     zh: { create: '创建群组', edit: '编辑群组', photo: '群组照片或图标', upload: '选择群组照片', default: '使用默认图标', optional: '可选 · PNG/JPG/WebP，最大2MB', save: '保存更改', createAction: '创建群组', cancel: '取消', photoFail: '无法上传群组照片，群组未保存。', note: '更改名称和照片不会更改账单或余额。', leave: '离开已保存的群组', confirmTitle: '从列表移除群组？', confirmBody: '仅从你的已保存列表中移除，不会删除其他账户或共享账单的数据。', confirm: '从我的列表移除', preview: '预览', change: '编辑', defaultName: '未命名群组' },
   }[locale];
 
-  const resetGroupPhoto = () => { setPendingGroupPhoto(null); setPendingGroupPhotoPreview(''); setClearGroupPhoto(false); };
+  const resetGroupPhoto = () => {
+    groupPhotoRef.current += 1;
+    setPendingGroupPhoto(null); setPendingGroupPhotoPreview(''); setClearGroupPhoto(false);
+  };
+  const cancelGroupSave = () => {
+    groupOperationRef.current += 1;
+    groupSaveRef.current = false;
+    setGroupSaving(false);
+  };
+  const closeCreateGroup = () => { cancelGroupSave(); resetGroupPhoto(); setShowCreateModal(false); };
+  const closeEditGroup = () => { cancelGroupSave(); resetGroupPhoto(); setEditingGroupId(null); };
+  useLayoutEffect(() => {
+    if (groupOwnerRef.current !== user?.id) {
+      groupOwnerRef.current = user?.id;
+      groupSaveRef.current = false;
+      setGroupSaving(false);
+      setShowCreateModal(false); setEditingGroupId(null);
+      setPendingGroupPhoto(null); setPendingGroupPhotoPreview(''); setClearGroupPhoto(false);
+      setMessage('');
+    }
+    return () => { groupOperationRef.current += 1; groupPhotoRef.current += 1; };
+  }, [user?.id]);
+  const beginGroupSave = () => {
+    const identity = captureIdentitySession();
+    const owner = user?.id;
+    if (groupSaveRef.current || identity.owner !== owner || !identity.current() || useAuthStore.getState().isTransitioning) return null;
+    const operation = ++groupOperationRef.current;
+    groupSaveRef.current = true;
+    setGroupSaving(true);
+    return {
+      current: () => groupOperationRef.current === operation && identity.current() && !useAuthStore.getState().isTransitioning,
+      finish: () => {
+        if (groupOperationRef.current !== operation) return;
+        groupSaveRef.current = false;
+        setGroupSaving(false);
+      },
+    };
+  };
   const chooseGroupPhoto = (file?: File) => {
-    if (!file) return;
-    if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 2 * 1024 * 1024) {
+    if (!file || groupSaveRef.current) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size === 0 || file.size > 2 * 1024 * 1024) {
       setMessage(locale === 'vi' ? 'Chỉ hỗ trợ ảnh PNG/JPG/WebP dưới 2 MB.' : locale === 'ru' ? 'Поддерживаются только PNG/JPG/WebP до 2 МБ.' : locale === 'zh' ? '仅支持2MB以下的PNG/JPG/WebP图片。' : 'Only PNG/JPG/WebP images under 2 MB are supported.');
       return;
     }
+    const identity = captureIdentitySession();
+    if (identity.owner !== user?.id || !identity.current()) return;
+    const selection = ++groupPhotoRef.current;
+    setPendingGroupPhoto(file); setPendingGroupPhotoPreview(''); setClearGroupPhoto(false);
     const reader = new FileReader();
-    reader.onload = () => { setPendingGroupPhoto(file); setPendingGroupPhotoPreview(String(reader.result || '')); setClearGroupPhoto(false); };
+    reader.onload = () => {
+      if (groupPhotoRef.current === selection && identity.current()) {
+        setPendingGroupPhotoPreview(String(reader.result || ''));
+      }
+    };
     reader.readAsDataURL(file);
   };
-  const showCreateGroup = () => { resetGroupPhoto(); setNewGroupName(''); setMemberEntry(''); setGuestNames([]); setSelectedFriendIds([]); setShowCreateModal(true); };
+  const showCreateGroup = () => { cancelGroupSave(); resetGroupPhoto(); setNewGroupName(''); setMemberEntry(''); setGuestNames([]); setSelectedFriendIds([]); setShowCreateModal(true); };
   const showEditGroup = (groupId: string) => {
     const group = savedGroups.find(g => g.id === groupId);
     if (!group) return;
-    resetGroupPhoto(); setEditGroupName(group.name); setEditingGroupId(group.id);
+    cancelGroupSave(); resetGroupPhoto(); setEditGroupName(group.name); setEditingGroupId(group.id);
   };
   const handleSaveGroupEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!editingGroupId || !editGroupName.trim() || groupSaving) return;
-    setGroupSaving(true);
+    const operation = beginGroupSave();
+    if (!operation) return;
     try {
       let avatarUrl: string | undefined;
       if (pendingGroupPhoto) {
         const uploaded = await uploadProfileImage(pendingGroupPhoto, `group_${editingGroupId}`);
+        if (!operation.current()) return;
         if (!uploaded) throw new Error('Empty image URL');
         avatarUrl = uploaded;
       } else if (clearGroupPhoto) avatarUrl = '';
+      if (!operation.current()) return;
       updateGroupDetails(editingGroupId, { name: editGroupName.trim(), ...(avatarUrl !== undefined ? { avatar_url: avatarUrl } : {}) });
       setEditingGroupId(null); resetGroupPhoto();
-    } catch { setMessage(groupForm.photoFail); }
-    finally { setGroupSaving(false); }
+    } catch { if (operation.current()) setMessage(groupForm.photoFail); }
+    finally { operation.finish(); }
   };
 
 
@@ -301,18 +354,21 @@ export function GroupsPage(_props: { onBack: () => void }) {
       ...finalFriendIds.map(id => uniqueFriends.find(friend => friend.id === id)).filter((friend): friend is FriendProfile => Boolean(friend)).map(memberFromFriend),
     ].filter((member, index, all) => all.findIndex(entry => entry.name.toLocaleLowerCase() === member.name.toLocaleLowerCase()) === index);
 
-    setGroupSaving(true);
+    const operation = beginGroupSave();
+    if (!operation) return;
     try {
       let imageUrl: string | undefined;
       if (pendingGroupPhoto) {
         const uploaded = await uploadProfileImage(pendingGroupPhoto, `group_${Date.now()}`);
+        if (!operation.current()) return;
         if (!uploaded) throw new Error('Empty image URL');
         imageUrl = uploaded;
       }
+      if (!operation.current()) return;
       saveCurrentMembersAsGroup(newGroupName.trim(), membersToSave, imageUrl);
       setNewGroupName(''); setSelectedFriendIds([]); setMemberEntry(''); setGuestNames([]); resetGroupPhoto(); setShowCreateModal(false);
-    } catch { setMessage(groupForm.photoFail); }
-    finally { setGroupSaving(false); }
+    } catch { if (operation.current()) setMessage(groupForm.photoFail); }
+    finally { operation.finish(); }
   };
 
   const handleSendRequest = async (e: FormEvent) => {
@@ -534,16 +590,16 @@ export function GroupsPage(_props: { onBack: () => void }) {
       </div>
 
       {showCreateModal && (
-        <div className="groups-neo__overlay" onMouseDown={e => { if(e.target===e.currentTarget) setShowCreateModal(false); }}>
+        <div className="groups-neo__overlay" onMouseDown={e => { if(e.target===e.currentTarget) closeCreateGroup(); }}>
           <form className="groups-neo__dialog" onSubmit={handleCreateGroup} role="dialog" aria-modal="true" aria-labelledby="groups-neo-dialog-title">
-            <div className="groups-neo__dialog-head"><h2 id="groups-neo-dialog-title">{t('createNewGroup', locale)}</h2><button type="button" onClick={() => setShowCreateModal(false)} aria-label={ui.dismiss}><X size={20}/></button></div>
+            <div className="groups-neo__dialog-head"><h2 id="groups-neo-dialog-title">{t('createNewGroup', locale)}</h2><button type="button" onClick={closeCreateGroup} aria-label={ui.dismiss}><X size={20}/></button></div>
             <label className="groups-neo__field-label" htmlFor="groups-new-name">{t('groupNameInput', locale)}</label>
             <input id="groups-new-name" required autoFocus value={newGroupName} onChange={e => setNewGroupName(e.target.value)} placeholder={t('groupNameInput', locale)} />
             <div className="groups-neo__photo-field">
               <span className="groups-neo__field-label">{groupForm.photo}</span>
               <div className="groups-neo__photo-preview"><span>{pendingGroupPhotoPreview ? <img src={pendingGroupPhotoPreview} alt={groupForm.preview} /> : <Users size={28}/>}</span><div><strong>{groupForm.photo}</strong><small>{groupForm.optional}</small></div></div>
-              <label className="groups-neo__avatar-upload"><Camera size={17}/>{groupForm.upload}<input type="file" accept="image/png,image/jpeg,image/webp" onChange={e => {chooseGroupPhoto(e.currentTarget.files?.[0]);e.currentTarget.value='';}} /></label>
-              {pendingGroupPhoto && <button type="button" className="groups-neo__link-btn" onClick={resetGroupPhoto}>{groupForm.default}</button>}
+              <label className="groups-neo__avatar-upload"><Camera size={17}/>{groupForm.upload}<input type="file" disabled={groupSaving} accept="image/png,image/jpeg,image/webp" onChange={e => {chooseGroupPhoto(e.currentTarget.files?.[0]);e.currentTarget.value='';}} /></label>
+              {pendingGroupPhoto && <button type="button" className="groups-neo__link-btn" disabled={groupSaving} onClick={resetGroupPhoto}>{groupForm.default}</button>}
             </div>
             <div className="groups-neo__dialog-section-head"><h3>{memberUi.members}</h3><span>{1 + guestNames.length + selectedFriendIds.length}</span></div>
             <div className="groups-neo__member-entry">
@@ -587,25 +643,25 @@ export function GroupsPage(_props: { onBack: () => void }) {
                 </div>
               ))}
             </div>
-            <div className="groups-neo__dialog-actions"><button type="button" className="groups-neo__secondary" onClick={()=>setShowCreateModal(false)}>{t('cancelBtn', locale)}</button><button type="submit" className="groups-neo__primary" disabled={groupSaving}>{groupSaving ? t('loading', locale) : groupForm.createAction}</button></div>
+            <div className="groups-neo__dialog-actions"><button type="button" className="groups-neo__secondary" onClick={closeCreateGroup}>{t('cancelBtn', locale)}</button><button type="submit" className="groups-neo__primary" disabled={groupSaving}>{groupSaving ? t('loading', locale) : groupForm.createAction}</button></div>
           </form>
         </div>
       )}
       {editingGroupId && (() => {
         const group = savedGroups.find(g => g.id === editingGroupId);
-        return group ? <div className="groups-neo__overlay" onMouseDown={e => {if(e.target === e.currentTarget) {setEditingGroupId(null);resetGroupPhoto();}}}>
+        return group ? <div className="groups-neo__overlay" onMouseDown={e => {if(e.target === e.currentTarget) closeEditGroup();}}>
           <form className="groups-neo__dialog" role="dialog" aria-modal="true" aria-labelledby="groups-edit-title" onSubmit={handleSaveGroupEdit}>
             <div className="groups-neo__dialog-grip" aria-hidden="true" />
-            <div className="groups-neo__dialog-head"><h2 id="groups-edit-title">{groupForm.edit}</h2><button type="button" onClick={() => {setEditingGroupId(null);resetGroupPhoto();}} aria-label={ui.dismiss}><X size={20}/></button></div>
+            <div className="groups-neo__dialog-head"><h2 id="groups-edit-title">{groupForm.edit}</h2><button type="button" onClick={closeEditGroup} aria-label={ui.dismiss}><X size={20}/></button></div>
             <p className="groups-neo__member-hint">{groupForm.note}</p>
             <label htmlFor="groups-edit-name" className="groups-neo__field-label">{t('groupNameInput', locale)}</label>
             <input id="groups-edit-name" required maxLength={80} value={editGroupName} onChange={e=>setEditGroupName(e.target.value)} />
             <div className="groups-neo__photo-field"><span className="groups-neo__field-label">{groupForm.photo}</span>
               <div className="groups-neo__photo-preview"><span>{!clearGroupPhoto && (pendingGroupPhotoPreview || group.avatar_url) ? <img src={pendingGroupPhotoPreview || group.avatar_url} alt="" /> : <Users size={28}/>}</span><div><strong>{group.name}</strong><small>{groupForm.optional}</small></div></div>
-              <label className="groups-neo__avatar-upload"><ImagePlus size={16}/>{groupForm.upload}<input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>{chooseGroupPhoto(e.currentTarget.files?.[0]);e.currentTarget.value='';}} /></label>
-              <button type="button" className="groups-neo__link-btn" onClick={() => {setPendingGroupPhoto(null);setPendingGroupPhotoPreview('');setClearGroupPhoto(true);}}>{groupForm.default}</button>
+              <label className="groups-neo__avatar-upload"><ImagePlus size={16}/>{groupForm.upload}<input type="file" disabled={groupSaving} accept="image/png,image/jpeg,image/webp" onChange={e=>{chooseGroupPhoto(e.currentTarget.files?.[0]);e.currentTarget.value='';}} /></label>
+              <button type="button" className="groups-neo__link-btn" disabled={groupSaving} onClick={() => {resetGroupPhoto();setClearGroupPhoto(true);}}>{groupForm.default}</button>
             </div>
-            <div className="groups-neo__dialog-actions"><button type="button" className="groups-neo__secondary" onClick={() => {setEditingGroupId(null);resetGroupPhoto();}}>{groupForm.cancel}</button><button type="submit" className="groups-neo__primary" disabled={groupSaving || !editGroupName.trim()}>{groupSaving ? t('loading',locale) : groupForm.save}</button></div>
+            <div className="groups-neo__dialog-actions"><button type="button" className="groups-neo__secondary" onClick={closeEditGroup}>{groupForm.cancel}</button><button type="submit" className="groups-neo__primary" disabled={groupSaving || !editGroupName.trim()}>{groupSaving ? t('loading',locale) : groupForm.save}</button></div>
           </form>
         </div> : null;
       })()}

@@ -81,6 +81,7 @@ import { useBillStore } from './store/useBillStore';
 import { useProfileStore } from './store/useProfileStore';
 
 import { useAuthStore } from './store/useAuthStore';
+import { uploadProfileImage } from './lib/storage';
 
 const initialUser: User = {
   id: 'synthetic-owner',
@@ -946,4 +947,55 @@ it('payment save waits for the result, retains the draft on failure and permits 
     vi.clearAllTimers();
     vi.useRealTimers();
   }
+});
+
+
+// Storage is deliberately deferred to exercise the UI's own session boundary.
+async function startProfileAvatarUpload(promise: Promise<string | null>) {
+  vi.mocked(uploadProfileImage).mockReturnValueOnce(promise);
+  await mountApp(); await click(button('test profile'));
+  await click(host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger'));
+  const dialog = host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]')!;
+  const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const file = new File(['image'], 'avatar.png', { type: 'image/png' });
+  Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+  await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(uploadProfileImage).toHaveBeenCalledWith(file, 'avatar');
+  return dialog;
+}
+
+it('P5.3 ignores a late avatar upload after switching accounts', async () => {
+  const pending = deferred<string>();
+  await startProfileAvatarUpload(pending.promise);
+  await act(async () => {
+    useAuthStore.setState({ user: secondUser });
+    useProfileStore.setState({ profile: { id: 'other-owner', display_name: 'Other account', bank_name: '', account_number: '', account_holder: '' } });
+  });
+  await act(async () => pending.resolve('https://example.test/old-avatar.png'));
+  expect(useProfileStore.getState().saveProfile).not.toHaveBeenCalled();
+  expect(host.querySelector('img[src="https://example.test/old-avatar.png"]')).toBeNull();
+});
+
+it('P5.3 ignores an old avatar result when a profile dialog is reopened', async () => {
+  const pending = deferred<string>();
+  const dialog = await startProfileAvatarUpload(pending.promise);
+  await click(dialog.querySelector<HTMLButtonElement>('.neo-profile-close'));
+  await click(host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger'));
+  await act(async () => pending.resolve('https://example.test/old-avatar.png'));
+  expect(useProfileStore.getState().saveProfile).not.toHaveBeenCalled();
+  expect(host.querySelector('img[src="https://example.test/old-avatar.png"]')).toBeNull();
+});
+
+it('P5.3 persists a current avatar upload only once and blocks overlapping form saves', async () => {
+  const pending = deferred<string>();
+  const save = vi.mocked(useProfileStore.getState().saveProfile);
+  save.mockResolvedValueOnce(true);
+  const dialog = await startProfileAvatarUpload(pending.promise);
+  const saveButton = dialog.querySelector<HTMLButtonElement>('.neo-profile-edit-fields button')!;
+  expect(saveButton.disabled).toBe(true);
+  await click(saveButton);
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => pending.resolve('https://example.test/new-avatar.png'));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ avatar_url: 'https://example.test/new-avatar.png' }));
 });

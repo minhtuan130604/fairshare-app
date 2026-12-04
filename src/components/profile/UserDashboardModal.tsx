@@ -2,7 +2,7 @@ import { getCachedFriendProfiles, getCachedFriendships, invalidateSocialCache } 
 import { sendFriendRequest, respondFriendRequest, removeFriendship, friendshipErrorMessage } from '../../lib/friendshipService';
 
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import {
   X,
   History,
@@ -29,6 +29,9 @@ import { supabase } from '../../lib/supabase';
 import type { MemberGroup, Member } from '../../types/bill';
 import { RUSSIA_BANKS } from '../../constants/banks';
 import { uploadProfileImage } from '../../lib/storage';
+import { captureIdentitySession } from '../../lib/accountIdentity';
+import { isPrivatePaymentQrReference } from '../../lib/paymentQrReference';
+import { PrivatePaymentQrImage } from '../summary/PrivatePaymentQrImage';
 
 const VN_BANKS = [
   { code: 'MBBANK', name: 'MB Bank (Quân Đội)' },
@@ -75,7 +78,8 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
     removeMemberFromGroup,
     deleteSharedBill,
   } = useBillStore();
-  const { profile, saveProfile, isLoading: isSavingProfile } = useProfileStore();
+  const { profile: storedProfile, saveProfile, isLoading: isSavingProfile } = useProfileStore();
+  const profile = user && storedProfile?.id !== user.id ? null : storedProfile;
   const { locale } = useLocale();
   const [openMenuFriendId, setOpenMenuFriendId] = useState<string | null>(null);
   
@@ -183,21 +187,43 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
     }
   }, [isOpen, tab, user, loadFriendshipsAndProfiles]);
 
-  useEffect(() => {
-    if (profile) {
-      setDisplayName(profile.display_name || '');
-      setBankName(profile.bank_name || '');
-      setAccountNumber(profile.account_number || '');
-      setAccountHolder(profile.account_holder || '');
-      setRussiaAccountHolder(profile.russia_account_holder || profile.account_holder || '');
-      setPhoneNumber(profile.phone_number || '');
-      setRussiaBank(profile.russia_bank || '');
-      setRussiaQrUrl(profile.russia_qr_url || '');
-
-      if (profile.bank_name || profile.account_number) setShowVnSection(true);
-      if (profile.phone_number || profile.russia_bank || profile.russia_account_holder || profile.russia_qr_url) setShowRuSection(true);
+  const draftOwnerRef = useRef(user?.id);
+  useLayoutEffect(() => {
+    const ownerChanged = draftOwnerRef.current !== user?.id;
+    draftOwnerRef.current = user?.id;
+    if (!profile && !ownerChanged) return;
+    setDisplayName(profile?.display_name || '');
+    setBankName(profile?.bank_name || '');
+    setAccountNumber(profile?.account_number || '');
+    setAccountHolder(profile?.account_holder || '');
+    setRussiaAccountHolder(profile?.russia_account_holder || profile?.account_holder || '');
+    setPhoneNumber(profile?.phone_number || '');
+    setRussiaBank(profile?.russia_bank || '');
+    setRussiaQrUrl(profile?.russia_qr_url || '');
+    const hasVn = Boolean(profile?.bank_name || profile?.account_number);
+    const hasRu = Boolean(profile?.phone_number || profile?.russia_bank || profile?.russia_account_holder || profile?.russia_qr_url);
+    if (ownerChanged) {
+      setShowVnSection(hasVn); setShowRuSection(hasRu); setAccountMessage('');
+    } else {
+      if (hasVn) setShowVnSection(true);
+      if (hasRu) setShowRuSection(true);
     }
-  }, [profile]);
+  }, [profile, user?.id]);
+
+  const uploadOperationRef = useRef(0);
+  const uploadBusyRef = useRef(false);
+  const [isUploading, setIsUploading] = useState(false);
+  useLayoutEffect(() => {
+    uploadBusyRef.current = false;
+    setIsUploading(false);
+    return () => { uploadOperationRef.current += 1; };
+  }, [isOpen, tab, user?.id]);
+  const beginImageUpload = () => {
+    const identity = captureIdentitySession();
+    const operation = ++uploadOperationRef.current;
+    return () => Boolean(identity.owner && identity.owner === user?.id && identity.current() &&
+      !useAuthStore.getState().isTransitioning && uploadOperationRef.current === operation);
+  };
 
   if (!isOpen) return null;
 
@@ -271,11 +297,18 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
 
   const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.currentTarget.value = '';
     if (!file) return;
+    if (uploadBusyRef.current || isSavingProfile || isUpdatingName) return;
+    const current = beginImageUpload();
+    if (!current()) return;
+    const operation = uploadOperationRef.current;
+    uploadBusyRef.current = true;
+    setIsUploading(true);
 
     try {
       const publicUrl = await uploadProfileImage(file, 'avatar');
-      if (!publicUrl) return;
+      if (!publicUrl || !current()) return;
       const ok = await saveProfile({
         display_name: displayName || profile?.display_name || 'Tôi',
         bank_name: bankName || profile?.bank_name || '',
@@ -288,23 +321,32 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
         russia_qr_url: russiaQrUrl || profile?.russia_qr_url || '',
         avatar_url: publicUrl,
       });
+      if (!current()) return;
       if (!ok) { setAccountMessage(t('saveError', locale)); return; }
       syncProfileToMember();
       setAccountMessage(useProfileStore.getState().saveMode === 'local' ? t('savedLocally', locale) : t('avatarSuccess', locale));
     } catch {
-      setAccountMessage(t('avatarError', locale));
+      if (current()) setAccountMessage(t('avatarError', locale));
     } finally {
-      setTimeout(() => setAccountMessage(''), 3000);
+      if (uploadOperationRef.current === operation) { uploadBusyRef.current = false; setIsUploading(false); }
+      if (current()) setTimeout(() => { if (current()) setAccountMessage(''); }, 3000);
     }
   };
 
   const handleUploadRussiaQrImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.currentTarget.value = '';
     if (!file) return;
+    if (uploadBusyRef.current || isSavingProfile || isUpdatingName) return;
+    const current = beginImageUpload();
+    if (!current()) return;
+    const operation = uploadOperationRef.current;
+    uploadBusyRef.current = true;
+    setIsUploading(true);
 
     try {
       const publicUrl = await uploadProfileImage(file, 'russia_qr');
-      if (!publicUrl) return;
+      if (!publicUrl || !current()) return;
       setRussiaQrUrl(publicUrl);
       const ok = await saveProfile({
         display_name: displayName || profile?.display_name || 'Tôi',
@@ -318,19 +360,21 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
         russia_qr_url: publicUrl,
         avatar_url: profile?.avatar_url || '',
       });
+      if (!current()) return;
       if (!ok) { setAccountMessage(t('saveError', locale)); return; }
       syncProfileToMember();
       setAccountMessage(useProfileStore.getState().saveMode === 'local' ? t('savedLocally', locale) : t('updateProfileSuccess', locale));
     } catch {
-      setAccountMessage(t('avatarError', locale));
+      if (current()) setAccountMessage(t('avatarError', locale));
     } finally {
-      setTimeout(() => setAccountMessage(''), 3000);
+      if (uploadOperationRef.current === operation) { uploadBusyRef.current = false; setIsUploading(false); }
+      if (current()) setTimeout(() => { if (current()) setAccountMessage(''); }, 3000);
     }
   };
 
   const handleUpdateDisplayName = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!displayName.trim()) return;
+    if (!displayName.trim() || uploadBusyRef.current) return;
     setIsUpdatingName(true);
     try {
       const ok = await saveProfile({
@@ -364,6 +408,7 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (uploadBusyRef.current) return;
     const ok = await saveProfile({
       display_name: displayName,
       bank_name: bankName,
@@ -1169,11 +1214,13 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
 
                   <div className="border-t border-line/60 pt-3 space-y-2">
                     <label className="block text-ink-2 text-xs">{t('uploadRussiaQr', locale)}</label>
-                    <input type="file" accept="image/*" onChange={handleUploadRussiaQrImage} className="text-xs text-ink-2 block w-full file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:bg-accent file:text-white cursor-pointer" />
+                    <input type="file" accept="image/jpeg,image/png,image/webp" disabled={isUploading || isSavingProfile} onChange={handleUploadRussiaQrImage} className="text-xs text-ink-2 block w-full file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-xs file:bg-accent file:text-white cursor-pointer" />
                     {russiaQrUrl && (
                       <div className="flex items-center gap-3">
-                        <img src={russiaQrUrl} alt={t('paymentQrAlt', locale)} className="w-24 h-24 rounded-lg border border-line object-contain bg-white p-1" />
-                        <button type="button" onClick={async () => {
+                        {isPrivatePaymentQrReference(russiaQrUrl) ? <PrivatePaymentQrImage reference={russiaQrUrl} ownerId={user?.id} alt={t('paymentQrAlt', locale)} className="w-24 h-24 rounded-lg border border-line object-contain bg-white p-1" /> : <img src={russiaQrUrl} alt={t('paymentQrAlt', locale)} className="w-24 h-24 rounded-lg border border-line object-contain bg-white p-1" />}
+                        <button type="button" disabled={isUploading || isSavingProfile} onClick={async () => {
+                          if (uploadBusyRef.current) return;
+                          uploadOperationRef.current += 1;
                           setRussiaQrUrl('');
                           const ok = await saveProfile({ display_name: displayName, bank_name: bankName, account_number: accountNumber, account_holder: accountHolder, russia_account_holder: russiaAccountHolder, phone_number: phoneNumber, russia_bank: russiaBank, custom_qr_url: '', russia_qr_url: '', avatar_url: profile?.avatar_url || '' });
                           if (!ok) { setAccountMessage(t('saveError', locale)); return; }
@@ -1221,7 +1268,7 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
 
               <button
                 type="submit"
-                disabled={isSavingProfile}
+                disabled={isSavingProfile || isUploading}
                 className="btn btn-primary w-full py-2.5 text-xs font-semibold shadow-md"
               >
                 {isSavingProfile ? t('savingProfile', locale) : t('saveProfileBtn', locale)}
@@ -1251,7 +1298,8 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
                     <span>{t('changeAvatar', locale)}</span>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={isUploading || isSavingProfile || isUpdatingName}
                       className="hidden"
                       onChange={handleAvatarChange}
                     />
@@ -1285,7 +1333,7 @@ export function UserDashboardModal({ isOpen, onClose, defaultTab = 'bills' }: Us
                 </div>
                 <button
                   type="submit"
-                  disabled={isUpdatingName || !displayName.trim()}
+                  disabled={isUpdatingName || isUploading || !displayName.trim()}
                   className="btn btn-secondary text-xs py-1.5 px-3"
                 >
                   {isUpdatingName ? '...' : t('saveDisplayName', locale)}
