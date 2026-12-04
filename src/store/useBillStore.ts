@@ -98,7 +98,7 @@ interface BillState {
   clearAllItems: () => void;
   toggleMemberOnItem: (itemId: string, memberId: string) => void;
   assignAllMembersToItem: (itemId: string) => void;
-  deleteSharedBill: (shareId: string) => Promise<void>;
+  deleteSharedBill: (shareId: string) => Promise<boolean>;
   // History
   saveBillToHistory: () => Promise<BillSaveResult>;
   loadBillFromHistory: (billId: string) => void | Promise<void>;
@@ -691,92 +691,38 @@ export const useBillStore = create<BillState>()(
 
       shareBillWithFriends: async (billId: string, friendUserIds: string[]) => {
         const user = useAuthStore.getState().user;
+        const client = supabase;
         const session = saveSession;
-        const valid = () => sessionValid(session, user?.id);
         const currentBill = get().currentBill;
-        if (!user || !supabase) {
-          set({ isSyncing: false, syncError: 'Vui lòng đăng nhập để chia sẻ hóa đơn.' });
-          return false;
-        }
-        if (!currentBill) {
-          set({ isSyncing: false, syncError: 'Không tìm thấy hóa đơn cần chia sẻ.' });
-          return false;
-        }
-        const receiverIds = [
-          ...new Set(
-            friendUserIds.filter((id) => typeof id === 'string' && id.length > 0 && id !== user.id)
-          ),
-        ];
-        if (receiverIds.length === 0) {
-          set({
-            isSyncing: false,
-            syncError: 'Vui lòng chọn ít nhất một người nhận khác tài khoản của bạn.',
-          });
-          return false;
-        }
-        const isAlreadyShared =
-          Boolean((currentBill as BillSession & { isSharedBill?: boolean }).isSharedBill) ||
-          get().sharedBills.some((bill) => bill.id === currentBill.id && bill.isSharedBill);
-        if (isAlreadyShared) {
-          set({
-            isSyncing: false,
-            syncError: 'Bạn không thể chia sẻ tiếp hóa đơn được nhận từ tài khoản khác.',
-          });
-          return false;
-        }
-        set({ isSyncing: true, syncError: null });
+        if (!user || !client || !currentBill || currentBill.id !== billId ||
+            !canSyncOwnedBill(currentBill, user.id) || isBillReadOnly(currentBill, user.id) ||
+            get().sharedBills.some(bill => bill.id === billId && bill.isSharedBill)) return false;
+        const receiverIds = [...new Set(friendUserIds)];
+        if (!receiverIds.length || receiverIds.length > 100 ||
+            receiverIds.some(id => typeof id !== 'string' || !id || id === user.id)) return false;
+        const navigation = loadGeneration;
+        const revision = billSaveRevision(currentBill);
+        const valid = () => sessionValid(session, user.id);
+        const stillCurrent = () => {
+          const active = get().currentBill;
+          return valid() && navigation === loadGeneration && active?.id === billId &&
+            canSyncOwnedBill(active, user.id) && billSaveRevision(active) === revision;
+        };
         try {
-          const cloudBillId = currentBill.id || billId;
-          const billToStore: BillSession = { ...currentBill, id: cloudBillId };
-
-          const { error: upsertError } = await bounded(
-            supabase.rpc('fairshare_save_bill', {
-              p_bill_id: cloudBillId,
-              p_title: billToStore.title || 'Hóa đơn',
-              // Preserve legacy embedded QR/avatar until images are migrated to Storage.
-              p_data: billToStore,
-              p_summary: createBillSummary(billToStore),
-            })
-          );
-          if (!valid()) return false;
-          if (upsertError) throw upsertError;
-
-          const { data: existingShares, error: existingSharesError } = await bounded(supabase
-            .from('bill_shares')
-            .select('receiver_id')
-            .eq('bill_id', cloudBillId)
-            .eq('sender_id', user.id)
-            .in('receiver_id', receiverIds));
-          if (!valid()) return false;
-          if (existingSharesError) throw existingSharesError;
-          const alreadySharedWith = new Set(
-            (existingShares ?? []).map((row) => row.receiver_id as string)
-          );
-          const newShares = receiverIds
-            .filter((receiverId) => !alreadySharedWith.has(receiverId))
-            .map((receiverId) => ({
-              bill_id: cloudBillId,
-              sender_id: user.id,
-              receiver_id: receiverId,
-            }));
-          if (newShares.length > 0) {
-            // The database share trigger creates the notification atomically.
-            const { error: shareInsertError } = await bounded(supabase
-              .from('bill_shares')
-              .insert(newShares));
-            if (!valid()) return false;
-            if (shareInsertError) throw shareInsertError;
-          }
-          set({ isSyncing: false, syncError: null });
+          // Do not bypass the serialized financial save queue.
+          const saved = await get().saveBillToCloud(currentBill);
+          if (!stillCurrent() || saved.status !== 'saved' || saved.billId !== billId ||
+              saved.ownerId !== user.id || saved.revision !== revision) return false;
+          const { data, error } = await bounded(client.rpc('fairshare_share_bill', {
+            p_bill_id: billId, p_receiver_ids: receiverIds,
+          }));
+          if (!stillCurrent()) return false;
+          // Zero means the requested recipients already had access.
+          if (error || typeof data !== 'number' || !Number.isInteger(data) ||
+              data < 0 || data > receiverIds.length) return false;
           return true;
-        } catch (err: unknown) {
-          if (!valid()) return false;
-          const message =
-            err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
-              ? err.message
-              : 'Không thể chia sẻ hóa đơn. Vui lòng thử lại.';
-          console.error('Lỗi chia sẻ hóa đơn cho bạn bè:', err);
-          set({ isSyncing: false, syncError: message });
+        } catch {
+          // Recipient pickers already show localized errors on false.
           return false;
         }
       },
@@ -922,18 +868,35 @@ export const useBillStore = create<BillState>()(
       },
 
       deleteSharedBill: async (shareId: string) => {
-        if (!supabase || !shareId) return;
-        const session = saveSession;
+        const client = supabase;
         const owner = useAuthStore.getState().user?.id;
-        const { sharedBills } = get();
-        set({ sharedBills: sharedBills.filter((b) => b.shareId !== shareId) });
-        const mutation = billMutationRevision;
+        const session = saveSession;
+        if (!client || !owner || !shareId) return false;
+        // Resolve legacy callers that passed a bill ID, never delete an owned bill.
+        const shares = get().sharedBills;
+        const target = shares.find(b => b.shareId === shareId) || shares.find(b => b.id === shareId);
+        const resolvedId = target?.shareId;
+        if (!target || !resolvedId || !target.isSharedBill || !isValidUUID(resolvedId)) return false;
         try {
-          const { error } = await bounded(supabase.from('bill_shares').delete().eq('id', shareId));
-          if (error) throw error;
-        } catch (err) {
-          console.error('Lỗi xóa hóa đơn được chia sẻ:', err);
-          if (sessionValid(session, owner) && mutation === billMutationRevision) set({ sharedBills });
+          const { data, error } = await bounded(client.rpc('fairshare_remove_bill_share', {
+            p_share_id: resolvedId,
+          }));
+          if (!sessionValid(session, owner)) return false;
+          if (error || typeof data !== 'boolean') throw error || new Error('Invalid share removal response');
+          // A false response can mean this share was already removed remotely.
+          // Both outcomes mean the previously received share is no longer available.
+          // Invalidate pending History and bill reads before dropping the cached row.
+          billMutationRevision++;
+          hydrate(() => set(state => ({
+            sharedBills: state.sharedBills.filter(b => b.shareId !== resolvedId),
+            currentBill: state.currentBill?.isSharedBill && state.currentBill.shareId === resolvedId
+              ? null : state.currentBill,
+            syncError: state.syncError === 'Shared bill removal failed.' ? null : state.syncError,
+          })));
+          return true;
+        } catch {
+          if (sessionValid(session, owner)) set({ syncError: 'Shared bill removal failed.' });
+          return false;
         }
       },
 

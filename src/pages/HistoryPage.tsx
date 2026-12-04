@@ -60,6 +60,8 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
   const [syncingNow, setSyncingNow] = useState(false);
   const [billToDelete, setBillToDelete] = useState<HistoryEntry | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [removeError, setRemoveError] = useState(false);
+  const removeErrorText = { vi: 'Không thể gỡ hóa đơn. Vui lòng thử lại.', en: 'Could not remove the shared bill. Please retry.', ru: 'Не удалось убрать счёт. Повторите попытку.', zh: '无法移除共享账单，请重试。' }[locale];
   const confirmation = {
     vi: { title: 'Xóa hóa đơn?', received: 'Gỡ hóa đơn được chia sẻ khỏi lịch sử của bạn?', warning: 'Hành động này không thể hoàn tác.', cancel: 'Hủy', delete: 'Xóa hóa đơn', wait: 'Đang xóa…' },
     en: { title: 'Delete this bill?', received: 'Remove this shared bill from your history?', warning: 'This action cannot be undone.', cancel: 'Cancel', delete: 'Delete bill', wait: 'Deleting…' },
@@ -69,9 +71,14 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
   const confirmDeletion = async () => {
     if (!billToDelete || isDeleting) return;
     setIsDeleting(true);
+    setRemoveError(false);
     try {
-      if (billToDelete.received) await deleteSharedBill(billToDelete.bill.shareId || billToDelete.bill.id);
-      else await deleteBillFromHistory(billToDelete.bill.id);
+      if (billToDelete.received) {
+        if (!await deleteSharedBill(billToDelete.bill.shareId || billToDelete.bill.id)) {
+          setRemoveError(true);
+          return;
+        }
+      } else await deleteBillFromHistory(billToDelete.bill.id);
       setBillToDelete(null);
     } finally { setIsDeleting(false); }
   };
@@ -147,7 +154,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
   }[locale];
   const historyConflict = syncError === 'Cloud refresh conflicted with local changes; local data retained.' ||
     syncError === 'Cloud refresh conflicted with unsaved local changes; local data retained.';
-  const displayedError = historyConflict ? errorCopy.conflict : historyFetchState === 'error' ? errorCopy.failed : syncError;
+  const displayedError = historyConflict ? errorCopy.conflict : historyFetchState === 'error' ? errorCopy.failed : syncError === 'Shared bill removal failed.' ? removeErrorText : syncError;
   const startBill = () => { initializeNewBill(); onOpenBill(); };
   const doSync = async () => {
     if (!user || syncingNow || isSyncing) return;
@@ -229,7 +236,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
                     <span className="fs-history__entry-value"><strong>{amount}</strong><small className={`fs-history__status fs-history__status--${status.toLowerCase()}`}>{status === 'PAID' && <CheckCircle2 size={12}/>} {status === 'PENDING' && <Clock3 size={12}/>} {statusLabel}</small></span>
                     <ChevronRight size={18} className="fs-history__chevron"/>
                   </button>
-                  <button type="button" className="fs-history__delete" title={copy.remove} aria-label={`${copy.remove}: ${bill.title || t('unnamedBill', locale)}`} onClick={() => setBillToDelete({ bill, received, rowKey })}><Trash2 size={16}/></button>
+                  <button type="button" className="fs-history__delete" title={copy.remove} aria-label={`${copy.remove}: ${bill.title || t('unnamedBill', locale)}`} onClick={() => { setRemoveError(false); setBillToDelete({ bill, received, rowKey }); }}><Trash2 size={16}/></button>
                 </article>;
               })}</div></section>
             ))}</div>
@@ -243,6 +250,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
             <h2 id="fs-history-confirm-title">{confirmation.title}</h2>
             <p className="fs-history-confirm-bill">{billToDelete.bill.title || t('unnamedBill', locale)}</p>
             <p>{billToDelete.received ? confirmation.received : confirmation.warning}</p>
+            {removeError && <p role="alert" className="text-sm text-rose-500">{removeErrorText}</p>}
             <div className="fs-history-confirm-actions">
               <button type="button" className="fs-history-confirm-cancel" disabled={isDeleting} onClick={() => setBillToDelete(null)}>{confirmation.cancel}</button>
               <button type="button" className="fs-history-confirm-delete" disabled={isDeleting} onClick={() => void confirmDeletion()}>{isDeleting ? <Loader2 className="fs-history__spin" size={17} /> : <Trash2 size={17} />}{isDeleting ? confirmation.wait : confirmation.delete}</button>

@@ -10,6 +10,7 @@ const mock = vi.hoisted(() => ({
 // No Supabase client, env, credentials, auth persistence or network is loaded.
 vi.mock('../lib/supabase', () => ({ supabase: {
   rpc: (name: string, args: Record<string, unknown>) => {
+    if (name === 'fairshare_share_bill') return Promise.resolve({ data: 0, error: null });
     if (name !== 'fairshare_save_bill') {
       throw new Error(`Unexpected RPC: ${name}`);
     }
@@ -81,9 +82,11 @@ function setBill(overrides: Partial<BillSession> = {}) {
   useBillStore.setState({ currentBill: bill });
   return bill;
 }
+let acknowledgedPayload: { summary: { total: number; memberCount: number }; data: BillSession } | undefined;
 function savedPayload() {
   expect(mock.upsert).toHaveBeenCalledTimes(1);
-  return mock.upsert.mock.calls[0][0] as { summary: { total: number; memberCount: number }; data: BillSession };
+  acknowledgedPayload = mock.upsert.mock.calls[0][0] as { summary: { total: number; memberCount: number }; data: BillSession };
+  return acknowledgedPayload;
 }
 async function save() {
   void useBillStore.getState().saveBillToCloud();
@@ -92,8 +95,13 @@ async function save() {
 }
 async function share() {
   const bill = useBillStore.getState().currentBill!;
-  expect(await useBillStore.getState().shareBillWithFriends(bill.id, ['synthetic-receiver'])).toBe(true);
-  return savedPayload();
+  // Capture an already acknowledged payload even when the save queue deduplicates.
+  const sharing = useBillStore.getState().shareBillWithFriends(bill.id, ['synthetic-receiver']);
+  await vi.advanceTimersByTimeAsync(800);
+  expect(await sharing).toBe(true);
+  if (mock.upsert.mock.calls.length) return savedPayload();
+  expect(acknowledgedPayload?.data.id).toBe(bill.id);
+  return acknowledgedPayload!;
 }
 
 describe('D3.2A actual store actions with isolated in-memory cloud boundary', () => {

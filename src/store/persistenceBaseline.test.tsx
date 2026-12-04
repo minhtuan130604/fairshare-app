@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { baselineBill } from '../test/fixtures/financialBaseline';
 import { deferred, type CloudReply } from '../test/fixtures/persistence';
 
-const cloud = vi.hoisted(() => ({ configured: true, upsert: vi.fn(), bills: vi.fn(), history: vi.fn(), profile: vi.fn(), shares: vi.fn(), callbacks: [] as (() => void | Promise<void>)[] }));
+const cloud = vi.hoisted(() => ({ configured: true, upsert: vi.fn(), bills: vi.fn(), history: vi.fn(), profile: vi.fn(), shares: vi.fn(), shareWrite: vi.fn(), shareRemove: vi.fn(), callbacks: [] as (() => void | Promise<void>)[] }));
 vi.mock('../lib/supabase', () => ({
   get isSupabaseConfigured() { return cloud.configured; },
   supabase: {
@@ -19,6 +19,8 @@ vi.mock('../lib/supabase', () => ({
     rpc: (name: string, args: Record<string, unknown> = {}) => {
       if (name === 'fairshare_list_history_light') return cloud.history();
       if (name === 'fairshare_get_shared_bill') return cloud.shares(args);
+      if (name === 'fairshare_share_bill') return cloud.shareWrite(args);
+      if (name === 'fairshare_remove_bill_share') return cloud.shareRemove(args);
       if (name !== 'fairshare_save_bill') {
         throw new Error(`Unexpected RPC: ${name}`);
       }
@@ -90,6 +92,8 @@ beforeEach(() => {
   cloud.bills.mockReset().mockResolvedValue({ data: [], error: null });
   cloud.history.mockReset().mockResolvedValue({ data: { owned: [], received: [] }, error: null });
   cloud.shares.mockReset().mockResolvedValue({ data: [], error: null });
+  cloud.shareWrite.mockReset().mockResolvedValue({ data: 1, error: null });
+  cloud.shareRemove.mockReset().mockResolvedValue({ data: true, error: null });
   cloud.profile.mockReset().mockResolvedValue({ data: null, error: null });
   useAuthStore.setState({ user: owner as never });
   useBillStore.setState({ saveBillToCloud: realSave });
@@ -951,5 +955,62 @@ describe('P4 History R2 startup reliability', () => {
     await act(async () => root!.render(<HistoryPage onBack={() => {}} onOpenBill={() => {}} />));
     expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(host.textContent).not.toContain('Cloud refresh conflicted with local changes; local data retained.');
+  });
+});
+
+describe('P4 atomic sharing', () => {
+  const shareId = '10000000-0000-4000-8000-000000000001';
+  const receiver = '20000000-0000-4000-8000-000000000002';
+  const received = () => ({ ...baselineBill({ id: 'received-p4', user_id: 'other-owner' }), isSharedBill: true, shareId });
+  it('uses the save queue before atomic sharing and treats zero inserts as success', async () => {
+    const value = bill();
+    cloud.shareWrite.mockResolvedValueOnce({ data: 0, error: null });
+    const saving = useBillStore.getState().shareBillWithFriends(value.id, [receiver, receiver]);
+    expect(cloud.shareWrite).not.toHaveBeenCalled();
+    await advance(800);
+    expect(await saving).toBe(true);
+    expect(cloud.shareWrite).toHaveBeenCalledTimes(1);
+    expect(cloud.shareWrite).toHaveBeenCalledWith({ p_bill_id: value.id, p_receiver_ids: [receiver] });
+  });
+  it('rejects stale bill IDs and received bills without a share mutation', async () => {
+    bill();
+    expect(await useBillStore.getState().shareBillWithFriends('wrong-id', [receiver])).toBe(false);
+    const shared = received(); useBillStore.setState({ currentBill: shared, sharedBills: [shared] });
+    expect(await useBillStore.getState().shareBillWithFriends(shared.id, [receiver])).toBe(false);
+    expect(cloud.shareWrite).not.toHaveBeenCalled();
+  });
+  it('does not send a share after the active bill changes during the save', async () => {
+    const value = bill(); const write = deferred<CloudReply>(); cloud.upsert.mockReturnValueOnce(write.promise);
+    const saving = useBillStore.getState().shareBillWithFriends(value.id, [receiver]);
+    await advance(800); bill(); write.resolve({ error: null });
+    expect(await saving).toBe(false); expect(cloud.shareWrite).not.toHaveBeenCalled();
+  });
+  it('preserves the received bill until removal is acknowledged and closes its active view', async () => {
+    const shared = received(); useBillStore.setState({ currentBill: shared, sharedBills: [shared] });
+    const reply = deferred<CloudReply>(); cloud.shareRemove.mockReturnValueOnce(reply.promise);
+    const removing = useBillStore.getState().deleteSharedBill(shared.id);
+    expect(useBillStore.getState().sharedBills).toEqual([shared]);
+    reply.resolve({ data: true, error: null }); expect(await removing).toBe(true);
+    expect(cloud.shareRemove).toHaveBeenCalledTimes(1);
+    expect(cloud.shareRemove).toHaveBeenCalledWith({ p_share_id: shareId });
+    expect(useBillStore.getState().sharedBills).toEqual([]);
+    expect(useBillStore.getState().currentBill).toBeNull();
+  });
+  it('retains the received bill after RPC failure', async () => {
+    const shared = received(); useBillStore.setState({ currentBill: shared, sharedBills: [shared] });
+    cloud.shareRemove.mockResolvedValueOnce({ data: null, error: { code: 'network' } });
+    expect(await useBillStore.getState().deleteSharedBill(shareId)).toBe(false);
+    expect(useBillStore.getState().sharedBills).toEqual([shared]);
+    expect(useBillStore.getState().currentBill).toBe(shared);
+  });
+  it('does not let a late received-bill read restore removed access', async () => {
+    const shared = received(); useBillStore.setState({ currentBill: shared, sharedBills: [shared] });
+    const read = deferred<CloudReply>(); cloud.shares.mockReturnValueOnce(read.promise);
+    const loading = useBillStore.getState().loadBillFromHistory(shared.id);
+    expect(await useBillStore.getState().deleteSharedBill(shareId)).toBe(true);
+    read.resolve({ data: { id: shareId, bill: { id: shared.id, user_id: shared.user_id, data: shared } }, error: null });
+    await loading;
+    expect(useBillStore.getState().sharedBills).toEqual([]);
+    expect(useBillStore.getState().currentBill).toBeNull();
   });
 });

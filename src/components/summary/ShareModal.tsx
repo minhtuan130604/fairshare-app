@@ -17,6 +17,7 @@ import { buildPublicBillUrl, isPublicBillToken } from '../../lib/publicBillLinks
 import { toPng } from 'html-to-image';
 import { useLocale, t } from '../../hooks/useLocale';
 import { ShareRecipientPicker } from './ShareRecipientPicker';
+import { BillShareAccess } from './BillShareAccess';
 import { findUnknownAssignmentIds, findUnknownPayerIds } from '../../utils/sharePreviewAudit';
 import { TimelineAssignmentRepair } from './TimelineAssignmentRepair';
 import './ShareModal.css';
@@ -74,11 +75,13 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   const [exportNotice, setExportNotice] = useState('');
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkNotice, setLinkNotice] = useState('');
+  const [revokeConfirm, setRevokeConfirm] = useState(false);
   const linkRequest = useRef<object | null>(null);
   useEffect(() => {
     linkRequest.current = null;
     setLinkBusy(false);
     setLinkNotice('');
+    setRevokeConfirm(false);
     setCopied(false);
     return () => { linkRequest.current = null; };
   }, [isOpen, authUserId, currentBill?.id]);
@@ -201,6 +204,31 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
     }
   };
 
+  const revokeCopy = {
+    vi: { action: 'Thu hồi tất cả link', confirm: 'Mọi link cũ của hóa đơn sẽ không còn truy cập được.', cancel: 'Hủy', success: 'Đã thu hồi tất cả link.', error: 'Không thể thu hồi link. Vui lòng thử lại.' },
+    en: { action: 'Revoke all links', confirm: 'All existing links to this bill will stop working.', cancel: 'Cancel', success: 'All links revoked.', error: 'Could not revoke links. Please retry.' },
+    ru: { action: 'Отозвать все ссылки', confirm: 'Все прежние ссылки на счёт перестанут работать.', cancel: 'Отмена', success: 'Все ссылки отозваны.', error: 'Не удалось отозвать ссылки. Повторите попытку.' },
+    zh: { action: '撤销所有链接', confirm: '此账单的所有旧链接将无法访问。', cancel: '取消', success: '已撤销所有链接。', error: '无法撤销链接，请重试。' },
+  }[locale];
+  const revokeLinks = async () => {
+    if (!isOpen || !canCreateLink || !authUserId || !supabase || linkRequest.current) return;
+    const request = {};
+    linkRequest.current = request;
+    const session = captureBillSession();
+    const valid = () => linkRequest.current === request && isBillSessionCurrent(session, authUserId) &&
+      useBillStore.getState().currentBill?.id === currentBill.id;
+    setLinkBusy(true); setLinkNotice('');
+    try {
+      const { data, error } = await bounded(supabase.rpc('fairshare_revoke_public_bill_links', { p_bill_id: currentBill.id }));
+      if (!valid()) return;
+      if (error || typeof data !== 'number' || !Number.isInteger(data) || data < 0) throw new Error('Link revocation failed');
+      setCopied(false); setRevokeConfirm(false); setLinkNotice(revokeCopy.success);
+    } catch { if (valid()) setLinkNotice(revokeCopy.error); }
+    finally {
+      if (linkRequest.current === request) { linkRequest.current = null; setLinkBusy(false); }
+    }
+  };
+
   const handleExportCsv = () => {
     if (unknownAssignments.length) return;
     exportBillToCsv(currentBill, locale);
@@ -251,15 +279,25 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       <div className="fs-share-choose-card">
         <ShareRecipientPicker bill={currentBill} groups={savedGroups || []} locale={locale} active={isOpen} blocked={unknownAssignments.length > 0} />
       </div>
+      {isOpen && canCreateLink && authUserId && <BillShareAccess key={`${authUserId}:${currentBill.id}`} billId={currentBill.id} ownerId={authUserId} />}
       <div className="fs-share-section-title">{shareCopy.linkLabel}</div>
       <div className="fs-share-action fs-share-link-card">
         <span className="fs-share-icon"><Link2 size={20} aria-hidden="true" /></span>
         <span className="fs-share-action-copy"><strong>{shareCopy.linkTitle}</strong><small>{shareCopy.linkHint}</small></span>
-        <button type="button" onClick={handleShareURL} disabled={!canCreateLink || linkBusy || unknownAssignments.length > 0 || unknownPayers.length > 0} className="fs-share-link-button">
+        <button type="button" onClick={handleShareURL} disabled={!canCreateLink || linkBusy || revokeConfirm || unknownAssignments.length > 0 || unknownPayers.length > 0} className="fs-share-link-button">
           {copied ? <Check size={16} aria-hidden="true" /> : <Share2 size={16} aria-hidden="true" />}
           <span>{linkBusy ? t('loading', locale) : copied ? t('copiedLink', locale) : shareCopy.linkAction}</span>
         </button>
       </div>
+      {canCreateLink && <div className="space-y-2 text-xs">
+        {!revokeConfirm ? <button type="button" disabled={linkBusy} onClick={() => setRevokeConfirm(true)} className="text-ink-3 underline">{revokeCopy.action}</button> : <div className="rounded-xl border border-line p-3 space-y-2">
+          <p>{revokeCopy.confirm}</p>
+          <div className="flex justify-end gap-3">
+            <button type="button" disabled={linkBusy} onClick={() => setRevokeConfirm(false)}>{revokeCopy.cancel}</button>
+            <button type="button" disabled={linkBusy} className="font-semibold text-rose-500" onClick={() => void revokeLinks()}>{revokeCopy.action}</button>
+          </div>
+        </div>}
+      </div>}
       <div className="fs-share-section-title">{shareCopy.exportLabel}</div>
       <div className="fs-share-export-grid">
         <button type="button" onClick={() => void handleExportImage()} disabled={exporting || unknownAssignments.length > 0} className="fs-share-export-tile">
