@@ -1879,7 +1879,7 @@ export const useBillStore = create<BillState>()(
             }));
 
           if (mutation !== billMutationRevision || acknowledgement !== billAcknowledgementRevision) {
-            set({ syncError: 'Cloud refresh conflicted with local changes; local data retained.' });
+            set({ historyFetchState: 'error', syncError: 'Cloud refresh conflicted with local changes; local data retained.' });
             return false;
           }
           const protectedBills = [...dirtyBills.entries()].filter(([key]) => key.startsWith(user.id + ':')).map(([, bill]) => bill);

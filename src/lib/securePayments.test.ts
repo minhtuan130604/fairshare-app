@@ -20,13 +20,15 @@ const row = (status = 'pending') => ({
 
 describe('secure payment lifecycle', () => {
   beforeEach(() => {
+    vi.stubEnv('VITE_PAYMENT_V2_PREVIEW', 'false');
+    vi.stubEnv('VITE_PAYMENT_V2_ACTIONS', 'false');
     rpc.mockReset();
     onAuthStateChange.mockReset();
     getSession.mockReset();
     getSession.mockResolvedValue({ data: { session: { user: { id: 'account-a' } } }, error: null });
   });
 
-  afterEach(() => vi.resetModules());
+  afterEach(() => { vi.unstubAllEnvs(); vi.resetModules(); });
 
   it('deduplicates same-session ledger requests with the existing RPC contract', async () => {
     const flight = deferred<{ key: string }[]>();
@@ -111,4 +113,36 @@ describe('secure payment lifecycle', () => {
     await expect(writeSecurePayment('bill-1', 'transfer-1', 'confirm', 'account-a')).rejects.toThrow('network timeout');
     expect(rpc).toHaveBeenCalledTimes(1);
   });
+
+  it('does not call V1 when the V2 ledger fails', async () => {
+    vi.stubEnv('VITE_PAYMENT_V2_PREVIEW', 'true');
+    rpc.mockResolvedValueOnce({ data: null, error: new Error('Ledger unavailable') });
+    const { readSecureLedger } = await import('./securePayments');
+    await expect(readSecureLedger('bill-1', 'account-a')).rejects.toThrow('Ledger unavailable');
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith('fairshare_get_payment_ledger_v2', { p_bill_id: 'bill-1' });
+  });
+
+  it('blocks V2 mutations in preview and when the displayed token is absent', async () => {
+    vi.stubEnv('VITE_PAYMENT_V2_PREVIEW', 'true');
+    const preview = await import('./securePayments');
+    await expect(preview.writeSecurePayment('bill-1', 'transfer-1', 'report', 'account-a', 'revision')).rejects.toThrow('unavailable');
+    vi.stubEnv('VITE_PAYMENT_V2_ACTIONS', 'true');
+    vi.resetModules();
+    const enabled = await import('./securePayments');
+    await expect(enabled.writeSecurePayment('bill-1', 'transfer-1', 'report', 'account-a')).rejects.toThrow('unavailable');
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it('sends the displayed V2 revision and rejects a different acknowledgement', async () => {
+    vi.stubEnv('VITE_PAYMENT_V2_PREVIEW', 'true');
+    vi.stubEnv('VITE_PAYMENT_V2_ACTIONS', 'true');
+    const { writeSecurePayment } = await import('./securePayments');
+    const token = '33333333-3333-4333-8333-333333333333';
+    rpc.mockResolvedValueOnce({ data: { key: 'transfer-1', status: 'reported', revisionToken: 'other' }, error: null });
+    await expect(writeSecurePayment('bill-1', 'transfer-1', 'report', 'account-a', token)).rejects.toThrow('acknowledgement');
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith('fairshare_set_payment_status_v2', { p_bill_id: 'bill-1', p_transfer_key: 'transfer-1', p_action: 'report', p_revision_token: token });
+  });
+
 });

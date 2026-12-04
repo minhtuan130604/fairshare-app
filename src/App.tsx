@@ -1,5 +1,5 @@
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CheckCircle2, Dices, Pencil, Plus } from 'lucide-react';
 import { HomePage } from './pages/HomePage';
 import { HistoryPage } from './pages/HistoryPage';
@@ -61,8 +61,28 @@ const WORKSPACE_COPY = {
   zh: { workspace: '工作区', billTitlePlaceholder: '为账单命名...', editTitle: '编辑账单名称', newBill: '新建账单', items: '个项目', aiReady: 'AI 已就绪' },
 } as const;
 
+// Match Tailwind's lg breakpoint; CSS hiding alone does not stop effects.
+const desktopQuery = '(min-width: 1024px)';
+function isDesktopWorkspace() {
+  return typeof window !== 'undefined' && (typeof window.matchMedia === 'function'
+    ? window.matchMedia(desktopQuery).matches : window.innerWidth >= 1024);
+}
+function subscribeWorkspaceSize(listener: () => void) {
+  if (typeof window === 'undefined') return () => {};
+  if (typeof window.matchMedia === 'function') {
+    const media = window.matchMedia(desktopQuery);
+    if (typeof media.addEventListener === 'function') {
+      media.addEventListener('change', listener);
+      return () => media.removeEventListener('change', listener);
+    }
+  }
+  window.addEventListener('resize', listener);
+  return () => window.removeEventListener('resize', listener);
+}
+
 function AppContent() {
   useRealtimeBills();
+  const desktopWorkspace = useSyncExternalStore(subscribeWorkspaceSize, isDesktopWorkspace, () => false);
 
   const {
     currentBill,
@@ -525,7 +545,7 @@ function AppContent() {
               {/* Timeline: settlement remains visible; full receipt and breakdown live in Share & Export. */}
               <div className="workspace-summary min-w-0 space-y-4">
                 {!isTimelineViewer && <LiveReceiptCard />}
-                <DebtSettlementFlow showEmptyTimelineCard={isTimelineViewer} />
+                {desktopWorkspace && <DebtSettlementFlow showEmptyTimelineCard={isTimelineViewer} />}
                 {!isTimelineViewer && <ActionButtons onShare={openShare} onRoulette={openRoulette} />}
               </div>
             </div>
@@ -535,7 +555,7 @@ function AppContent() {
               <div className="group-bills-mobile-flow mt-4 space-y-4 lg:hidden">
                 <TimelineExpenseList />
                 <div className="workspace-summary space-y-4">
-                  <DebtSettlementFlow />
+                  {!desktopWorkspace && <DebtSettlementFlow />}
                   <button type="button" className="group-bills-roulette" onClick={openRoulette}>
                     <Dices size={18} aria-hidden="true" /> {t('rouletteTitle', locale)}
                   </button>
@@ -589,7 +609,7 @@ function AppContent() {
               {mobileTab === 'summary' && (
                 <div className="workspace-summary space-y-4">
                   <LiveReceiptCard />
-                  <DebtSettlementFlow />
+                  {!desktopWorkspace && <DebtSettlementFlow />}
                   <ActionButtons onShare={openShare} onRoulette={openRoulette} />
                 </div>
               )}

@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { ReadFlight } from './readFlight';
 import { bounded } from '../store/saveQueue';
 import { captureIdentitySession } from './accountIdentity';
 import type { BillSession, Member } from '../types/bill';
@@ -19,16 +20,28 @@ export function ownClaim(bill: BillSession, accountId: string): Member | undefin
   return member;
 }
 
+const verificationReads = new ReadFlight<boolean>();
+const verificationVersions = new Map<string, number>();
+const verificationKey = (actor: string, billId: string, epoch: number) => JSON.stringify([actor, billId, epoch]);
+
 export async function readOwnVerification(billId: string, memberId: string, actor: string): Promise<boolean> {
   const session = captureIdentitySession();
   if (!supabase || session.owner !== actor) throw new Error('Identity session unavailable');
-  const { data, error } = await bounded(supabase.rpc('fairshare_get_verified_bill_members', { p_bill_id: billId }));
-  if (!session.current() || error || !Array.isArray(data)) throw new Error('Identity read failed');
-  return data.some((row: unknown) => {
-    if (!row || typeof row !== 'object') return false;
-    const r = row as Record<string, unknown>;
-    return r.memberId === memberId && r.accountId === actor && typeof r.verifiedAt === 'string';
+  const scope = verificationKey(actor, billId, session.epoch);
+  const version = verificationVersions.get(scope) ?? 0;
+  const client = supabase;
+  const verified = await verificationReads.run(JSON.stringify([scope, memberId, version]), async () => {
+    if (!session.current()) throw new Error('Identity session unavailable');
+    const { data, error } = await bounded(client.rpc('fairshare_get_verified_bill_members', { p_bill_id: billId }));
+    if (!session.current() || error || !Array.isArray(data)) throw new Error('Identity read failed');
+    return data.some((row: unknown) => {
+      if (!row || typeof row !== 'object') return false;
+      const r = row as Record<string, unknown>;
+      return r.memberId === memberId && r.accountId === actor && typeof r.verifiedAt === 'string';
+    });
   });
+  if (!session.current() || (verificationVersions.get(scope) ?? 0) !== version) throw new Error('Identity read invalidated');
+  return verified;
 }
 
 const locks = new Set<string>();
@@ -44,5 +57,9 @@ export async function changeOwnVerification(billId: string, memberId: string, ac
       p_bill_id: billId, p_member_id: memberId,
     });
     if (!session.current() || error || data !== true) throw new Error('Identity update failed');
-  } finally { locks.delete(key); }
+  } finally {
+    const scope = verificationKey(actor, billId, session.epoch);
+    verificationVersions.set(scope, (verificationVersions.get(scope) ?? 0) + 1);
+    locks.delete(key);
+  }
 }

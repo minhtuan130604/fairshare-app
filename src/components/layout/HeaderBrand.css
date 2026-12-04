@@ -1,0 +1,38 @@
+/* Keep branding visible in both workspace and standard mobile headers. */
+@media (max-width: 767.98px) {
+  .app-header .app-header__inner .fairshare-header-brand {
+    display: flex !important;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+    white-space: nowrap;
+    font-size: clamp(14px, 4.2vw, 20px);
+    line-height: 1.2;
+  }
+  .app-header .app-header__inner .app-header__mobile-back {
+    display: none;
+  }
+  .app-header .app-header__inner .app-header__actions {
+    flex-shrink: 0;
+  }
+  .fairshare-header-brand > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+.fairshare-header-brand__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  overflow: visible;
+}
+.fairshare-header-brand__mark img,
+.fairshare-header-brand__mark svg {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}

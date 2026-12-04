@@ -241,6 +241,8 @@ describe('D3.2B2 cloud save characterization (acknowledgement contracts and reta
     response.resolve(historyReply([{ id: a.id, user_id: owner.id, data: a }])); await fetching;
     expect(useBillStore.getState().currentBill!.title).toBe('Local edit');
     expect(useBillStore.getState().history[0].title).toBe('Local edit');
+    expect(useBillStore.getState().historyFetchState).toBe('error');
+    expect(useBillStore.getState().syncError).toContain('local data retained');
   });
 
   it('C2A: causal revision guards do not expire after four seconds', async () => {

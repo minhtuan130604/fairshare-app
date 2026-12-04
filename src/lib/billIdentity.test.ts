@@ -23,6 +23,27 @@ describe('bill identity claims', () => {
     cloud.rpc.mockResolvedValue({ data: [{ memberId: 'a', accountId: 'account-a', verifiedAt: '2026-01-01' }], error: null });
     expect(await readOwnVerification('bill', 'a', 'account-a')).toBe(true);
   });
+  it('coalesces overlapping reads but reads again after completion', async () => {
+    cloud.rpc.mockClear();
+    cloud.rpc.mockResolvedValue({ data: [], error: null });
+    const reads = await Promise.all([
+      readOwnVerification('duplicate', 'a', 'account-a'),
+      readOwnVerification('duplicate', 'a', 'account-a'),
+    ]);
+    expect(reads).toEqual([false, false]);
+    expect(cloud.rpc).toHaveBeenCalledTimes(1);
+    await readOwnVerification('duplicate', 'a', 'account-a');
+    expect(cloud.rpc).toHaveBeenCalledTimes(2);
+  });
+  it('rejects an overlapping read invalidated by a verification change', async () => {
+    let complete!: (result: { data: unknown; error: null }) => void;
+    const pending = new Promise<{ data: unknown; error: null }>(resolve => { complete = resolve; });
+    cloud.rpc.mockReturnValueOnce(pending).mockResolvedValueOnce({ data: true, error: null });
+    const old = readOwnVerification('invalidate', 'a', 'account-a');
+    await changeOwnVerification('invalidate', 'a', 'account-a', false);
+    complete({ data: [{ memberId: 'a', accountId: 'account-a', verifiedAt: '2026-01-01' }], error: null });
+    await expect(old).rejects.toThrow('invalidated');
+  });
   it('rejects denied mutations and stale responses', async () => {
     cloud.rpc.mockResolvedValue({ data: false, error: null });
     await expect(changeOwnVerification('bill', 'a', 'account-a', true)).rejects.toThrow();

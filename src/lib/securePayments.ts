@@ -1,4 +1,6 @@
 import { supabase } from './supabase';
+import { bounded } from '../store/saveQueue';
+import { paymentV2Preview, paymentV2Actions, parsePaymentLedgerV2, type ServerPaymentSnapshot } from './paymentReviewV2';
 
 export type PaymentAction =
   | 'report'
@@ -22,6 +24,7 @@ export interface SecureTransfer {
   status: PaymentStatus;
   canReport: boolean;
   canConfirm: boolean;
+  server?: ServerPaymentSnapshot;
 }
 
 const statuses: PaymentStatus[] = [
@@ -84,7 +87,7 @@ export async function readSecureLedger(billId: string, accountId?: string): Prom
   const cached = recentLedgers.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.rows;
   recentLedgers.delete(key);
-  const flight: LedgerFlight = { promise: fetchSecureLedger(billId).then(async rows => {
+  const flight: LedgerFlight = { promise: fetchSecureLedger(billId, accountId).then(async rows => {
     await verifySession(accountId, epoch);
     if (pendingLedgerRequests.get(key) !== flight) throw new Error('Ledger request was invalidated');
     recentLedgers.set(key, { rows, expiresAt: Date.now() + 5_000 });
@@ -97,11 +100,13 @@ export async function readSecureLedger(billId: string, accountId?: string): Prom
   return flight.promise;
 }
 
-async function fetchSecureLedger(billId: string): Promise<SecureTransfer[]> {
+async function fetchSecureLedger(billId: string, accountId: string): Promise<SecureTransfer[]> {
   if (!supabase) throw new Error('Supabase unavailable');
-  const { data, error } = await supabase.rpc('fairshare_get_payment_ledger', { p_bill_id: billId });
+  const request = supabase.rpc(paymentV2Preview ? 'fairshare_get_payment_ledger_v2' : 'fairshare_get_payment_ledger', { p_bill_id: billId });
+  const { data, error } = paymentV2Preview ? await bounded(request) : await request;
 
   if (error) throw error;
+  if (paymentV2Preview) return parsePaymentLedgerV2(data, billId, accountId);
   if (!Array.isArray(data)) {
     throw new Error('Invalid ledger response');
   }
@@ -148,23 +153,28 @@ export async function writeSecurePayment(
   transferKey: string,
   action: PaymentAction,
   accountId?: string,
+  revisionToken?: string,
 ): Promise<void> {
   if (!supabase) throw new Error('Supabase unavailable');
   if (!accountId?.trim()) throw new Error('Authenticated account is required');
+  if (paymentV2Preview && (!paymentV2Actions || !revisionToken)) throw new Error('Payment actions unavailable');
+  if (!paymentV2Preview && revisionToken) throw new Error('Payment version mismatch');
   const epoch = sessionEpoch;
   const key = JSON.stringify([accountId, billId, transferKey]);
   if (paymentLocks.has(key)) throw new Error('Payment operation already in progress');
   paymentLocks.add(key);
   try {
     await verifySession(accountId, epoch);
-    const { data, error } = await supabase.rpc('fairshare_set_payment_status', {
+    const { data, error } = await supabase.rpc(paymentV2Preview ? 'fairshare_set_payment_status_v2' : 'fairshare_set_payment_status', {
       p_bill_id: billId, p_transfer_key: transferKey, p_action: action,
+      ...(paymentV2Preview ? { p_revision_token: revisionToken } : {}),
     });
     if (error) throw error;
     const result = data as Record<string, unknown> | null;
     const allowed = action === 'report' ? ['reported', 'confirmed'] :
       action === 'cancel_report' ? ['pending'] : action === 'confirm' ? ['confirmed'] : ['reported', 'pending'];
-    if (result?.key !== transferKey || !allowed.includes(String(result.status))) {
+    if (result?.key !== transferKey || !allowed.includes(String(result.status)) ||
+        (paymentV2Preview && result.revisionToken !== revisionToken)) {
       throw new Error('Invalid payment acknowledgement');
     }
     await verifySession(accountId, epoch);

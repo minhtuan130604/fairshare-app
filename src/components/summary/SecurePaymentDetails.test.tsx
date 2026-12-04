@@ -74,10 +74,15 @@ describe('payment details consent UI', () => {
     await click('View payment details');
     mock.permissions.mockResolvedValue(['payer']);
     await click('Allow sharing');
+    expect(mock.set).not.toHaveBeenCalled();
+    await click('Allow');
+    expect(window.confirm).not.toHaveBeenCalled();
     expect(mock.set).toHaveBeenLastCalledWith('bill-a', 'payer', true);
     mock.permissions.mockResolvedValue([]);
     await click('Revoke access');
     expect(mock.set).toHaveBeenLastCalledWith('bill-a', 'payer', false);
+    expect(mock.read).toHaveBeenCalledTimes(1);
+    expect(mock.permissions).toHaveBeenCalledTimes(1);
   });
 
   it('discards a delayed payment response after the window loses focus', async () => {

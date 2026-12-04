@@ -20,6 +20,8 @@ import { ShareRecipientPicker } from './ShareRecipientPicker';
 import { findUnknownAssignmentIds, findUnknownPayerIds } from '../../utils/sharePreviewAudit';
 import { TimelineAssignmentRepair } from './TimelineAssignmentRepair';
 import './ShareModal.css';
+import { PrivatePaymentQrImage } from './PrivatePaymentQrImage';
+import { isPrivatePaymentQrReference } from '../../lib/paymentQrReference';
 
 const SHARE_COPY = {
   vi: {
@@ -336,11 +338,11 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
                   {!singleTransfer && <p className="mt-1 text-xs text-ink-3">{locale === 'ru' ? 'Суммы переводов приведены ниже по каждому участнику.' : locale === 'vi' ? 'Số tiền từng khoản chuyển nằm ở danh sách bên dưới.' : locale === 'zh' ? '各人的转账金额见下方明细。' : 'Individual transfer amounts are listed below.'}</p>}
                 </div>
                 {qrUrl && (
-                  <img
-                    src={qrUrl}
-                    alt={t('paymentQrAlt', locale)}
-                    className="h-32 w-32 rounded-xl bg-white p-2 object-contain shadow-sm"
-                  />
+                  isRub && isPrivatePaymentQrReference(qrUrl) ? (
+                    <PrivatePaymentQrImage reference={qrUrl} ownerId={paymentRecipientAccountId} active={isOpen && isRecipientMyAccount} alt={t('paymentQrAlt', locale)} className="h-32 w-32 rounded-xl bg-white p-2 object-contain shadow-sm" />
+                  ) : (
+                    <img src={qrUrl} alt={t('paymentQrAlt', locale)} className="h-32 w-32 rounded-xl bg-white p-2 object-contain shadow-sm" referrerPolicy="no-referrer" />
+                  )
                 )}
               </div>
 

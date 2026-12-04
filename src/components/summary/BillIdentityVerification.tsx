@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { ownClaim, readOwnVerification, changeOwnVerification } from '../../lib/billIdentity';
 import { captureIdentitySession } from '../../lib/accountIdentity';
-import { invalidateSecureLedger } from '../../lib/securePayments';
+import { invalidateSecureLedger, getPaymentSessionEpoch, subscribePaymentSession } from '../../lib/securePayments';
 import type { BillSession } from '../../types/bill';
 
 type Locale = 'vi' | 'en' | 'ru' | 'zh';
@@ -14,9 +14,10 @@ const copy = {
 } as const;
 type Props = { bill: BillSession; locale: Locale; viewerId: string; onChanged: () => void };
 export function BillIdentityVerification(props: Props) {
+  const epoch = useSyncExternalStore(subscribePaymentSession, getPaymentSessionEpoch);
   const member = ownClaim(props.bill, props.viewerId);
   if (!props.bill.isSharedBill || props.bill.user_id === props.viewerId || !member) return null;
-  return <Verification key={JSON.stringify([props.bill.id, props.bill.shareId, props.viewerId, member.id])}
+  return <Verification key={JSON.stringify([props.bill.id, props.bill.shareId, props.viewerId, member.id, epoch])}
     {...props} memberId={member.id} memberName={member.name} />;
 }
 function Verification({ bill, locale, viewerId, memberId, memberName, onChanged }: Props & { memberId: string; memberName: string }) {
@@ -27,12 +28,14 @@ function Verification({ bill, locale, viewerId, memberId, memberName, onChanged 
   const active = useRef(false);
   const locked = useRef(false);
   const sequence = useRef(0);
+  const lastRead = useRef(0);
   async function run(change?: boolean) {
     if (locked.current || !active.current) return;
     const session = captureIdentitySession();
     const request = ++sequence.current;
     const valid = () => active.current && request === sequence.current && session.current() && session.owner === viewerId;
     locked.current = true;
+    lastRead.current = Date.now();
     setBusy(true); setError(false); setVerified(null);
     try {
       if (change !== undefined) {
@@ -50,7 +53,9 @@ function Verification({ bill, locale, viewerId, memberId, memberName, onChanged 
     active.current = true;
     locked.current = false;
     void run();
-    const resume = () => { if (document.visibilityState === 'visible') void run(); };
+    const resume = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastRead.current >= 15_000) void run();
+    };
     window.addEventListener('focus', resume);
     return () => { active.current = false; sequence.current++; window.removeEventListener('focus', resume); };
   }, [bill.id, memberId, viewerId]);

@@ -55,7 +55,13 @@ export function useRealtimeBills() {
     const refreshReceived = () => {
       if (!valid() || document.visibilityState === 'hidden') return;
       const state = useBillStore.getState();
-      if (state.sharedBills.length || state.currentBill?.isSharedBill) queueRefresh();
+      if (!state.sharedBills.length && !state.currentBill?.isSharedBill) return;
+      // Polling/resume are hints, not new mutations. Do not queue another
+      // fetch behind one already scheduled or running. Realtime events still
+      // use queueRefresh directly and retain their trailing refresh.
+      if (refreshTimer || refreshInFlight || state.historyFetchState === 'loading') return;
+      if (lastRefreshStartedAt !== 0 && Date.now() - lastRefreshStartedAt < 19_000) return;
+      queueRefresh();
     };
     const sharedRefreshTimer = setInterval(refreshReceived, 20_000);
     document.addEventListener('visibilitychange', refreshReceived);

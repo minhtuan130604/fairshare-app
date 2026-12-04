@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, CheckCheck, RefreshCw, ShieldCheck } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
+import { paymentV2Preview, paymentV2Actions, paymentViewKey, paymentSnapshotMatches, paymentActionV2 } from '../../lib/paymentReviewV2';
 import { SecurePaymentDetails } from './SecurePaymentDetails';
 import { useAuthStore } from '../../store/useAuthStore';
 import { formatCurrency } from '../../utils/formatters';
@@ -22,6 +23,8 @@ type Props = {
   bill: BillSession;
   locale: Locale;
   profileLookup?: ProfileLookup;
+  saveVersion?: number;
+  saving?: boolean;
 };
 
 const copy = {
@@ -154,7 +157,7 @@ export function SecureDebtSettlementPanel(props: Props) {
     {...props} viewerUserId={viewerUserId} epoch={epoch} />;
 }
 
-function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }: Props & {
+function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, saveVersion, saving = false }: Props & {
   viewerUserId: string | null; epoch: number;
 }) {
   const tr = copy[locale] ?? copy.vi;
@@ -162,6 +165,19 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
+  const viewKey = paymentV2Preview ? paymentViewKey(bill) : null;
+  const currentView = useRef({ viewKey, saving });
+  currentView.current = { viewKey, saving };
+  const currentRows = useRef(rows);
+  currentRows.current = rows;
+  const refreshMarker = useRef({ viewKey, saveVersion });
+  const refreshNeeded = useRef(false);
+  const hint = ({
+    vi: { preview: 'Chế độ kiểm thử. Chưa bật thao tác thanh toán.', changed: 'Đang chờ dữ liệu đã lưu. Vui lòng làm mới nếu cần.', history: 'Hóa đơn đã thay đổi sau khi ghi nhận thanh toán. Cần đối soát trước khi chuyển thêm.', previous: 'Khoản thanh toán trước đây, chỉ xem.' },
+    en: { preview: 'Test mode. Payment actions are disabled.', changed: 'Waiting for saved bill data. Refresh if needed.', history: 'This bill changed after a payment was recorded. Review previous payments before paying again.', previous: 'Previously recorded payment, read only.' },
+    ru: { preview: 'Тестовый режим. Действия недоступны.', changed: 'Ожидание сохранённых данных. При необходимости обновите.', history: 'Счёт изменился после записи платежа. Нужна сверка перед новым переводом.', previous: 'Ранее учтённый платёж, только просмотр.' },
+    zh: { preview: '测试模式，暂不可操作付款。', changed: '等待已保存的数据，必要时请刷新。', history: '记录付款后账单发生变化，再次付款前请核对。', previous: '历史付款记录，仅供查看。' },
+  })[locale];
   const generation = useRef(0);
   const lastFetch = useRef(0);
   const channelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
@@ -188,7 +204,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
     } catch (err) {
       if (valid()) {
         setRows(null);
-        setError(err instanceof Error ? err.message : copy[localeRef.current].error);
+        setError(paymentV2Preview ? copy[localeRef.current].error : (err instanceof Error ? err.message : copy[localeRef.current].error));
       }
     } finally {
       if (valid()) setLoading(false);
@@ -231,6 +247,28 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
       document.removeEventListener('visibilitychange', onResume);
     };
   }, [bill.id, refresh, owns]);
+  // Observe financial content and save acknowledgements, not bill object references.
+  // An old snapshot remains read-only until it matches the visible bill.
+  useEffect(() => {
+    if (!paymentV2Preview) return;
+    const previous = refreshMarker.current;
+    const changed = previous.viewKey !== viewKey;
+    const saved = saveVersion !== undefined && previous.saveVersion !== saveVersion;
+    refreshMarker.current = { viewKey, saveVersion };
+    if (changed) refreshNeeded.current = true;
+    if (saved && (!currentRows.current?.length || currentRows.current.some(row => !paymentSnapshotMatches(row, viewKey)))) {
+      refreshNeeded.current = true;
+    }
+    if (!refreshNeeded.current || saving) return;
+    const timer = setTimeout(() => {
+      if (!owns()) return;
+      refreshNeeded.current = false;
+      invalidateSecureLedger(bill.id);
+      void refresh(true);
+    }, saved ? 0 : bill.isSharedBill ? 200 : 1400);
+    return () => clearTimeout(timer);
+  }, [bill.id, bill.isSharedBill, viewKey, saveVersion, saving, refresh, owns]);
+
   const members = [...(bill.members ?? []), ...(bill.timelineMembers ?? [])];
 
   const identity = (memberId: string) => {
@@ -250,13 +288,17 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
 
   async function act(row: SecureTransfer, action: PaymentAction) {
     if (actionLock.current || loading || !viewerUserId || !owns()) return;
+    if (paymentV2Preview && (!paymentV2Actions || currentView.current.saving ||
+        !currentRows.current?.includes(row) || !paymentSnapshotMatches(row, currentView.current.viewKey) ||
+        paymentActionV2(row, viewerUserId) !== action)) return;
     actionLock.current = true;
     setActing(true);
     setError('');
     const channel = channelRef.current;
     let failure = '';
     try {
-      await writeSecurePayment(bill.id, row.key, action, viewerUserId);
+      if (paymentV2Preview) await writeSecurePayment(bill.id, row.key, action, viewerUserId, row.server?.revisionToken);
+      else await writeSecurePayment(bill.id, row.key, action, viewerUserId);
       if (!owns()) return;
       if (channel && channelRef.current === channel) {
         void Promise.resolve(channel.send({
@@ -264,7 +306,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
         })).catch(err => console.warn('Payment notification broadcast failed', err));
       }
     } catch (err) {
-      failure = err instanceof Error ? err.message : copy[localeRef.current].error;
+      failure = paymentV2Preview ? copy[localeRef.current].error : (err instanceof Error ? err.message : copy[localeRef.current].error);
     } finally {
       if (owns()) {
         await refresh(true);
@@ -279,7 +321,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
 
   const confirmedCount = rows?.filter(row => row.status === 'confirmed').length ?? 0;
   const receiverTransfersConfirmed = !loading && !error && rows !== null && rows.length > 0 &&
-    rows.every(row => row.status === 'confirmed');
+    rows.every(row => row.status === 'confirmed' && !row.server?.historical && (!paymentV2Preview || paymentSnapshotMatches(row, viewKey)));
   const confirmationProgress = locale === 'vi'
     ? `Đã xác nhận ${confirmedCount}/${rows?.length ?? 0} chuyển khoản`
     : locale === 'ru'
@@ -321,6 +363,9 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
         </button>
       </header>
 
+      {paymentV2Preview && !paymentV2Actions && <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">{hint.preview}</p>}
+      {paymentV2Preview && (saving || rows?.some(row => !paymentSnapshotMatches(row, viewKey))) &&
+        <p role="status" className="mb-3 text-xs text-amber-700 dark:text-amber-300">{hint.changed}</p>}
       {receiverTransfersConfirmed && (
         <div role="status" aria-live="polite" className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 dark:bg-emerald-400/10 sm:flex-nowrap">
           <span className="relative grid h-[104px] w-[104px] shrink-0 place-items-center text-emerald-700 dark:text-emerald-200" aria-hidden="true">
@@ -350,9 +395,16 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
 
       <div className="space-y-3">
         {rows?.map(row => {
-          const from = identity(row.fromMemberId);
-          const to = identity(row.toMemberId);
-          const action = actionFor(row);
+          const localFrom = identity(row.fromMemberId);
+          const localTo = identity(row.toMemberId);
+          const from = row.server ? { ...localFrom, name: row.server.fromName } : localFrom;
+          const to = row.server ? { ...localTo, name: row.server.toName } : localTo;
+          const currency = row.server?.currency ?? bill.currency;
+          const usable = !paymentV2Preview || (paymentV2Actions && !saving && paymentSnapshotMatches(row, viewKey));
+          const action = usable ? (paymentV2Preview ? paymentActionV2(row, viewerUserId) : actionFor(row)) : null;
+          const permissionOnly = Boolean(row.server && (row.server.locked || row.status === 'confirmed'));
+          const showDetails = !loading && !acting && usable && (!paymentV2Preview || Boolean(
+            row.server?.ready && (!permissionOnly || row.receiverUserId === viewerUserId)));
           const done = row.status === 'confirmed';
           const reported = row.status === 'reported';
 
@@ -376,7 +428,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-700">
                 <strong className="text-lg font-bold tabular-nums tracking-tight text-slate-950 dark:text-white">
-                  {formatCurrency(row.amount, bill.currency)}
+                  {formatCurrency(row.amount, currency)}
                 </strong>
                 <span className={
                   'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ' +
@@ -391,8 +443,11 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
                 </span>
               </div>
 
-              {!loading && <SecurePaymentDetails
-                key={JSON.stringify([row.key, row.payerUserId, row.receiverUserId, bill.currency])}
+              {row.server?.historical && <p className="mt-3 text-xs font-medium text-amber-700 dark:text-amber-300">{hint.history}</p>}
+              {row.server?.locked && !row.server.historical && row.status !== 'confirmed' &&
+                <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{hint.previous}</p>}
+              {showDetails && <SecurePaymentDetails
+                key={JSON.stringify([row.key, row.payerUserId, row.receiverUserId, currency, row.server?.revisionToken, viewerUserId])}
                 billId={bill.id}
                 transferKey={row.key}
                 payerName={from.name}
@@ -400,8 +455,10 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
                 payerUserId={row.payerUserId}
                 viewerUserId={viewerUserId}
                 amount={row.amount}
-                currency={bill.currency}
-                billTitle={bill.title || 'FairShare'}
+                currency={currency}
+                billTitle={row.server?.title ?? (bill.title || 'FairShare')}
+                revisionToken={row.server?.revisionToken}
+                permissionOnly={permissionOnly}
                 locale={locale}
               />}
               {action && (
@@ -410,7 +467,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch }:
                   disabled={acting || loading}
                   onClick={() => void act(row, action)}
                   className={
-                    'mt-3 rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:opacity-50 ' +
+                    'mt-3 w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:opacity-50 ' +
                     (action === 'report' || action === 'confirm'
                       ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20 hover:bg-blue-700'
                       : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200')

@@ -22,6 +22,8 @@ import { useLocale, t } from '../hooks/useLocale';
 import { supabase } from '../lib/supabase';
 import { invalidateSocialCache } from '../lib/socialCache';
 import { uploadProfileImage } from '../lib/storage';
+import { isPrivatePaymentQrReference } from '../lib/paymentQrReference';
+import { PrivatePaymentQrImage } from '../components/summary/PrivatePaymentQrImage';
 import { POPULAR_BANKS } from '../components/profile/ProfileModal';
 import { RUSSIA_BANKS } from '../constants/banks';
 import { SettingsPreferences } from '../components/profile/SettingsPreferences';
@@ -606,9 +608,13 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   };
 
   const handleQrChange = async (file: File) => {
+    const accountId = useAuthStore.getState().user?.id;
+    const session = profileSaveSessionRef.current;
+    const current = () => Boolean(accountId && useAuthStore.getState().user?.id === accountId && profileSaveSessionRef.current === session && activeDialogRef.current === 'payments');
+    if (!current()) return;
     try {
       const newUrl = await uploadProfileImage(file, 'russia_qr');
-      if (!newUrl) return;
+      if (!newUrl || !current()) return;
       setRussiaQrUrl(newUrl);
       const ok = await saveProfile({
         display_name: displayName,
@@ -622,9 +628,10 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
         custom_qr_url: profile?.custom_qr_url || '',
         avatar_url: avatarUrl,
       });
+      if (!current()) return;
       setMessage(ok ? (useProfileStore.getState().saveMode === 'local' ? t('savedLocally', locale) : t('updateProfileSuccess', locale)) : t('avatarError', locale));
     } catch {
-      setMessage(t('avatarError', locale));
+      if (current()) setMessage(t('avatarError', locale));
     }
   };
 
@@ -1163,7 +1170,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                     </div>
                     <div className="mt-3 flex items-center gap-4">
                       {russiaQrUrl ? (
-                        <img src={russiaQrUrl} alt="Russia SBP QR" className="h-20 w-20 rounded-xl border border-white/10 bg-white object-contain p-1" />
+                        isPrivatePaymentQrReference(russiaQrUrl) ? <PrivatePaymentQrImage reference={russiaQrUrl} ownerId={user?.id} alt="Russia SBP QR" className="h-20 w-20 rounded-xl border border-white/10 bg-white object-contain p-1" /> : <img src={russiaQrUrl} alt="Russia SBP QR" className="h-20 w-20 rounded-xl border border-white/10 bg-white object-contain p-1" />
                       ) : (
                         <div className="flex h-20 w-20 items-center justify-center rounded-xl border border-dashed border-white/20 text-xs text-ink-3">Chưa có</div>
                       )}

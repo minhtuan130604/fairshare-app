@@ -1,5 +1,5 @@
+import { paymentV2Preview } from '../../lib/paymentReviewV2';
 import { SecureDebtSettlementPanel } from './SecureDebtSettlementPanel';
-import { BillIdentityVerification } from './BillIdentityVerification';
 import { PrivateBillQrArchive } from './PrivateBillQrArchive';
 
 
@@ -77,7 +77,6 @@ function normalizeString(str: string): string {
 }
 
 export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimelineCard = false }: DebtSettlementFlowProps = {}) {
-  const [identityRefresh, setIdentityRefresh] = useState(0);
   const workspaceMode = workspaceSummary != null;
   const store = useBillStore() as any;
   const { currentBill } = store;
@@ -513,8 +512,6 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
     return (
       <>
         {workspaceSummary}
-        {isReceivedBill && <BillIdentityVerification bill={currentBill} locale={locale}
-          viewerId={user.id} onChanged={() => setIdentityRefresh(value => value + 1)} />}
         {legacyDocumentInvalid ? (
           <section className="card p-4 space-y-3" role="status">
             <p className="text-sm font-semibold text-amber-700 dark:text-amber-300">
@@ -581,10 +578,13 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
           </section>
         ) : allSettlements.length > 0 ? (
           <SecureDebtSettlementPanel
-            key={`${currentBill.id}:${user.id}:${identityRefresh}`}
+            key={`${currentBill.id}:${user.id}`}
             bill={currentBill}
             locale={locale}
             profileLookup={profileLookup}
+            saveVersion={store.cloudSaves?.[`${user.id}:${currentBill.id}`]?.status === 'saved'
+              ? store.cloudSaves[`${user.id}:${currentBill.id}`].requestId : undefined}
+            saving={['queued', 'saving'].includes(store.cloudSaves?.[`${user.id}:${currentBill.id}`]?.status)}
           />
         ) : showEmptyTimelineCard && currentBill.mode === 'TIMELINE' ? (
           <section className="card p-5 space-y-3 settlement-neo group-bills-empty-settlement" aria-label={t('settlementTitle', locale)}>
@@ -600,7 +600,7 @@ export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTime
             </p>
           </section>
         ) : null}
-        <PrivateBillQrArchive bill={currentBill} locale={locale} />
+        {!paymentV2Preview && <PrivateBillQrArchive bill={currentBill} locale={locale} />}
       </>
     );
   }

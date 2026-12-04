@@ -1,8 +1,10 @@
-import { QrCode, Copy, Check } from 'lucide-react';
+import { QrCode, Copy, Check, ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { readPaymentDetails, readPaymentPermissions, setPaymentPermission } from '../../lib/paymentPrivacy';
 import { captureIdentitySession } from '../../lib/accountIdentity';
 import { formatCurrency } from '../../utils/formatters';
+import { PrivatePaymentQrImage } from './PrivatePaymentQrImage';
+import { isPrivatePaymentQrReference } from '../../lib/paymentQrReference';
 
 type Locale = 'vi' | 'en' | 'ru' | 'zh';
 
@@ -17,6 +19,8 @@ interface Props {
   currency: string;
   billTitle: string;
   locale: Locale;
+  revisionToken?: string;
+  permissionOnly?: boolean;
 }
 
 function CopyButton({ value, locale }: { value: string; locale: Locale }) {
@@ -108,11 +112,16 @@ export function SecurePaymentDetails({
   currency,
   billTitle,
   locale,
+  revisionToken,
+  permissionOnly = false,
 }: Props) {
   const [info, setInfo] = useState<Record<string, unknown> | null>(null);
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [confirmGrant, setConfirmGrant] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   const lock = useRef(false);
   const generation = useRef(0);
   const recipient = viewerUserId === receiverUserId;
@@ -124,46 +133,109 @@ export function SecurePaymentDetails({
     ru: { read: 'Показать реквизиты', grant: 'Разрешить доступ', revoke: 'Отозвать доступ', unavailable: 'Реквизиты недоступны или не предоставлены', error: 'Не удалось загрузить или изменить доступ. Повторите попытку.', consent: 'Разрешить плательщику видеть ваши реквизиты для этого счёта?' },
     zh: { read: '查看转账信息', grant: '允许共享', revoke: '撤销权限', unavailable: '付款信息不可用或未共享', error: '无法加载或更新权限，请重试。', consent: '允许此付款人查看本账单的收款信息？' },
   })[locale];
+  const ui = ({
+    vi: { hide: 'Ẩn thông tin chuyển khoản', manage: 'Quản lý quyền chia sẻ', cancel: 'Hủy', allow: 'Cho phép', title: 'Chia sẻ thông tin thanh toán?', on: 'Đã cấp quyền', off: 'Chưa cấp quyền', only: 'Chỉ người chuyển khoản này có thể xem.' },
+    en: { hide: 'Hide payment details', manage: 'Manage sharing', cancel: 'Cancel', allow: 'Allow', title: 'Share payment details?', on: 'Access granted', off: 'Access not granted', only: 'Only this payer can view the details.' },
+    ru: { hide: 'Скрыть реквизиты', manage: 'Управление доступом', cancel: 'Отмена', allow: 'Разрешить', title: 'Поделиться реквизитами?', on: 'Доступ открыт', off: 'Доступ закрыт', only: 'Реквизиты доступны только этому плательщику.' },
+    zh: { hide: '隐藏转账信息', manage: '管理共享权限', cancel: '取消', allow: '允许', title: '共享收款信息？', on: '已授权', off: '未授权', only: '仅此付款人可以查看。' },
+  })[locale];
 
   useEffect(() => {
-    const invalidate = () => { generation.current++; lock.current = false; setInfo(null); setAllowed(null); setBusy(false); };
+    if (!confirmGrant || !dialog.current) return;
+    const modal = dialog.current;
+    if (typeof modal.showModal === 'function' && !modal.open) modal.showModal();
+    else modal.setAttribute('open', '');
+    return () => { if (modal.open && typeof modal.close === 'function') modal.close(); };
+  }, [confirmGrant]);
+
+  useEffect(() => {
+    const invalidate = () => { generation.current++; setInfo(null); setAllowed(null); setBusy(false); setExpanded(false); setConfirmGrant(false); };
     const onVisibility = () => { if (document.visibilityState !== 'visible') invalidate(); };
     window.addEventListener('blur', invalidate);
     document.addEventListener('visibilitychange', onVisibility);
-    return () => { generation.current++; lock.current = false; window.removeEventListener('blur', invalidate); document.removeEventListener('visibilitychange', onVisibility); };
+    return () => { generation.current++; window.removeEventListener('blur', invalidate); document.removeEventListener('visibilitychange', onVisibility); };
   }, []);
 
-  async function request(change?: boolean) {
-    if (!eligible || !viewerUserId || !payerUserId || lock.current || (change !== undefined && !recipient)) return;
+  function closeDetails() {
+    generation.current++;
+    setInfo(null); setAllowed(null); setBusy(false); setFailed(false);
+    setExpanded(false); setConfirmGrant(false);
+  }
+
+  async function request() {
+    if (!eligible || !viewerUserId || !payerUserId || lock.current) return;
     const session = captureIdentitySession();
     if (session.owner !== viewerUserId) return;
     const id = ++generation.current;
     const valid = () => id === generation.current && session.current();
-    lock.current = true; setBusy(true); setFailed(false); setInfo(null); setAllowed(null);
+    lock.current = true; setExpanded(true); setBusy(true); setFailed(false); setInfo(null); setAllowed(null);
     try {
-      if (change !== undefined) await setPaymentPermission(billId, payerUserId, change);
-      if (!valid()) return;
-      if (recipient) {
-        const permissions = await readPaymentPermissions(billId);
-        if (valid()) setAllowed(permissions.includes(payerUserId));
+      const permissions = recipient
+        ? (revisionToken ? readPaymentPermissions(billId, revisionToken) : readPaymentPermissions(billId))
+        : Promise.resolve([]);
+      const details = permissionOnly ? Promise.resolve(null)
+        : (revisionToken ? readPaymentDetails(billId, transferKey, revisionToken) : readPaymentDetails(billId, transferKey));
+      const [grants, data] = await Promise.all([permissions, details]);
+      if (valid()) {
+        if (recipient) setAllowed(grants.includes(payerUserId));
+        if (!permissionOnly) setInfo(data ?? {});
       }
-      if (!valid()) return;
-      const details = await readPaymentDetails(billId, transferKey);
-      if (valid()) setInfo(details ?? {});
     } catch { if (valid()) { setFailed(true); setInfo(null); setAllowed(null); } }
-    finally { if (valid()) { lock.current = false; setBusy(false); } }
+    finally { lock.current = false; if (valid()) setBusy(false); }
   }
-  if (!eligible) return null;
+
+  async function changePermission(next: boolean) {
+    if (!eligible || !recipient || !viewerUserId || !payerUserId || lock.current ||
+        allowed === null || allowed === next || (permissionOnly && next)) return;
+    const session = captureIdentitySession();
+    if (session.owner !== viewerUserId) return;
+    const id = ++generation.current;
+    const valid = () => id === generation.current && session.current();
+    lock.current = true; setBusy(true); setFailed(false); setConfirmGrant(false);
+    try {
+      if (revisionToken) await setPaymentPermission(billId, payerUserId, next, revisionToken);
+      else await setPaymentPermission(billId, payerUserId, next);
+      if (valid()) setAllowed(next);
+    } catch { if (valid()) { setFailed(true); setAllowed(null); setInfo(null); } }
+    finally { lock.current = false; if (valid()) setBusy(false); }
+  }
+
+  if (!eligible || (permissionOnly && !recipient)) return null;
   const t = labels[locale] ?? labels.vi;
   const controls = <div className="mt-3 space-y-2">
-    <button type="button" disabled={busy} className="rounded-lg border border-line px-3 py-2 text-xs font-semibold disabled:opacity-50" onClick={() => void request()}>{words.read}</button>
-    {recipient && allowed !== null && <div className="space-y-1">
-      <p className="text-xs text-ink-2">{payerName}: {words.consent}</p>
-      <button type="button" disabled={busy} className="rounded-lg border border-line px-3 py-2 text-xs font-semibold disabled:opacity-50" onClick={() => { if (allowed || window.confirm(words.consent)) void request(!allowed); }}>{allowed ? words.revoke : words.grant}</button>
+    <button type="button" disabled={busy} aria-expanded={expanded}
+      className="flex w-full items-center gap-2 rounded-xl border border-blue-500/15 bg-blue-500/[0.04] px-3 py-2.5 text-left text-xs font-semibold text-blue-700 disabled:opacity-50 dark:bg-blue-400/[0.06] dark:text-blue-300"
+      onClick={() => expanded ? closeDetails() : void request()}>
+      <QrCode size={16} className="shrink-0" />
+      <span className="min-w-0 flex-1">{permissionOnly ? ui.manage : expanded ? ui.hide : words.read}</span>
+      {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+    </button>
+    {expanded && recipient && allowed !== null && <div className="rounded-xl border border-line p-3">
+      <div className="flex items-center gap-2">
+        <ShieldCheck size={17} className="shrink-0 text-blue-500" />
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-ink">{payerName}</p>
+          <p className="text-[11px] text-ink-3">{allowed ? ui.on : ui.off}</p>
+        </div>
+        {(!permissionOnly || allowed) && <button type="button" aria-pressed={allowed} disabled={busy}
+          className="shrink-0 rounded-lg border border-line px-2.5 py-2 text-xs font-semibold disabled:opacity-50"
+          onClick={() => allowed ? void changePermission(false) : setConfirmGrant(true)}>{allowed ? words.revoke : words.grant}</button>}
+      </div>
     </div>}
     {failed && <p role="alert" className="text-xs text-danger">{words.error}</p>}
+    {confirmGrant && <dialog ref={dialog} aria-label={ui.title}
+      onCancel={event => { event.preventDefault(); setConfirmGrant(false); }}
+      className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-black/60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+      <h3 className="text-base font-bold">{ui.title}</h3>
+      <p className="mt-2 text-sm leading-5 text-slate-600 dark:text-slate-300">{payerName}: {words.consent}</p>
+      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{ui.only}</p>
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <button type="button" autoFocus className="rounded-xl border border-line px-3 py-2.5 text-sm font-semibold" onClick={() => setConfirmGrant(false)}>{ui.cancel}</button>
+        <button type="button" className="rounded-xl bg-blue-600 px-3 py-2.5 text-sm font-semibold text-white" onClick={() => void changePermission(true)}>{ui.allow}</button>
+      </div>
+    </dialog>}
   </div>;
-  if (!info) return controls;
+  if (!expanded || permissionOnly || !info) return controls;
 
   const bank = readText(info.bank_name);
   const account = readText(info.account_number);
@@ -199,23 +271,15 @@ export function SecurePaymentDetails({
       : customQR;
 
   return (
-    <>{controls}<details className="mt-3 rounded-xl border border-blue-500/15 bg-blue-500/[0.04] dark:bg-blue-400/[0.06]">
-      <summary className="flex cursor-pointer items-center gap-2 p-3 text-sm font-semibold text-blue-700 dark:text-blue-300">
-        <QrCode size={17} />
-        {t.details}
-      </summary>
-
-      <div className="space-y-3 border-t border-blue-500/10 p-3">
+    <>{controls}<div className="mt-3 space-y-3 rounded-xl border border-blue-500/15 bg-blue-500/[0.04] p-3 dark:bg-blue-400/[0.06]">
         {image && (
           <div className="flex justify-center">
             <div className="rounded-xl bg-white p-3">
-              <img
-                src={image}
-                alt="Payment QR"
-                className="h-48 w-48 object-contain"
-                loading="lazy"
-                referrerPolicy="no-referrer"
-              />
+              {isRub && isPrivatePaymentQrReference(image) ? (
+                <PrivatePaymentQrImage reference={image} ownerId={receiverUserId} billId={billId} transferKey={transferKey} revisionToken={revisionToken} alt="Payment QR" className="h-48 w-48 object-contain" />
+              ) : (
+                <img src={image} alt="Payment QR" className="h-48 w-48 object-contain" loading="lazy" referrerPolicy="no-referrer" />
+              )}
             </div>
           </div>
         )}
@@ -273,7 +337,6 @@ export function SecurePaymentDetails({
         <p className="text-xs text-slate-500 dark:text-slate-400">
           {t.check}
         </p>
-      </div>
-    </details></>
+    </div></>
   );
 }

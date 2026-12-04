@@ -1,18 +1,46 @@
 import { supabase } from './supabase';
 import { bounded } from '../store/saveQueue';
 import { captureIdentitySession } from './accountIdentity';
+import { paymentV2Preview, paymentV2Actions } from './paymentReviewV2';
+import { ReadFlight } from './readFlight';
 
-async function call(name: string, args: Record<string, unknown>): Promise<unknown> {
+const permissionReads = new ReadFlight<unknown>();
+const permissionWrites = new Set<string>();
+function versioned(name: string, revisionToken?: string) {
+  if (paymentV2Preview) {
+    if (!paymentV2Actions || !revisionToken) throw new Error('Payment actions unavailable');
+    return { name: `${name}_v2`, args: { p_revision_token: revisionToken } };
+  }
+  if (revisionToken) throw new Error('Payment version mismatch');
+  return { name, args: {} };
+}
+async function call(name: string, args: Record<string, unknown>, revisionToken?: string, write = false): Promise<unknown> {
   const session = captureIdentitySession();
   if (!session.owner || !supabase) throw new Error('Authentication required');
-  const { data, error } = await bounded(supabase.rpc(name, args));
-  if (!session.current()) throw new Error('Payment session changed');
-  if (error) throw error;
-  return data;
+  const client = supabase;
+  const rpc = versioned(name, revisionToken);
+  const payload = { ...args, ...rpc.args };
+  const key = JSON.stringify([session.owner, args.p_bill_id, args.p_payer_user_id]);
+  if (write && permissionWrites.has(key)) throw new Error('Payment permission update in progress');
+  if (write) permissionWrites.add(key);
+  try {
+    const request = () => client.rpc(rpc.name, payload);
+    const run = async () => {
+      if (!session.current()) throw new Error('Payment session changed');
+      const { data, error } = write ? await request() : await bounded(request());
+      if (error || !session.current()) throw new Error('Payment request failed');
+      return data;
+    };
+    const result = name === 'fairshare_get_payment_permissions'
+      ? await permissionReads.run(JSON.stringify([session.owner, session.epoch, rpc.name, payload]), run)
+      : await run();
+    if (!session.current()) throw new Error('Payment session changed');
+    return result;
+  } finally { if (write) permissionWrites.delete(key); }
 }
 
-export async function readPaymentDetails(billId: string, transferKey: string): Promise<Record<string, string> | null> {
-  const data = await call('fairshare_get_payment_details', { p_bill_id: billId, p_transfer_key: transferKey });
+export async function readPaymentDetails(billId: string, transferKey: string, revisionToken?: string): Promise<Record<string, string> | null> {
+  const data = await call('fairshare_get_payment_details', { p_bill_id: billId, p_transfer_key: transferKey }, revisionToken);
   if (data === null) return null;
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid payment details');
   const source = data as Record<string, unknown>;
@@ -24,13 +52,13 @@ export async function readPaymentDetails(billId: string, transferKey: string): P
   return result;
 }
 
-export async function readPaymentPermissions(billId: string): Promise<string[]> {
-  const data = await call('fairshare_get_payment_permissions', { p_bill_id: billId });
+export async function readPaymentPermissions(billId: string, revisionToken?: string): Promise<string[]> {
+  const data = await call('fairshare_get_payment_permissions', { p_bill_id: billId }, revisionToken);
   if (!Array.isArray(data)) throw new Error('Invalid payment permissions');
   return data.flatMap(row => row && typeof row.payer_user_id === 'string' ? [row.payer_user_id] : []);
 }
 
-export async function setPaymentPermission(billId: string, payerUserId: string, allowed: boolean): Promise<void> {
-  const data = await call('fairshare_set_payment_permission', { p_bill_id: billId, p_payer_user_id: payerUserId, p_allowed: allowed });
+export async function setPaymentPermission(billId: string, payerUserId: string, allowed: boolean, revisionToken?: string): Promise<void> {
+  const data = await call('fairshare_set_payment_permission', { p_bill_id: billId, p_payer_user_id: payerUserId, p_allowed: allowed }, revisionToken, true);
   if (data !== allowed) throw new Error('Unexpected permission result');
 }

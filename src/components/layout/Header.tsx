@@ -28,6 +28,7 @@ import { supabase } from '../../lib/supabase';
 import { Avatar } from '../ui/Avatar';
 import { SINGLE_BILL_COPY } from '../singleBill/singleBillCopy';
 import { FairShareBrandMark } from '../ui/FairShareBrandMark';
+import './HeaderBrand.css';
 
 export type ActivePage = 'home' | 'workspace' | 'history' | 'groups' | 'analytics' | 'profile';
 
@@ -358,8 +359,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
               <ArrowLeft className="h-[18px] w-[18px]" />
             </button>
           )}
-          <div className="app-header__brand-mobile" aria-label="FairShare">
-            <span className="app-sidebar__mark" aria-hidden="true"><FairShareBrandMark size={38} decorative /></span>
+          <div className="app-header__brand-mobile fairshare-header-brand" aria-label="FairShare">
+            <span className="fairshare-header-brand__mark" aria-hidden="true"><FairShareBrandMark size={32} decorative /></span>
             <span>FairShare</span>
           </div>
           <div className="app-header__page-heading">
