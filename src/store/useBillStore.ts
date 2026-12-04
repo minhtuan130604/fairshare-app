@@ -1016,17 +1016,23 @@ export const useBillStore = create<BillState>()(
           return { ...bill, members, ...(timelineMembers ? { timelineMembers } : {}) };
         };
         const updatedCurrentBill = currentBill ? syncBill(currentBill) : null;
-        const updatedHistory = history.map(syncBill);
+        const mappedHistory = history.map(syncBill);
+        const updatedHistory = mappedHistory.every((bill, index) => bill === history[index]) ? history : mappedHistory;
         const updatedDrafts = { ...workspaceDrafts };
         for (const mode of ['SINGLE', 'TIMELINE'] as const) {
           const draft = workspaceDrafts[mode];
           if (draft) updatedDrafts[mode] = syncBill(draft);
         }
-        const updatedGroups = savedGroups.map(group => ({
-          ...group,
-          members: group.members.map(member => member.userId === ownerId ? updateDisplay(member) : member),
-        }));
-        set({ currentBill: updatedCurrentBill, history: updatedHistory, workspaceDrafts: updatedDrafts, savedGroups: updatedGroups });
+        const mappedGroups = savedGroups.map(group => {
+          const members = group.members.map(member => member.userId === ownerId ? updateDisplay(member) : member);
+          return members.every((member, index) => member === group.members[index]) ? group : { ...group, members };
+        });
+        const updatedGroups = mappedGroups.every((group, index) => group === savedGroups[index]) ? savedGroups : mappedGroups;
+        const draftsChanged = updatedDrafts.SINGLE !== workspaceDrafts.SINGLE || updatedDrafts.TIMELINE !== workspaceDrafts.TIMELINE;
+        // Profile hydration often runs during the first History request. A no-op
+        // must not advance the causal revision or trigger persistence subscribers.
+        if (updatedCurrentBill === currentBill && updatedHistory === history && !draftsChanged && updatedGroups === savedGroups) return;
+        set({ currentBill: updatedCurrentBill, history: updatedHistory, workspaceDrafts: draftsChanged ? updatedDrafts : workspaceDrafts, savedGroups: updatedGroups });
         if (updatedCurrentBill && updatedCurrentBill !== currentBill) void get().saveBillToCloud(updatedCurrentBill);
       },
 
@@ -1807,6 +1813,7 @@ export const useBillStore = create<BillState>()(
 
         const now = Date.now();
         const hasHistory = get().history.length > 0;
+        const coldHistory = get().historyFetchState === 'idle' && !hasHistory && get().sharedBills.length === 0;
         if (isFetchingBills) return false;
         // Chỉ cooldown khi store đã có dữ liệu. State rỗng luôn phải được hydrate từ cloud.
         if (!force && hasHistory && now - lastFetchBillsTime < FETCH_BILLS_COOLDOWN_MS) return true;
@@ -1816,9 +1823,9 @@ export const useBillStore = create<BillState>()(
         // Không chặn thao tác Đồng bộ chủ động bởi khóa chống dội ngược.
         const session = saveSession;
         const generation = ++fetchGeneration;
-        const mutation = billMutationRevision;
-        const acknowledgement = billAcknowledgementRevision;
-        const navigation = loadGeneration;
+        let mutation = billMutationRevision;
+        let acknowledgement = billAcknowledgementRevision;
+        let navigation = loadGeneration;
         const valid = () => sessionValid(session, user.id) && generation === fetchGeneration;
         let fetchSucceeded = false;
         isFetchingBills = true;
@@ -1850,16 +1857,33 @@ export const useBillStore = create<BillState>()(
           // Fail closed: never fall back to unprojected received bill data.
           let myBillsData: any[];
           let sharedData: any[];
-          const { data: projected, error: projectionError } = await bounded(
-            supabase.rpc('fairshare_list_history_light')
-          );
-          if (!valid()) return false;
-          if (!projectionError && projected && typeof projected === 'object' &&
-              Array.isArray((projected as any).owned) && Array.isArray((projected as any).received)) {
+          for (let attempt = 0; ; attempt++) {
+            const { data: projected, error: projectionError } = await bounded(
+              supabase.rpc('fairshare_list_history_light')
+            );
+            if (!valid()) return false;
+            if (projectionError || !projected || typeof projected !== 'object' ||
+                !Array.isArray((projected as any).owned) || !Array.isArray((projected as any).received)) {
+              throw projectionError || new Error('Invalid history projection response');
+            }
+            if (mutation !== billMutationRevision || acknowledgement !== billAcknowledgementRevision) {
+              // Startup can create an empty workspace while the initial History
+              // read is pending. Discard that response, then read at most once
+              // more under a fresh guard. Never relax the guard for local edits.
+              const state = get();
+              const hasDirtyBills = [...dirtyBills.keys()].some(key => key.startsWith(user.id + ':'));
+              if (attempt === 0 && coldHistory && !hasDirtyBills && state.history.length === 0 && state.sharedBills.length === 0) {
+                mutation = billMutationRevision;
+                acknowledgement = billAcknowledgementRevision;
+                navigation = loadGeneration;
+                continue;
+              }
+              set({ historyFetchState: 'error', syncError: 'Cloud refresh conflicted with local changes; local data retained.' });
+              return false;
+            }
             myBillsData = (projected as any).owned;
             sharedData = (projected as any).received;
-          } else {
-            throw projectionError || new Error('Invalid history projection response');
+            break;
           }
 
           const myBills = normalizeHistoryBills((myBillsData || [])

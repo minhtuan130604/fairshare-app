@@ -138,6 +138,16 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
   const monthLabel = new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(new Date()).toUpperCase();
   const isLoadingHistory = historyFetchState === 'idle' || historyFetchState === 'loading';
   const isEmptyHistory = historyFetchState === 'success' && entries.length === 0;
+  const showEmptyError = historyFetchState === 'error' && entries.length === 0;
+  const errorCopy = {
+    vi: { conflict: 'Dữ liệu trên thiết bị được giữ nguyên. Hãy thử đồng bộ lại.', failed: 'Không thể tải lịch sử hóa đơn. Vui lòng thử lại.' },
+    en: { conflict: 'Local data is retained. Please try syncing again.', failed: 'Could not load bill history. Please try again.' },
+    ru: { conflict: 'Локальные данные сохранены. Повторите синхронизацию.', failed: 'Не удалось загрузить историю. Попробуйте ещё раз.' },
+    zh: { conflict: '本地数据已保留，请重新同步。', failed: '无法加载账单历史，请重试。' },
+  }[locale];
+  const historyConflict = syncError === 'Cloud refresh conflicted with local changes; local data retained.' ||
+    syncError === 'Cloud refresh conflicted with unsaved local changes; local data retained.';
+  const displayedError = historyConflict ? errorCopy.conflict : historyFetchState === 'error' ? errorCopy.failed : syncError;
   const startBill = () => { initializeNewBill(); onOpenBill(); };
   const doSync = async () => {
     if (!user || syncingNow || isSyncing) return;
@@ -160,17 +170,17 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
           <button type="button" className="fs-history__sync" onClick={() => void doSync()} disabled={!user || isSyncing || syncingNow} title={copy.sync} aria-label={copy.sync}>{isSyncing || syncingNow ? <Loader2 className="fs-history__spin" size={18}/> : <Cloud size={18}/>}</button>
         </div>
       </div>
-      {syncError && <div role="alert" className="fs-history__error flex items-center justify-between gap-3">
-        <span>{syncError}</span>
+      {displayedError && !showEmptyError && <div role="alert" className="fs-history__error flex items-center justify-between gap-3">
+        <span>{displayedError}</span>
         {historyFetchState === 'error' && <button type="button" onClick={() => void fetchUserBills(true)}>{copy.retry}</button>}
       </div>}
       {isLoadingHistory ? (
         <div className="fs-history__empty-layout" aria-live="polite">
           <div className="fs-history__empty-card"><Loader2 className="fs-history__spin" size={42} /><h2>{copy.sync}…</h2></div>
         </div>
-      ) : historyFetchState === 'error' && entries.length === 0 ? (
+      ) : showEmptyError ? (
         <div className="fs-history__empty-layout">
-          <div className="fs-history__empty-card"><h2>{copy.sync}</h2><p role="alert">{syncError || copy.retry}</p><button type="button" onClick={() => void fetchUserBills(true)}>{copy.retry}</button></div>
+          <div className="fs-history__empty-card"><h2>{copy.sync}</h2><p role="alert">{displayedError || errorCopy.failed}</p><button type="button" onClick={() => void fetchUserBills(true)}>{copy.retry}</button></div>
         </div>
       ) : isEmptyHistory ? (
         <div className="fs-history__empty-layout">

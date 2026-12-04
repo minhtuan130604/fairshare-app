@@ -879,3 +879,77 @@ describe('P4 stable member identity', () => {
     expect(useBillStore.getState().currentBill).toBe(original);
   });
 });
+
+describe('P4 History R2 startup reliability', () => {
+  it('discards a cold read invalidated by empty workspace initialization and retries once', async () => {
+    const first = deferred<CloudReply>(); const second = deferred<CloudReply>();
+    cloud.history.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const fetching = useBillStore.getState().fetchUserBills(true);
+    useBillStore.getState().initializeNewBill();
+    const blank = useBillStore.getState().currentBill;
+    first.resolve(historyReply([{ id: 'stale', data: baselineBill({ id: 'stale' }) }]));
+    await advance(0);
+    expect(cloud.history).toHaveBeenCalledTimes(2);
+    expect(useBillStore.getState().history).toEqual([]);
+    expect(useBillStore.getState().historyFetchState).toBe('loading');
+    expect(useBillStore.getState().syncError).toBeNull();
+    second.resolve(historyReply([{ id: 'fresh', data: baselineBill({ id: 'fresh' }) }]));
+    expect(await fetching).toBe(true);
+    expect(useBillStore.getState().history.map(bill => bill.id)).toEqual(['fresh']);
+    expect(useBillStore.getState().currentBill).toBe(blank);
+    expect(useBillStore.getState().historyFetchState).toBe('success');
+    expect(cloud.upsert).not.toHaveBeenCalled();
+  });
+
+  it('stops after the single retry if another causal conflict occurs', async () => {
+    const first = deferred<CloudReply>(); const second = deferred<CloudReply>();
+    cloud.history.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const fetching = useBillStore.getState().fetchUserBills(true);
+    useBillStore.getState().initializeNewBill();
+    first.resolve(historyReply()); await advance(0);
+    useBillStore.getState().initializeNewBill();
+    const latest = useBillStore.getState().currentBill;
+    second.resolve(historyReply([{ id: 'stale', data: baselineBill({ id: 'stale' }) }]));
+    expect(await fetching).toBe(false);
+    expect(cloud.history).toHaveBeenCalledTimes(2);
+    expect(useBillStore.getState().currentBill).toBe(latest);
+    expect(useBillStore.getState().history).toEqual([]);
+    expect(useBillStore.getState().historyFetchState).toBe('error');
+  });
+
+  it('rejects a cold retry response after a session reset', async () => {
+    const first = deferred<CloudReply>(); const second = deferred<CloudReply>();
+    cloud.history.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const fetching = useBillStore.getState().fetchUserBills(true);
+    useBillStore.getState().initializeNewBill();
+    first.resolve(historyReply()); await advance(0);
+    expect(cloud.history).toHaveBeenCalledTimes(2);
+    useBillStore.getState().resetSessionState(); useAuthStore.setState({ user: null });
+    second.resolve(historyReply([{ id: 'old-account', data: baselineBill({ id: 'old-account' }) }]));
+    expect(await fetching).toBe(false);
+    expect(useBillStore.getState().history).toEqual([]);
+    expect(useBillStore.getState().historyFetchState).toBe('idle');
+  });
+
+  it('does not invalidate a pending history read for unchanged profile data', async () => {
+    const read = deferred<CloudReply>(); cloud.history.mockReturnValueOnce(read.promise);
+    const previous = useBillStore.getState();
+    const fetching = previous.fetchUserBills(true);
+    useBillStore.getState().syncProfileToMember();
+    expect(useBillStore.getState().history).toBe(previous.history);
+    expect(useBillStore.getState().savedGroups).toBe(previous.savedGroups);
+    expect(useBillStore.getState().workspaceDrafts).toBe(previous.workspaceDrafts);
+    read.resolve(historyReply([{ id: 'fresh', data: baselineBill({ id: 'fresh' }) }]));
+    expect(await fetching).toBe(true);
+    expect(cloud.history).toHaveBeenCalledTimes(1);
+    expect(useBillStore.getState().syncError).toBeNull();
+  });
+
+  it('shows a single alert when the history read fails with an empty list', async () => {
+    useBillStore.setState({ historyFetchState: 'error', syncError: 'Cloud refresh conflicted with local changes; local data retained.' });
+    host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+    await act(async () => root!.render(<HistoryPage onBack={() => {}} onOpenBill={() => {}} />));
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(host.textContent).not.toContain('Cloud refresh conflicted with local changes; local data retained.');
+  });
+});
