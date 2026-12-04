@@ -37,6 +37,8 @@ export function GroupBillsOverview({ onNewBill }: { onNewBill?: () => void } = {
     return () => query.removeEventListener('change', update);
   }, []);
   if (!currentBill || currentBill.mode !== 'TIMELINE') return null;
+  // TimelineExpenseList owns the read-only versioned preview; do not render legacy editors/totals.
+  if ('calculationVersion' in currentBill && currentBill.calculationVersion !== undefined) return null;
   const labels = COPY[locale];
   const readOnly = isBillReadOnly(currentBill, user?.id);
   const members = [...(currentBill.members || []), ...(currentBill.timelineMembers || [])]

@@ -1,3 +1,5 @@
+import { buildFinancialViewModel } from '../../utils/financialViewModel';
+import { VersionedBillPreview } from '../singleBill/VersionedBillPreview';
 import { useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { isBillReadOnly } from '../../types/bill';
@@ -12,6 +14,16 @@ export function LiveReceiptCard() {
   const { locale } = useLocale();
 
   if (!currentBill) return null;
+
+  // Versioned documents are preview-only until server parity and lifecycle gates pass.
+  if ('calculationVersion' in currentBill && currentBill.calculationVersion !== undefined) {
+    const view = buildFinancialViewModel(currentBill);
+    if (view.kind === 'v2' || view.kind === 'invalid') {
+      return <VersionedBillPreview bill={currentBill} view={view} locale={locale} />;
+    }
+    return null;
+  }
+
 
   const members = [
     ...(Array.isArray(currentBill.members) ? currentBill.members : []),

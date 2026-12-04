@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { CALCULATION_VERSION_V2 } from '../../utils/financialEngineV2';
+import { formatMinorUnits } from '../../utils/financialMoney';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -139,4 +141,42 @@ it.each<Locale>(['vi', 'en', 'ru', 'zh'])('localizes summaries, controls and RUB
   expect(firstRow().textContent).toContain(formatCurrency(1975308642, 'VND', locale));
   state.currentBill!.currency = 'RUB'; render();
   expect(firstRow().textContent).toContain(formatCurrency(1975308642, 'RUB', locale));
+});
+
+function versionedTimeline(version: unknown = CALCULATION_VERSION_V2) {
+  const bill = state.currentBill!;
+  Object.assign(bill, { calculationVersion: version, taxBase: 'SUBTOTAL' });
+  bill.currency = 'RUB';
+  bill.expenses = [{ ...bill.expenses![0], participantIds: ['m0', 'm1'],
+    taxPercent: 0, tipPercent: 0, items: [{ id: 'small', name: 'Small', price: 0.02,
+      quantity: 1, assignedMemberIds: ['m0', 'm1'] }] }];
+}
+
+it('renders versioned timeline with an exact one-kopeck transfer and no legacy editor', () => {
+  versionedTimeline(); render();
+  expect(host.querySelector('[data-financial-amount="total"]')?.textContent).toBe(formatMinorUnits(2n, 'RUB', 'en'));
+  expect(host.querySelector('[data-calculated-transfer]')?.textContent).toContain(formatMinorUnits(1n, 'RUB', 'en'));
+  expect(expenseHeaders()).toHaveLength(0);
+  expect(host.querySelectorAll('button')).toHaveLength(0);
+  expect(state.updateExpenseItem).not.toHaveBeenCalled();
+});
+
+it('withholds incomplete versioned timeline transfers rather than showing settled', () => {
+  versionedTimeline(); firstItem().assignedMemberIds = []; render();
+  expect(host.querySelector('[data-financial-incomplete]')).not.toBeNull();
+  expect(host.querySelector('[data-calculated-transfer]')).toBeNull();
+  expect(host.textContent).not.toContain('No transfers required');
+  expect(expenseHeaders()).toHaveLength(0);
+});
+
+it('fails closed on an unsupported version and restores legacy editors after switching documents', () => {
+  versionedTimeline('future'); render();
+  expect(host.textContent).toContain('Unsupported version');
+  expect(expenseHeaders()).toHaveLength(0);
+  const next = { ...state.currentBill!, id: 'legacy' } as BillSession & { calculationVersion?: unknown };
+  delete next.calculationVersion;
+  state.currentBill = next; render();
+  expect(expenseHeaders()).toHaveLength(1);
+  openFirstExpense(); click(firstRow().querySelector('.timeline-item-summary'));
+  expect(firstRow().querySelector('.timeline-item-footer button')).not.toBeNull();
 });

@@ -1,3 +1,5 @@
+import { buildFinancialViewModel } from '../../utils/financialViewModel';
+import { VersionedBillPreview } from '../singleBill/VersionedBillPreview';
 import { AlertCircle, Pencil, Check, ChevronDown, Clock3, Plus, ScanLine, Trash2, Users, Tag } from 'lucide-react';
 import { useId, useState, useRef, useEffect, type FormEvent } from 'react';
 import { useBillStore } from '../../store/useBillStore';
@@ -684,6 +686,16 @@ export function TimelineExpenseList() {
   const { user } = useAuthStore();
   const { locale } = useLocale();
   if (!currentBill) return null;
+
+  // Versioned documents are preview-only until server parity and lifecycle gates pass.
+  if ('calculationVersion' in currentBill && currentBill.calculationVersion !== undefined) {
+    const view = buildFinancialViewModel(currentBill);
+    if (view.kind === 'v2' || view.kind === 'invalid') {
+      return <VersionedBillPreview bill={currentBill} view={view} locale={locale} />;
+    }
+    return null;
+  }
+
 
   const expenses = Array.isArray(currentBill.expenses) ? currentBill.expenses : [];
   const isReadOnly = isBillReadOnly(currentBill, user?.id);
