@@ -43,6 +43,7 @@ export interface BillExpense {
   items: ExpenseItem[];
   taxPercent: number;
   tipPercent: number;
+  taxBase?: unknown; // Runtime policy is validated by the financial adapter.
   notes?: string;
   category?: string;
 }
@@ -112,6 +113,8 @@ export interface BillSession {
   splitMode: 'EQUAL' | 'ITEMIZED';
   mode?: BillMode;
   expenses?: BillExpense[];
+  calculationVersion?: unknown; // Preserve unsupported versions for fail-closed routing.
+  taxBase?: unknown;
   category?: BillCategory; // <-- Thêm trường danh mục
   user_id?: string;
   isSharedBill?: boolean;

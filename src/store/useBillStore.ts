@@ -9,6 +9,7 @@ import { copyMemberForNewSnapshot } from '../utils/paymentSnapshots';
 import { readDefaultCurrency } from '../utils/currencyPreference';
 import { rememberLocalBillWrite } from '../utils/realtimeBillSnapshot';
 import { calculateBillTotals } from '../utils/calculations';
+import { isVersionedBill, financialSaveRevision } from '../utils/billFinancialLifecycle';
 
 import { useProfileStore } from './useProfileStore';
 import { findTimelineAssignmentIssues, repairTimelineAssignments as applyTimelineRepair } from '../utils/timelineAssignmentRepair';
@@ -25,11 +26,7 @@ export type BillSaveState = Omit<BillSaveResult, 'status'> & {
   status: BillSaveResult['status'] | 'queued' | 'saving';
 };
 export type HistoryFetchState = 'idle' | 'loading' | 'success' | 'error';
-export const billSaveRevision = (bill: BillSession) => JSON.stringify({
-  ...bill, currency: bill.currency || 'VND',
-  mode: bill.expenses?.length ? 'TIMELINE' : (bill.mode || 'SINGLE'),
-  expenses: Array.isArray(bill.expenses) ? bill.expenses : [],
-});
+export const billSaveRevision = financialSaveRevision;
 
 export type BillPersistenceOwner =
   | { kind: 'account'; id: string }
@@ -152,7 +149,7 @@ const matchesSelfIdentity = (member: Member, ownerId?: string): boolean => {
 };
 
 const canSyncOwnedBill = (bill: BillSession, ownerId?: string): boolean =>
-  !bill.isSharedBill && (!bill.user_id || bill.user_id === ownerId) &&
+  !isVersionedBill(bill) && !bill.isSharedBill && (!bill.user_id || bill.user_id === ownerId) &&
   !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection;
 
 // Refuse ambiguous identities instead of silently merging financial members.
@@ -202,6 +199,7 @@ const createEmptyBill = (mode: BillMode = 'SINGLE'): BillSession => ({
 });
 
 const isValidHistoryBill = (bill: BillSession): boolean => {
+  if (isVersionedBill(bill)) return Boolean(bill.id);
   const normalizedTitle = bill.title?.trim().toLowerCase();
   const hasTitle = Boolean(normalizedTitle && normalizedTitle !== 'hóa đơn' && normalizedTitle !== 'hoa don');
   const hasValidTotal = createBillSummary(bill).total > 0;
@@ -524,6 +522,7 @@ export function applyInactiveOwnedBillRealtime(event: unknown, ownerId: string):
       ? document.title : (typeof data.title === 'string' ? data.title : 'Hóa đơn'),
     date: typeof document.date === 'string' ? document.date :
       (typeof data.created_at === 'string' ? data.created_at : prior.date),
+    ...(isVersionedBill(document) ? {} : {
     currency: (document.currency || (data.summary && typeof data.summary === 'object'
       ? (data.summary as Record<string, unknown>).currency : undefined) || 'VND') as BillSession['currency'],
     mode: Array.isArray(document.expenses) && document.expenses.length > 0
@@ -532,6 +531,7 @@ export function applyInactiveOwnedBillRealtime(event: unknown, ownerId: string):
     expenses: Array.isArray(document.expenses) ? document.expenses as BillSession['expenses'] : [],
     members: document.members as BillSession['members'],
     timelineMembers: Array.isArray(document.timelineMembers) ? document.timelineMembers as BillSession['timelineMembers'] : [],
+    }),
     transfer_confirmations: data.transfer_confirmations as BillSession['transfer_confirmations'],
     settled_transfers: data.settled_transfers as BillSession['settled_transfers'],
     isSharedBill: false,
@@ -732,7 +732,7 @@ export const useBillStore = create<BillState>()(
 
       updateBillCategory: (category: BillCategory) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const updatedBill = { ...currentBill, category };
         set((state) => ({
           currentBill: updatedBill,
@@ -749,7 +749,7 @@ export const useBillStore = create<BillState>()(
         const { currentBill, persistenceOwner, persistenceHydration } = get();
         if (useAuthStore.getState().user || persistenceHydration !== 'ready' ||
             persistenceOwner?.kind !== 'guest' || !currentBill ||
-            currentBill.user_id || currentBill.isSharedBill || !transferKey) return;
+            isVersionedBill(currentBill) || currentBill.user_id || currentBill.isSharedBill || !transferKey) return;
         set((state) => {
           if (!state.currentBill) return state;
           const currentSettled = Array.isArray(state.currentBill.settled_transfers)
@@ -777,7 +777,7 @@ export const useBillStore = create<BillState>()(
         const { currentBill, persistenceOwner, persistenceHydration } = get();
         if (useAuthStore.getState().user || persistenceHydration !== 'ready' ||
             persistenceOwner?.kind !== 'guest' || !currentBill ||
-            currentBill.user_id || currentBill.isSharedBill || !transferKey) return;
+            isVersionedBill(currentBill) || currentBill.user_id || currentBill.isSharedBill || !transferKey) return;
 
         const current = currentBill.transfer_confirmations?.[transferKey] ?? {
           payerConfirmed: false,
@@ -1004,7 +1004,7 @@ export const useBillStore = create<BillState>()(
 
       setBillMode: (mode: BillMode) => {
         const { currentBill } = get();
-        if (!currentBill || isBillReadOnly(currentBill, useAuthStore.getState().user?.id)) return;
+        if (!currentBill || isVersionedBill(currentBill) || isBillReadOnly(currentBill, useAuthStore.getState().user?.id)) return;
         // Existing timeline legs cannot be hidden by switching to SINGLE.
         if (mode === 'SINGLE' && Array.isArray(currentBill.expenses) && currentBill.expenses.length > 0) return;
 
@@ -1052,7 +1052,7 @@ export const useBillStore = create<BillState>()(
 
       addExpense: (expense?: Partial<BillExpense>) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const members = [
           ...(Array.isArray(currentBill.members) ? currentBill.members : []),
           ...(Array.isArray(currentBill.timelineMembers) ? currentBill.timelineMembers : []),
@@ -1114,7 +1114,7 @@ export const useBillStore = create<BillState>()(
             !persistenceOwnerMatches(get().persistenceOwner, userId) || !allowPersistenceWrites) {
           return { status: 'error', error: 'Local persistence owner is not ready.' };
         }
-        const mode: BillMode = modeOverride || (previous?.mode === 'TIMELINE' || previous?.expenses?.length ? 'TIMELINE' : 'SINGLE');
+        const mode: BillMode = modeOverride || (previous?.mode === 'TIMELINE' || (!isVersionedBill(previous) && previous?.expenses?.length) ? 'TIMELINE' : 'SINGLE');
         // Switching the visible workspace must NOT wait for a network roundtrip.
         // Save the outgoing snapshot to local History in the same synchronous state commit.
         // The existing per-bill cloud queue then persists this exact snapshot independently.
@@ -1141,7 +1141,7 @@ export const useBillStore = create<BillState>()(
           return { status: 'error', error: 'Local persistence owner is not ready.' };
         }
         if (!previous || previous.isSharedBill || (previous.user_id && previous.user_id !== owner) || isBillReadOnly(previous, owner)) return { status: 'cancelled' };
-        const previousMode: BillMode = previous.mode === 'TIMELINE' || previous.expenses?.length ? 'TIMELINE' : 'SINGLE';
+        const previousMode: BillMode = previous.mode === 'TIMELINE' || (!isVersionedBill(previous) && previous.expenses?.length) ? 'TIMELINE' : 'SINGLE';
         if (previousMode === mode) return { status: 'skipped', billId: previous.id };
         // Switch immediately. The outgoing revision is preserved in local History
         // in the SAME state commit; the existing dirtyBills subscriber queues the
@@ -1150,7 +1150,7 @@ export const useBillStore = create<BillState>()(
         // Two independent workspaces: never mutate or hide a bill's Timeline expenses.
         const draft = get().workspaceDrafts[mode];
         const target = draft && !draft.isSharedBill && draft.user_id === owner &&
-          (draft.mode === 'TIMELINE' || draft.expenses?.length ? 'TIMELINE' : 'SINGLE') === mode
+          (draft.mode === 'TIMELINE' || (!isVersionedBill(draft) && draft.expenses?.length) ? 'TIMELINE' : 'SINGLE') === mode
           ? draft : null;
         const me = getCurrentUserMember();
         const next: BillSession = target || { ...createEmptyBill(mode), members: [me], paidByMemberId: me.id };
@@ -1177,7 +1177,7 @@ export const useBillStore = create<BillState>()(
 
       updateBillTitle: (title: string) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const updatedBill = { ...currentBill, title };
         set((state) => ({ currentBill: updatedBill, history: withBillInHistory(state, updatedBill) }));
         void get().saveBillToCloud(updatedBill);
@@ -1185,7 +1185,7 @@ export const useBillStore = create<BillState>()(
 
       updateCurrency: (currency: CurrencyCode) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const updatedBill = { ...currentBill, currency };
         set((state) => ({ currentBill: updatedBill, history: withBillInHistory(state, updatedBill) }));
         void get().saveBillToCloud(updatedBill);
@@ -1193,7 +1193,7 @@ export const useBillStore = create<BillState>()(
 
       updatePayer: (memberId: string) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const user = useAuthStore.getState().user;
         // Changing the payer must not copy banking information into the bill.
         const updatedBill = {
@@ -1208,7 +1208,7 @@ export const useBillStore = create<BillState>()(
 
       updateTax: (percent: number) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const updatedBill = { ...currentBill, taxPercent: percent };
         set((state) => ({ currentBill: updatedBill, history: withBillInHistory(state, updatedBill) }));
         void get().saveBillToCloud(updatedBill);
@@ -1216,7 +1216,7 @@ export const useBillStore = create<BillState>()(
 
       updateTip: (percent: number) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const updatedBill = { ...currentBill, tipPercent: percent };
         set((state) => ({ currentBill: updatedBill, history: withBillInHistory(state, updatedBill) }));
         void get().saveBillToCloud(updatedBill);
@@ -1227,7 +1227,7 @@ export const useBillStore = create<BillState>()(
       
       updateExpense: (expenseId: string, updates: Partial<BillExpense>) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const expenses = Array.isArray(currentBill.expenses) ? currentBill.expenses : [];
         const updatedBill = {
           ...currentBill,
@@ -1241,7 +1241,7 @@ export const useBillStore = create<BillState>()(
 
       removeExpense: (expenseId: string) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const expenses = (Array.isArray(currentBill.expenses) ? currentBill.expenses : []).filter(
           (expense) => expense.id !== expenseId
         );
@@ -1252,7 +1252,7 @@ export const useBillStore = create<BillState>()(
 
       clearAllExpenses: () => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const updatedBill = { ...currentBill, expenses: [] };
         set((state) => ({ currentBill: updatedBill, history: withBillInHistory(state, updatedBill) }));
         void get().saveBillToCloud(updatedBill);
@@ -1260,7 +1260,7 @@ export const useBillStore = create<BillState>()(
 
       addItemToExpense: (expenseId: string, item: Omit<ExpenseItem, 'id'>) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const expenses = Array.isArray(currentBill.expenses) ? currentBill.expenses : [];
         const updatedBill = {
           ...currentBill,
@@ -1279,7 +1279,7 @@ export const useBillStore = create<BillState>()(
 
       updateExpenseItem: (expenseId: string, itemId: string, updates: Partial<ExpenseItem>) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const expenses = Array.isArray(currentBill.expenses) ? currentBill.expenses : [];
         const updatedBill = {
           ...currentBill,
@@ -1301,7 +1301,7 @@ export const useBillStore = create<BillState>()(
       repairTimelineAssignments: (selectedMemberIds: string[]) => {
         const { currentBill } = get();
         const accountId = useAuthStore.getState().user?.id;
-        if (!currentBill || currentBill.mode !== 'TIMELINE' || currentBill.isSharedBill || isBillReadOnly(currentBill, accountId)) return false;
+        if (!currentBill || isVersionedBill(currentBill) || currentBill.mode !== 'TIMELINE' || currentBill.isSharedBill || isBillReadOnly(currentBill, accountId)) return false;
         // Reported/confirmed transfers use keys derived from old allocations.
         // Never silently invalidate them during a repair.
         if ((currentBill.settled_transfers || []).length > 0 ||
@@ -1316,7 +1316,7 @@ export const useBillStore = create<BillState>()(
 
       removeExpenseItem: (expenseId: string, itemId: string) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const expenses = Array.isArray(currentBill.expenses) ? currentBill.expenses : [];
         const updatedBill = {
           ...currentBill,
@@ -1335,7 +1335,7 @@ export const useBillStore = create<BillState>()(
 
       addMember: (name: string) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const safeMembers = Array.isArray(currentBill.members) ? currentBill.members : [];
         const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
         const proposed = name.trim();
@@ -1376,7 +1376,7 @@ export const useBillStore = create<BillState>()(
 
       removeMember: (memberId: string) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const me = getCurrentUserMember();
         if (memberId === me.id || memberId === USER_SELF_ID ||
             currentBill.members.some(member => member.id === memberId && member.userId === me.userId && me.userId)) return;
@@ -1464,7 +1464,7 @@ export const useBillStore = create<BillState>()(
 
       applyGroupToBill: (groupId: string) => {
         const { currentBill, savedGroups } = get();
-        if (!currentBill || currentBill.isSharedBill) return;
+        if (!currentBill || isVersionedBill(currentBill) || currentBill.isSharedBill) return;
         const group = savedGroups.find((g) => g.id === groupId);
         if (!group || !Array.isArray(group.members) || group.members.length === 0) return;
         const user = useAuthStore.getState().user;
@@ -1554,7 +1554,7 @@ export const useBillStore = create<BillState>()(
 
       addItem: (item: Omit<ExpenseItem, 'id'>) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
         const newItem: ExpenseItem = {
           ...item,
@@ -1570,7 +1570,7 @@ export const useBillStore = create<BillState>()(
 
       updateItem: (itemId: string, updates: Partial<ExpenseItem>) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
         const updatedBill = {
           ...currentBill,
@@ -1584,7 +1584,7 @@ export const useBillStore = create<BillState>()(
 
       removeItem: (itemId: string) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
         const updatedBill = {
           ...currentBill,
@@ -1596,7 +1596,7 @@ export const useBillStore = create<BillState>()(
 
       clearAllItems: () => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const updatedBill = {
           ...currentBill,
           items: [],
@@ -1607,7 +1607,7 @@ export const useBillStore = create<BillState>()(
 
       toggleMemberOnItem: (itemId: string, memberId: string) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
         const updatedBill = {
           ...currentBill,
@@ -1629,7 +1629,7 @@ export const useBillStore = create<BillState>()(
 
       assignAllMembersToItem: (itemId: string) => {
         const { currentBill } = get();
-        if (!currentBill) return;
+        if (!currentBill || isVersionedBill(currentBill)) return;
         const safeItems = Array.isArray(currentBill.items) ? currentBill.items : [];
         const safeMembers = Array.isArray(currentBill.members) ? currentBill.members : [];
         const updatedBill = {
@@ -1690,10 +1690,12 @@ export const useBillStore = create<BillState>()(
               ...bill,
               user_id: ownerId,
               isSharedBill: isOwnedBill ? false : Boolean(bill.isSharedBill && ownerId && userId && ownerId !== userId),
+              ...(isVersionedBill(bill) ? {} : {
               mode: (bill.expenses && bill.expenses.length > 0) ? 'TIMELINE' : (bill.mode || 'SINGLE'),
               expenses: Array.isArray(bill.expenses) ? bill.expenses : [],
               items: Array.isArray(bill.items) ? bill.items : [],
               members: Array.isArray(bill.members) ? bill.members : [],
+              }),
             },
           }));
           return;
@@ -1740,9 +1742,11 @@ export const useBillStore = create<BillState>()(
           const raw = (data as any).data || data;
           const loadedBill: BillSession = {
             ...(raw as BillSession),
+            ...(isVersionedBill(raw) ? {} : {
             mode: Array.isArray((raw as BillSession).expenses) && (raw as BillSession).expenses!.length > 0
               ? 'TIMELINE'
               : ((raw as BillSession).mode || 'SINGLE'),
+            }),
             id: data.id,
             user_id: data.user_id,
             isSharedBill: data.user_id !== user.id,
@@ -1807,12 +1811,14 @@ export const useBillStore = create<BillState>()(
               user_id: row?.user_id,
               title: raw.title || row?.title || 'Hóa đơn',
               date: raw.date || row?.created_at || new Date().toISOString(),
+              ...(isVersionedBill(raw) ? {} : {
               currency: raw.currency || row?.summary?.currency || 'VND',
               mode: Array.isArray(raw.expenses) && raw.expenses.length > 0 ? 'TIMELINE' : (raw.mode || 'SINGLE'),
               items: Array.isArray(raw.items) ? raw.items : [],
               expenses: Array.isArray(raw.expenses) ? raw.expenses : [],
               members: Array.isArray(raw.members) ? raw.members : [],
               timelineMembers: Array.isArray(raw.timelineMembers) ? raw.timelineMembers : [],
+              }),
               transfer_confirmations: row?.transfer_confirmations ?? raw.transfer_confirmations ?? {},
               settled_transfers: row?.settled_transfers ?? raw.settled_transfers ?? [],
             };
@@ -1936,6 +1942,7 @@ export const useBillStore = create<BillState>()(
         const user = useAuthStore.getState().user;
         if (!user || !supabase || !targetBill || targetBill.isSharedBill || (targetBill.user_id && targetBill.user_id !== user.id)) return { status: 'skipped' };
         if (get().persistenceHydration !== 'ready' || !persistenceOwnerMatches(get().persistenceOwner, user.id) || !allowPersistenceWrites) return { status: 'skipped' };
+        if (isVersionedBill(targetBill)) return { status: 'error', billId: targetBill.id, ownerId: user.id, error: 'Versioned bills are read-only until backend financial parity is enabled.' };
         if (!isValidHistoryBill(targetBill)) return { status: 'skipped' };
         // Capture exactly the requested revision; never acknowledge a different payload.
         const cleanBill: BillSession = JSON.parse(billSaveRevision(targetBill));
@@ -2020,7 +2027,7 @@ export const useBillStore = create<BillState>()(
         let targetBillToSave: BillSession | null = null;
         set((state) => {
           let updatedCurrentBill = state.currentBill;
-          if (updatedCurrentBill) {
+          if (updatedCurrentBill && !isVersionedBill(updatedCurrentBill)) {
             const updatedMembers = updatedCurrentBill.members.map((m) => {
               const isMe =
                 m.id === myId ||
@@ -2034,6 +2041,7 @@ export const useBillStore = create<BillState>()(
             targetBillToSave = updatedCurrentBill;
           }
           const updatedHistory = state.history.map((bill) => {
+            if (isVersionedBill(bill)) return bill;
             const updatedMembers = bill.members.map((m) => {
               const isMe =
                 m.id === myId ||
@@ -2106,7 +2114,7 @@ export const useBillStore = create<BillState>()(
         loadGeneration++;
         const me = getCurrentUserMember();
         const previous = get().currentBill;
-        const mode: BillMode = previous?.mode === 'TIMELINE' || previous?.expenses?.length ? 'TIMELINE' : 'SINGLE';
+        const mode: BillMode = previous?.mode === 'TIMELINE' || (!isVersionedBill(previous) && previous?.expenses?.length) ? 'TIMELINE' : 'SINGLE';
 
         const blank: BillSession = { ...createEmptyBill(mode), members: [me], paidByMemberId: me.id };
         set(state => ({ currentBill: blank, workspaceDrafts: { ...state.workspaceDrafts, [mode]: blank } }));
@@ -2339,7 +2347,7 @@ export const useBillStore = create<BillState>()(
         }
         if (!state.workspaceDrafts || typeof state.workspaceDrafts !== 'object') state.workspaceDrafts = {};
         if (Array.isArray(state.history)) {
-          state.history = state.history.map((b) => ({
+          state.history = state.history.map((b) => isVersionedBill(b) ? b : ({
             ...b,
             mode: Array.isArray(b?.expenses) && b.expenses.length > 0 ? 'TIMELINE' : (b?.mode || 'SINGLE'),
             expenses: Array.isArray(b?.expenses) ? b.expenses : [],
@@ -2349,7 +2357,7 @@ export const useBillStore = create<BillState>()(
         } else {
           state.history = [];
         }
-        if (!state.currentBill) return;
+        if (!state.currentBill || isVersionedBill(state.currentBill)) return;
         state.currentBill.mode =
           state.currentBill.mode ||
           (Array.isArray(state.currentBill.expenses) && state.currentBill.expenses.length > 0 ? 'TIMELINE' : 'SINGLE');
@@ -2390,7 +2398,7 @@ useBillStore.subscribe((state, previous) => {
   if (state.currentBill && previous.currentBill?.id === state.currentBill.id &&
       billSaveRevision(state.currentBill) !== billSaveRevision(previous.currentBill)) changed.push(state.currentBill);
   for (const bill of changed) {
-    if (!bill.isSharedBill && (!bill.user_id || bill.user_id === owner)) dirtyBills.set(owner + ':' + bill.id, JSON.parse(billSaveRevision(bill)));
+    if (!isVersionedBill(bill) && !bill.isSharedBill && (!bill.user_id || bill.user_id === owner)) dirtyBills.set(owner + ':' + bill.id, JSON.parse(billSaveRevision(bill)));
   }
   const old = previous.currentBill;
   if (old && state.currentBill && old.id !== state.currentBill.id && dirtyBills.has(owner + ':' + old.id)) {
