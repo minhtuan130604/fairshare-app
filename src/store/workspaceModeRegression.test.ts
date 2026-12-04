@@ -154,3 +154,14 @@ describe('P10.2K independent bill workspaces', () => {
     expect(useBillStore.getState().syncError).toBe('offline');
   });
 });
+
+ it('creates only unversioned bills and preserves the outgoing versioned document', async () => {
+   useBillStore.getState().initializeNewBill('SINGLE');
+   const first = useBillStore.getState().currentBill!;
+   expect(first.calculationVersion).toBeUndefined();
+   const versioned = { ...first, title: 'Versioned', calculationVersion: 'fairshare-financial-v2.0.0', taxBase: 'SUBTOTAL' as const };
+   useBillStore.setState({ currentBill: versioned });
+   expect((await useBillStore.getState().createFreshBill()).status).toBe('saved');
+   expect(useBillStore.getState().currentBill?.calculationVersion).toBeUndefined();
+   expect(useBillStore.getState().history.find(b => b.id === versioned.id)).toEqual(versioned);
+ });

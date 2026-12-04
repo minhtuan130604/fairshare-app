@@ -343,3 +343,40 @@ describe('P3.0C-A.1 realtime ownership', () => {
     ]);
   });
 });
+
+ it('ignores legacy payment handshakes for a versioned active bill and renders only the financial preview', async () => {
+   const bill = { ...baselineBill({ id: 'versioned-active', user_id: owner.id }), calculationVersion: 'fairshare-financial-v2.0.0', taxBase: 'SUBTOTAL' as const };
+   setSession(bill);
+   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+   await act(async () => { root!.render(<App />); });
+   expect(host.querySelector('[data-financial-preview="v2"]')).not.toBeNull();
+   const callback = handlerFor(bill.id);
+   expect(callback).toBeTypeOf('function');
+   await act(async () => callback!({ new: billUpdateRow(bill, { stale: { payerConfirmed: true, receiverConfirmed: true } }, ['stale']) }));
+   expect(useBillStore.getState().currentBill).toEqual(bill);
+ });
+
+ it('does not apply a versioned remote handshake to a legacy active snapshot', async () => {
+   const bill = baselineBill({ id: 'version-boundary', user_id: owner.id });
+   setSession(bill);
+   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+   await act(async () => { root!.render(<App />); });
+   const callback = handlerFor(bill.id);
+   expect(callback).toBeTypeOf('function');
+   const remote = { ...bill, calculationVersion: 'future' };
+   await act(async () => callback!({ new: billUpdateRow(remote, { stale: { payerConfirmed: true, receiverConfirmed: true } }, ['stale']) }));
+   expect(useBillStore.getState().currentBill).toEqual(bill);
+ });
+
+ it('blocks guest legacy marks for declared versions including null', async () => {
+   useAuthStore.setState({ user: null, isTransitioning: false });
+   useBillStore.getState().resetSessionState(); localStorage.clear();
+   useBillStore.getState().activatePersistenceOwner();
+   for (const calculationVersion of ['fairshare-financial-v2.0.0', null, 'future']) {
+     const bill = { ...baselineBill({ user_id: undefined, isSharedBill: false }), calculationVersion };
+     applyRemoteBillUpdate(() => ({ currentBill: bill, history: [bill] }));
+     await useBillStore.getState().updateTransferConfirmation('a>b:100', 'payer');
+     useBillStore.getState().toggleTransferSettled('a>b:100');
+     expect(useBillStore.getState().currentBill).toEqual(bill);
+   }
+ });

@@ -1041,3 +1041,16 @@ describe('P4 atomic sharing', () => {
     expect(useBillStore.getState().currentBill).toBeNull();
   });
 });
+
+ it('rejects legacy writes for a versioned document without changing its financial metadata', async () => {
+   const value = { ...baselineBill({ user_id: owner.id }), calculationVersion: 'fairshare-financial-v2.0.0', taxBase: 'SUBTOTAL' as const };
+   useBillStore.setState({ currentBill: value, history: [value] });
+   const store = useBillStore.getState();
+   store.updateBillTitle('changed'); store.updateTax(20); store.updateTip(10);
+   store.updateCurrency('RUB'); store.setBillMode('TIMELINE'); store.clearAllItems();
+   store.addExpense(); store.addMember('New');
+   expect(useBillStore.getState().currentBill).toEqual(value);
+   expect((await store.saveBillToCloud(value)).status).toBe('error');
+   await advance(1500);
+   expect(cloud.upsert).not.toHaveBeenCalled();
+ });

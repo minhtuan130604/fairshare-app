@@ -50,6 +50,9 @@ import { parsePublicBillRoute } from './lib/publicBillLinks';
 import type { ActivePage } from './components/layout/Header';
 
 import { isBillReadOnly } from './types/bill';
+import { isVersionedBill } from './utils/billFinancialLifecycle';
+import { buildFinancialViewModel } from './utils/financialViewModel';
+import { VersionedBillPreview } from './components/singleBill/VersionedBillPreview';
 import './components/layout/Workspace.css';
 import './components/groupBills/GroupBillsScreen.css';
 
@@ -151,6 +154,8 @@ function AppContent() {
           if (!active || !isBillSessionCurrent(session, userId) || !hydrationGuardRef.current()) return;
           if (payload.new?.id !== currentBillId || payload.new?.user_id !== userId) return;
           const raw = payload.new?.data || payload.new || {};
+          // Versioned documents cannot consume legacy payment handshakes.
+          if (isVersionedBill(raw) || isVersionedBill(useBillStore.getState().currentBill)) return;
           const newConfirmations =
             raw.transfer_confirmations || payload.new?.transfer_confirmations;
           const newSettled = Array.isArray(raw.settled_transfers)
@@ -370,9 +375,10 @@ function AppContent() {
     );
   }
 
-  const openShare = () => setIsShareOpen(true);
-  const openRoulette = () => setIsRouletteOpen(true);
-  const openScan = () => setIsScanOpen(true);
+  const versioned = isVersionedBill(currentBill);
+  const openShare = () => { if (!versioned) setIsShareOpen(true); };
+  const openRoulette = () => { if (!versioned) setIsRouletteOpen(true); };
+  const openScan = () => { if (!versioned) setIsScanOpen(true); };
   const handleNavigate = (page: ActivePage) => setActivePage(page);
   const handleNewBill = () => {
     // createFreshBill commits the new workspace synchronously; remote save is deferred.
@@ -389,8 +395,9 @@ function AppContent() {
   };
   // Neo Blue is shared between owners and read-only viewers; backend rights remain separate.
   // Explicit legacy fallback remains available with ?neo-blue=0.
-  const useNeoSingleBill = shouldRenderNeoSingleBill(currentBill, user?.id, new URLSearchParams(window.location.search).get('neo-blue'));
-  const isTimelineViewer = currentBill.mode === 'TIMELINE' || Boolean(currentBill.expenses?.length);
+  const useNeoSingleBill = !versioned && shouldRenderNeoSingleBill(currentBill, user?.id, new URLSearchParams(window.location.search).get('neo-blue'));
+  const isTimelineViewer = currentBill.mode === 'TIMELINE' || (!versioned && Boolean(currentBill.expenses?.length));
+  const versionedView = versioned && activePage === 'workspace' ? buildFinancialViewModel(currentBill) : null;
 
   return (
     <>
@@ -428,7 +435,7 @@ function AppContent() {
 
       <MobileNav
         activeTab={mobileTab}
-        showWorkspaceSections={!useNeoSingleBill && !isTimelineViewer}
+        showWorkspaceSections={!versioned && !useNeoSingleBill && !isTimelineViewer}
         onTabChange={(tab) => { setActivePage('workspace'); setMobileTab(tab); }}
         onShareClick={openShare}
         onOpenProfile={() => handleNavigate('profile')}
@@ -463,7 +470,12 @@ function AppContent() {
 
         {activePage === 'workspace' && (
           <main className={`workspace-main mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8 lg:py-6${useNeoSingleBill ? ' single-bill-main' : ''}${isTimelineViewer ? ' group-bills-neo' : ''}`}>
-            {useNeoSingleBill ? <>
+            {versionedView?.kind === 'v2' || versionedView?.kind === 'invalid' ? (
+              <>
+                <VersionedBillPreview bill={currentBill} view={versionedView} locale={locale} />
+                <button type="button" className="btn btn-secondary mt-4" onClick={handleNewBill}>{workspaceCopy.newBill}</button>
+              </>
+            ) : useNeoSingleBill ? <>
               <SingleBillWorkspace key={currentBill.id} onScan={openScan} onShare={openShare}
                 onRoulette={openRoulette} onProfile={() => handleNavigate('profile')} />
             </> : <>
@@ -643,12 +655,11 @@ function AppContent() {
         onCloseExternal={() => setIsFeedbackOpen(false)}
       />
 
-      <ScanReceiptModal isOpen={isScanOpen} onClose={() => setIsScanOpen(false)} />
-      <ShareModal isOpen={isShareOpen} onClose={() => setIsShareOpen(false)} />
-      <LuckyRouletteModal
-        isOpen={isRouletteOpen}
-        onClose={() => setIsRouletteOpen(false)}
-      />
+      {!versioned && <>
+        <ScanReceiptModal isOpen={isScanOpen} onClose={() => setIsScanOpen(false)} />
+        <ShareModal isOpen={isShareOpen} onClose={() => setIsShareOpen(false)} />
+        <LuckyRouletteModal isOpen={isRouletteOpen} onClose={() => setIsRouletteOpen(false)} />
+      </>}
       </AppShell>
       <AuthModal
         isOpen={isSwitchAccountOpen}
