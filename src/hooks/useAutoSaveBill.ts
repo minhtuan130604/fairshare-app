@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { billSaveRevision, useBillStore } from '../store/useBillStore';
 import { useAuthStore } from '../store/useAuthStore';
+import { isVersionedBill } from '../utils/billFinancialLifecycle';
 
 export type SaveStatus = 'idle' | 'unsaved' | 'queued' | 'saving' | 'saved' | 'error' | 'cancelled' | 'superseded';
 
@@ -12,7 +13,7 @@ export function useAutoSaveBill(debounceMs = 1000) {
   useEffect(() => {
     let active = true;
     let hide: ReturnType<typeof setTimeout> | undefined;
-    if (!user || !currentBill || currentBill.isSharedBill ||
+    if (!user || !currentBill || isVersionedBill(currentBill) || currentBill.isSharedBill ||
         (!currentBill.items?.length && !currentBill.members?.length && !currentBill.expenses?.length)) {
       baseline.current = { identity: '', revision: '' };
       setStatus('idle');
@@ -49,9 +50,9 @@ export function useAutoSaveBill(debounceMs = 1000) {
     return () => { active = false; clearTimeout(timer); clearTimeout(hide); };
   }, [currentBill, user, debounceMs, saveBillToCloud]);
   const scopedSave = user && currentBill ? cloudSaves?.[user.id + ':' + currentBill.id] || cloudSave : cloudSave;
-  const matchingSave = user && currentBill && scopedSave?.ownerId === user.id &&
+  const matchingSave = user && currentBill && !isVersionedBill(currentBill) && scopedSave?.ownerId === user.id &&
     scopedSave.billId === currentBill.id && scopedSave.revision === billSaveRevision(currentBill) ? scopedSave : null;
-  const visibleStatus = matchingSave && ['queued', 'saving', 'error'].includes(matchingSave.status)
+  const visibleStatus = isVersionedBill(currentBill) ? 'idle' : matchingSave && ['queued', 'saving', 'error'].includes(matchingSave.status)
     ? matchingSave.status as SaveStatus : status;
   return { status: visibleStatus, syncError: matchingSave?.error || null };
 }

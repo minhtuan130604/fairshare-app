@@ -1054,3 +1054,16 @@ describe('P4 atomic sharing', () => {
    await advance(1500);
    expect(cloud.upsert).not.toHaveBeenCalled();
  });
+
+ it('never sends versioned documents through legacy autosave or the legacy save RPC', async () => {
+   const value = { ...bill(), calculationVersion: 'fairshare-financial-v2.0.0', taxBase: 'SUBTOTAL' as const };
+   const save = vi.fn(realSave);
+   useBillStore.setState({ currentBill: value, saveBillToCloud: save });
+   await mountStatus();
+   await act(async () => useBillStore.setState({ currentBill: { ...value, title: 'Read-only refresh' } }));
+   await advance(2000);
+   expect(status()).toBe('idle');
+   expect(save).not.toHaveBeenCalled();
+   expect((await realSave(value)).status).toBe('error');
+   expect(cloud.upsert).not.toHaveBeenCalled();
+ });
