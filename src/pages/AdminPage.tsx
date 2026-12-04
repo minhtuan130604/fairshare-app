@@ -1,6 +1,8 @@
 
-import { useEffect, useState, type FormEvent } from 'react';
-import { createClient } from '@supabase/supabase-js';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { captureIdentitySession } from '../lib/accountIdentity';
+import { useAdminAuth } from '../hooks/useAdminAuth';
+import { bounded } from '../store/saveQueue';
 import {
   Users,
   BarChart3,
@@ -45,6 +47,7 @@ interface AdminUserRow {
   email: string;
   display_name: string;
   role: string;
+  is_admin: boolean;
   created_at: string;
   last_sign_in_at: string | null;
   bill_count: number;
@@ -69,6 +72,15 @@ interface SupportMessage {
 
 export function AdminPage() {
   const { user, signOut } = useAuthStore();
+  const { isAdmin, loading } = useAdminAuth();
+  const { locale } = useLocale();
+  if (loading) return <p className="p-6 text-center">{t('loading', locale)}</p>;
+  if (!isAdmin || !user) return <div className="p-6 text-center"><p role="alert">{t('saveError', locale)}</p><button type="button" className="btn btn-secondary mt-4" onClick={() => void signOut()}>{({ vi: 'Đăng xuất', en: 'Sign out', ru: 'Выйти', zh: '退出登录' })[locale]}</button></div>;
+  return <AuthorizedAdminPage key={user.id} />;
+}
+
+function AuthorizedAdminPage() {
+  const { user, signOut } = useAuthStore();
   const { locale } = useLocale();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('users');
@@ -88,11 +100,27 @@ export function AdminPage() {
 
   // Tab 1: Quản lý Users
   const [userSearch, setUserSearch] = useState('');
-  const [newEmail, setNewEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [newName, setNewName] = useState('');
-  const [creatingUser, setCreatingUser] = useState(false);
-  const [userActionMsg, setUserActionMsg] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const operationRef = useRef(false);
+  const liveRef = useRef(false);
+  const lifecycleRef = useRef(0);
+  useLayoutEffect(() => {
+    liveRef.current = true;
+    return () => { liveRef.current = false; lifecycleRef.current++; operationRef.current = false; };
+  }, []);
+  const begin = () => {
+    const session = captureIdentitySession();
+    if (operationRef.current || !liveRef.current || !user || session.owner !== user.id || useAuthStore.getState().isTransitioning) return null;
+    const lifecycle = lifecycleRef.current;
+    operationRef.current = true;
+    setBusy(true);
+    setActionError('');
+    return () => liveRef.current && lifecycleRef.current === lifecycle && session.current() && !useAuthStore.getState().isTransitioning;
+  };
+  const finish = (current: () => boolean) => {
+    if (current()) { operationRef.current = false; setBusy(false); }
+  };
 
   // Tab 3: Hộp thư hỗ trợ
   const [statusFilter, setStatusFilter] = useState<MessageStatusFilter>('all');
@@ -112,7 +140,7 @@ export function AdminPage() {
   const [broadcastMessage, setBroadcastMessage] = useState('');
 
   const normalizeOverviewStats = (raw: Record<string, unknown>): AdminStats => ({ totalUsers: Number(raw.total_users ?? 0), totalBills: Number(raw.total_bills ?? raw.totalBills ?? 0), totalShares: Number(raw.total_shares ?? 0), totalAmountVnd: Number(raw.total_amount_vnd ?? raw.total_volume_vnd ?? raw.totalAmountVnd ?? 0), totalAmountRub: Number(raw.total_amount_rub ?? raw.total_volume_rub ?? raw.totalAmountRub ?? 0), pendingMessages: Number(raw.pending_messages ?? stats.pendingMessages ?? 0) });
-  const normalizeUserRow = (raw: Record<string, unknown>): AdminUserRow => ({ id: String(raw.id ?? ''), email: String(raw.email ?? ''), display_name: String(raw.display_name ?? raw.name ?? raw.email ?? ''), role: String(raw.role ?? 'user'), created_at: String(raw.created_at ?? new Date().toISOString()), last_sign_in_at: raw.last_sign_in_at ? String(raw.last_sign_in_at) : null, bill_count: Number(raw.bills_count ?? 0), bills_count: Number(raw.bills_count ?? 0), shared_count: Number(raw.shared_count ?? 0), has_qr: Boolean(raw.has_qr) });
+  const normalizeUserRow = (raw: Record<string, unknown>): AdminUserRow => ({ id: String(raw.id ?? ''), email: String(raw.email ?? ''), display_name: String(raw.display_name ?? raw.name ?? raw.email ?? ''), role: String(raw.role ?? 'unknown'), is_admin: raw.is_admin !== false, created_at: String(raw.created_at ?? new Date().toISOString()), last_sign_in_at: raw.last_sign_in_at ? String(raw.last_sign_in_at) : null, bill_count: Number(raw.bills_count ?? 0), bills_count: Number(raw.bills_count ?? 0), shared_count: Number(raw.shared_count ?? 0), has_qr: Boolean(raw.has_qr) });
   const formatMoney = (value: number, currency: 'VND' | 'RUB') => new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : locale === 'ru' ? 'ru-RU' : locale === 'zh' ? 'zh-CN' : 'en-US', { maximumFractionDigits: 0 }).format(value) + ` ${currency}`;
   const updateBroadcastField = (field: 'title' | 'description', value: string) => {
     setBroadcastTranslations((current) => ({
@@ -125,6 +153,8 @@ export function AdminPage() {
     event.preventDefault();
     const defaultTranslation = broadcastTranslations.vi;
     if (!supabase || !defaultTranslation.title.trim() || !defaultTranslation.description.trim()) return;
+    const current = begin();
+    if (!current) return;
     setSendingBroadcast(true);
     try {
       const i18n = Object.fromEntries(
@@ -134,50 +164,57 @@ export function AdminPage() {
         }]),
       );
       const { data, error } = await supabase.rpc('fairshare_admin_broadcast', { p_i18n: i18n });
+      if (!current()) return;
       if (error) throw error;
       if (typeof data !== 'number' || !Number.isInteger(data) || data < 1) throw new Error(t('adminNoRecipients', locale));
       setBroadcastMessage(t('adminBroadcastSuccess', locale));
       setBroadcastTranslations({ vi: { title: '', description: '' }, en: { title: '', description: '' }, ru: { title: '', description: '' }, zh: { title: '', description: '' } });
       setBroadcastLocale('vi');
       setIsBroadcastOpen(false);
-    } catch (error) {
-      setBroadcastMessage(error instanceof Error ? error.message : t('adminBroadcastError', locale));
+    } catch {
+      if (current()) setBroadcastMessage(t('adminBroadcastError', locale));
     } finally {
-      setSendingBroadcast(false);
+      if (current()) setSendingBroadcast(false);
+      finish(current);
     }
   };
 
   const fetchAllAdminData = async () => {
     if (!supabase) return;
+    const current = begin();
+    if (!current) return;
     setLoading(true);
-
     try {
-      const { data: rpcStats, error: statsErr } = await supabase.rpc('get_admin_overview_stats');
-      if (statsErr) {
-        console.error('Lỗi RPC get_admin_overview_stats (kiểm tra quyền truy cập/RLS):', statsErr);
+      const { data: allowed, error: authError } = await bounded(supabase.rpc('is_app_admin'));
+      if (!current()) return;
+      if (authError || allowed !== true) throw new Error('Admin authorization required');
+      const { data: rpcStats, error: statsErr } = await bounded(supabase.rpc('get_admin_overview_stats'));
+      if (!current()) return;
+      const { data: rpcUsers, error: usersErr } = await bounded(supabase.rpc('get_admin_users_list_v2'));
+      if (!current()) return;
+      if (usersErr || !Array.isArray(rpcUsers)) throw new Error('Admin users unavailable');
+      const { data: messagesData, error: messagesError } = await bounded(supabase
+        .from('support_messages').select('*').order('created_at', { ascending: false }));
+      if (!current()) return;
+      if (messagesError || !Array.isArray(messagesData)) throw new Error('Support messages unavailable');
+      const { data: stillAllowed, error: recheckError } = await bounded(supabase.rpc('is_app_admin'));
+      if (!current()) return;
+      if (recheckError || stillAllowed !== true) throw new Error('Admin authorization required');
+      setUsersList((rpcUsers as Array<Record<string, unknown>>).map(normalizeUserRow));
+      setMessages(messagesData as SupportMessage[]);
+      const rawStats = Array.isArray(rpcStats) ? rpcStats[0] : rpcStats;
+      setStats({ ...normalizeOverviewStats((rawStats ?? {}) as Record<string, unknown>), pendingMessages: messagesData.filter(row => row.status === 'pending').length });
+      if (statsErr || !rawStats) setActionError(t('saveError', locale));
+    } catch {
+      if (current()) {
+        setUsersList([]);
+        setMessages([]);
+        setStats({ totalUsers: 0, totalBills: 0, totalShares: 0, totalAmountVnd: 0, totalAmountRub: 0, pendingMessages: 0 });
+        setActionError(t('saveError', locale));
       }
-      if (!statsErr && rpcStats) {
-        const rawStats = Array.isArray(rpcStats) ? rpcStats[0] : rpcStats;
-        setStats(normalizeOverviewStats((rawStats ?? {}) as Record<string, unknown>));
-      }
-
-      const { data: rpcUsers, error: usersErr } = await supabase.rpc('get_admin_users_list');
-      if (!usersErr && rpcUsers) {
-        setUsersList((rpcUsers as Array<Record<string, unknown>>).map(normalizeUserRow));
-      }
-
-      const { data: messagesData } = await supabase
-        .from('support_messages')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (messagesData) {
-        setMessages(messagesData as SupportMessage[]);
-      }
-    } catch (err) {
-      console.error('Lỗi tải dữ liệu Admin:', err);
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
+      finish(current);
     }
   };
 
@@ -185,47 +222,9 @@ export function AdminPage() {
     void fetchAllAdminData();
   }, []);
 
-  const handleCreateUser = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!newEmail.trim() || newPassword.length < 6) return;
-
-    setCreatingUser(true);
-    setUserActionMsg('');
-
-    try {
-      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
-      const supabaseKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ??
-        import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) as string;
-
-      const tempClient = createClient(supabaseUrl, supabaseKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-
-      const { error } = await tempClient.auth.signUp({
-        email: newEmail.trim(),
-        password: newPassword,
-        options: {
-          data: { display_name: newName.trim() || newEmail.split('@')[0] },
-        },
-      });
-
-      if (error) throw error;
-
-      setUserActionMsg(`Đã tạo tài khoản ${newEmail} thành công!`);
-      setNewEmail('');
-      setNewPassword('');
-      setNewName('');
-      await fetchAllAdminData();
-    } catch (err: unknown) {
-      setUserActionMsg(err instanceof Error ? err.message : 'Không thể tạo người dùng.');
-    } finally {
-      setCreatingUser(false);
-    }
-  };
-
   const handleDeleteUser = async (targetUser: AdminUserRow) => {
     if (!supabase) return;
-    if (targetUser.id === user?.id) {
+    if (targetUser.is_admin || targetUser.id === user?.id) {
       alert('Không thể xóa tài khoản Admin đang đăng nhập!');
       return;
     }
@@ -234,43 +233,53 @@ export function AdminPage() {
       `Bạn có chắc chắn muốn xóa vĩnh viễn người dùng "${targetUser.email}"?`
     );
     if (!confirmed) return;
+    const current = begin();
+    if (!current) return;
 
     try {
       const { error } = await supabase.rpc('admin_delete_user', {
         target_user_id: targetUser.id,
       });
+      if (!current()) return;
       if (error) throw error;
 
       setUsersList((prev) => prev.filter((u) => u.id !== targetUser.id));
       setStats((prev) => ({ ...prev, totalUsers: Math.max(0, prev.totalUsers - 1) }));
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Lỗi khi xóa người dùng.');
-    }
+    } catch {
+      if (current()) setActionError(t('saveError', locale));
+    } finally { finish(current); }
   };
 
   const handleSendReply = async (msg: SupportMessage) => {
     const text = replyTextMap[msg.id]?.trim();
-    if (!text || !supabase) return;
+    if (!text || !supabase || msg.status !== 'pending' || msg.admin_reply) return;
+    const current = begin();
+    if (!current) return;
 
     setSubmittingReplyId(msg.id);
     try {
       const now = new Date().toISOString();
 
-      const { error: updateError } = await supabase
+      const { data: updated, error: updateError } = await supabase
         .from('support_messages')
         .update({
           admin_reply: text,
           status: 'resolved',
           replied_at: now,
         })
-        .eq('id', msg.id);
+        .eq('id', msg.id)
+        .eq('status', 'pending')
+        .is('admin_reply', null)
+        .select('id, admin_reply, status, replied_at')
+        .maybeSingle();
 
-      if (updateError) throw updateError;
+      if (!current()) return;
+      if (updateError || !updated || updated.id !== msg.id || updated.status !== 'resolved' || updated.admin_reply !== text) throw new Error('Reply not confirmed');
 
       setMessages((prev) =>
         prev.map((item) =>
           item.id === msg.id
-            ? { ...item, admin_reply: text, status: 'resolved', replied_at: now }
+            ? { ...item, admin_reply: text, status: 'resolved', replied_at: updated.replied_at }
             : item
         )
       );
@@ -281,10 +290,11 @@ export function AdminPage() {
       }));
 
       setReplyTextMap((prev) => ({ ...prev, [msg.id]: '' }));
-    } catch (err) {
-      console.error('Lỗi gửi phản hồi:', err);
+    } catch {
+      if (current()) setActionError(t('saveError', locale));
     } finally {
-      setSubmittingReplyId(null);
+      if (current()) setSubmittingReplyId(null);
+      finish(current);
     }
   };
 
@@ -431,7 +441,7 @@ export function AdminPage() {
             <button
               type="button"
               onClick={() => void fetchAllAdminData()}
-              disabled={loading}
+              disabled={loading || busy}
               className="btn btn-secondary text-xs p-2 cursor-pointer"
               title="Làm mới dữ liệu người dùng"
             >
@@ -451,6 +461,7 @@ export function AdminPage() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8 space-y-6">
+        {actionError && <p role="alert" className="text-sm text-rose-500">{actionError}</p>}
         {activeTab === 'users' && (
           <div className="grid gap-6 lg:grid-cols-3">
             <div className="rounded-3xl border border-line bg-surface p-6 shadow-xl h-fit space-y-4">
@@ -458,68 +469,11 @@ export function AdminPage() {
                 <UserPlus className="h-5 w-5 text-emerald-400" />
                 <div>
                   <h2 className="text-sm font-bold text-ink-1">Thêm Người dùng Mới</h2>
-                  <p className="text-[11px] text-ink-3">Tạo tài khoản trực tiếp vào hệ thống</p>
+                  <p className="text-[11px] text-ink-3">Admin account operations</p>
                 </div>
               </div>
 
-              {userActionMsg && (
-                <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 text-xs text-emerald-400">
-                  {userActionMsg}
-                </div>
-              )}
-
-              <form onSubmit={handleCreateUser} className="space-y-3">
-                <div>
-                  <label className="block text-xs text-ink-3 mb-1">Tên hiển thị</label>
-                  <input
-                    type="text"
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Nguyễn Văn A"
-                    className="field w-full text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs text-ink-3 mb-1">Email đăng nhập *</label>
-                  <input
-                    type="email"
-                    required
-                    value={newEmail}
-                    onChange={(e) => setNewEmail(e.target.value)}
-                    placeholder="user@gmail.com"
-                    className="field w-full text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs text-ink-3 mb-1">Mật khẩu tối thiểu *</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Tối thiểu 6 ký tự"
-                    className="field w-full text-xs"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={creatingUser}
-                  className="btn btn-primary w-full text-xs py-2.5 flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  {creatingUser ? (
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <>
-                      <UserPlus className="h-4 w-4" />
-                      <span>Tạo Người dùng</span>
-                    </>
-                  )}
-                </button>
-              </form>
+              <p className="text-xs text-ink-2">{({ vi: 'Tạm dừng tạo tài khoản từ Admin Center. Người dùng vẫn có thể đăng ký bình thường.', en: 'Admin account creation is temporarily unavailable. Normal registration remains available.', ru: 'Создание аккаунтов в панели временно недоступно. Обычная регистрация работает.', zh: '管理中心暂时无法创建账号，普通注册仍可使用。' })[locale]}</p>
             </div>
 
             <div className="lg:col-span-2 rounded-3xl border border-line bg-surface p-6 shadow-xl space-y-4">
@@ -570,7 +524,7 @@ export function AdminPage() {
                             <p className="text-[11px] text-ink-3 font-mono">{u.email}</p>
                           </td>
                           <td className="py-3 px-2">
-                            {u.role === 'super_admin' ? (
+                            {u.is_admin ? (
                               <span className="rounded-md bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
                                 ADMIN
                               </span>
@@ -597,10 +551,11 @@ export function AdminPage() {
                             {new Date(u.created_at).toLocaleDateString('vi-VN')}
                           </td>
                           <td className="py-3 px-2 text-right">
-                            {u.role !== 'super_admin' && (
+                            {!u.is_admin && u.id !== user?.id && (
                               <button
                                 type="button"
-                                onClick={() => void handleDeleteUser(u)}
+                                disabled={busy}
+                                 onClick={() => void handleDeleteUser(u)}
                                 className="p-1.5 rounded-lg text-ink-3 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
                                 title="Xóa người dùng"
                               >
@@ -883,11 +838,11 @@ export function AdminPage() {
                             <div className="flex items-center gap-2 text-[11px] text-ink-3 font-mono">
                               <Clock className="h-3.5 w-3.5 text-emerald-400" />
                               <span>{formatDateTime(msg.created_at)}</span>
-                              <span>Đã xử lý</span>
+                              <span>Trạng thái</span>
                               {msg.status === 'resolved' ? (
                                 <span className="inline-flex items-center gap-1 text-emerald-400 font-sans font-semibold">
                                   <CheckCircle2 className="h-3.5 w-3.5" />
-                                  Chưa xử lý · Trả lời
+                                  Đã xử lý
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 text-amber-400 font-sans font-semibold">
@@ -937,7 +892,7 @@ export function AdminPage() {
                                 type="button"
                                 onClick={() => void handleSendReply(msg)}
                                 disabled={
-                                  submittingReplyId === msg.id || !replyTextMap[msg.id]?.trim()
+                                  busy || submittingReplyId === msg.id || !replyTextMap[msg.id]?.trim()
                                 }
                                 className="btn btn-primary text-xs px-4 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
                               >
@@ -978,7 +933,7 @@ export function AdminPage() {
             <label className="block text-xs text-ink-3">{t('adminBroadcastTitle', locale)}{broadcastLocale === 'vi' && ' · Mặc định'}<input required={broadcastLocale === 'vi'} value={broadcastTranslations[broadcastLocale].title} onChange={(e) => updateBroadcastField('title', e.target.value)} className="field mt-1 w-full text-sm" /></label>
             <label className="block text-xs text-ink-3">{t('adminBroadcastDescription', locale)}{broadcastLocale === 'vi' && ' · Mặc định'}<textarea required={broadcastLocale === 'vi'} rows={5} value={broadcastTranslations[broadcastLocale].description} onChange={(e) => updateBroadcastField('description', e.target.value)} className="field mt-1 w-full text-sm resize-none" /></label>
             <p className="text-xs text-ink-3">Các bản dịch để trống sẽ dùng nội dung tiếng Việt mặc định.</p>
-            <button type="submit" disabled={sendingBroadcast} className="btn btn-primary w-full flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
+            <button type="submit" disabled={busy || sendingBroadcast} className="btn btn-primary w-full flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
               {sendingBroadcast ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}{t('adminBroadcastSend', locale)}
             </button>
           </form>

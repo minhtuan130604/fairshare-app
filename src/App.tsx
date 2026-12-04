@@ -42,6 +42,7 @@ import { useAutoSaveBill } from './hooks/useAutoSaveBill';
 import { MobileNav } from './components/layout/MobileNav';
 import { useRealtimeBills } from './hooks/useRealtimeBills';
 import { supabase } from './lib/supabase';
+import { captureIdentitySession } from './lib/accountIdentity';
 import { checkAdminAccountWithQuery, createBootstrapController } from './appInitialization';
 import { PublicBillPage } from './pages/PublicBillPage';
 import { parsePublicBillRoute } from './lib/publicBillLinks';
@@ -98,6 +99,7 @@ function AppContent() {
 
   const { user, isTransitioning } = useAuthStore();
   const userId = user?.id;
+  const identityEpoch = captureIdentitySession().epoch;
   const { locale } = useLocale();
   const workspaceCopy = WORKSPACE_COPY[locale];
   const { status: saveStatus } = useAutoSaveBill();
@@ -114,6 +116,7 @@ function AppContent() {
   const [guestTrialOpen, setGuestTrialOpen] = useState(false);
   const [isAdminAccount, setIsAdminAccount] = useState<boolean | null>(null);
   const [adminUserId, setAdminUserId] = useState<string | undefined>();
+  const [adminEpoch, setAdminEpoch] = useState<number | undefined>();
   const [bootstrapError, setBootstrapError] = useState(false);
   const bootstrapControllerRef = useRef<ReturnType<typeof createBootstrapController> | null>(null);
 
@@ -188,6 +191,9 @@ function AppContent() {
       return;
     }
 
+    const session = captureIdentitySession();
+    setIsAdminAccount(null);
+    setAdminUserId(undefined);
     const controller = createBootstrapController({
       checkAdmin: (accountId) => checkAdminAccountWithQuery(
         (adminUserId) => supabase
@@ -202,17 +208,18 @@ function AppContent() {
     setBootstrapError(false);
 
     void controller.start(userId).then((result) => {
-      if (result.status === 'stale' || useAuthStore.getState().user?.id !== userId) return;
+      if (result.status === 'stale' || !session.current() || useAuthStore.getState().user?.id !== userId) return;
       if (result.status === 'error') {
         setBootstrapError(true);
         return;
       }
       setIsAdminAccount(result.isAdmin);
       setAdminUserId(userId);
+      setAdminEpoch(session.epoch);
     });
 
     return () => controller.invalidate();
-  }, [initializeNewBill, userId]);
+  }, [initializeNewBill, userId, identityEpoch]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -296,11 +303,14 @@ function AppContent() {
           setBootstrapError(false);
           setIsAdminAccount(null);
           bootstrapControllerRef.current?.invalidate();
+          const session = captureIdentitySession();
           if (userId) void bootstrapControllerRef.current?.start(userId).then((result) => {
+            if (!session.current() || session.owner !== userId) return;
             if (result.status === 'error') setBootstrapError(true);
             else if (result.status === 'ready') {
               setIsAdminAccount(result.isAdmin);
               setAdminUserId(userId);
+              setAdminEpoch(session.epoch);
             }
           });
         }}>{t('retry', locale)}</button>
@@ -309,7 +319,7 @@ function AppContent() {
   }
 
 
-  if (isTransitioning || persistenceHydration === 'pending' || isAdminAccount === null || adminUserId !== userId) {
+  if (isTransitioning || persistenceHydration === 'pending' || isAdminAccount === null || adminUserId !== userId || adminEpoch !== identityEpoch) {
     return (
       <div className="min-h-screen bg-canvas text-ink flex flex-col items-center justify-center gap-5">
         <div className="relative flex h-16 w-16 items-center justify-center">
@@ -330,7 +340,7 @@ function AppContent() {
     return (
       <>
         <div className="min-h-screen bg-canvas text-ink flex flex-col">
-          <Suspense fallback={<p className="p-6 text-center text-ink-2">{t('loading', locale)}</p>}><AdminPage /></Suspense>
+          <Suspense fallback={<p className="p-6 text-center text-ink-2">{t('loading', locale)}</p>}><AdminPage key={userId} /></Suspense>
         </div>
       </>
     );
@@ -345,11 +355,14 @@ function AppContent() {
           if (!userId || !bootstrapControllerRef.current) return;
           setBootstrapError(false);
           bootstrapControllerRef.current.invalidate();
+          const session = captureIdentitySession();
           void bootstrapControllerRef.current.start(userId).then((result) => {
+            if (!session.current() || session.owner !== userId) return;
             if (result.status === 'error') setBootstrapError(true);
             else if (result.status === 'ready') {
               setIsAdminAccount(result.isAdmin);
               setAdminUserId(userId);
+              setAdminEpoch(session.epoch);
             }
           });
         }}>{t('retry', locale)}</button>

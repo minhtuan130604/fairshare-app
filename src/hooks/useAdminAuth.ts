@@ -1,47 +1,34 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
+import { captureIdentitySession } from '../lib/accountIdentity';
+import { bounded } from '../store/saveQueue';
 
 export function useAdminAuth() {
-  const { user } = useAuthStore();
-  const [isAdmin, setIsAdmin] = useState<boolean>(false);
-  const [loading, setLoading] = useState<boolean>(true);
+  const { user, isTransitioning } = useAuthStore();
+  const owner = user?.id;
+  const epoch = captureIdentitySession().epoch;
+  const [verified, setVerified] = useState<{ session: ReturnType<typeof captureIdentitySession>; allowed: boolean } | null>(null);
 
   useEffect(() => {
-    let isMounted = true;
-
-    async function checkRole() {
-      if (!user || !supabase) {
-        if (isMounted) {
-          setIsAdmin(false);
-          setLoading(false);
-        }
-        return;
-      }
-
+    let live = true;
+    setVerified(null);
+    const session = captureIdentitySession();
+    const client = supabase;
+    if (!owner || isTransitioning || !client || session.owner !== owner) return;
+    void (async () => {
+      let allowed = false;
       try {
-        const { data, error } = await supabase
-          .from('app_admins')
-          .select('role')
-          .eq('user_id', user.id)
-          .maybeSingle();
-
-        if (isMounted) {
-          setIsAdmin(Boolean(data && !error));
-        }
-      } catch {
-        if (isMounted) setIsAdmin(false);
-      } finally {
-        if (isMounted) setLoading(false);
+        const { data, error } = await bounded(client.rpc('is_app_admin'));
+        allowed = !error && data === true;
+      } catch { /* Fail closed on network errors. */ }
+      if (live && session.current() && !useAuthStore.getState().isTransitioning) {
+        setVerified({ session, allowed });
       }
-    }
+    })();
+    return () => { live = false; };
+  }, [owner, epoch, isTransitioning]);
 
-    void checkRole();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [user]);
-
-  return { isAdmin, loading };
+  const valid = Boolean(owner && !isTransitioning && verified?.session.owner === owner && verified.session.current());
+  return { isAdmin: valid && verified?.allowed === true, loading: Boolean(owner && (isTransitioning || (supabase && !valid))) };
 }
