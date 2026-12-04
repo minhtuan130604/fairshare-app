@@ -343,4 +343,29 @@ describe('Public bill security and read reliability', () => {
 
     expect(mocks.from).not.toHaveBeenCalled();
   });
+
+  it('fetches opted-in payment details only on explicit request and hides them after selection changes', async () => {
+    const fixture = {
+      ...createPublicBill(), paymentRecipientMemberId: 'owner',
+      data: { ...createPublicBill().data, currency: 'RUB', paidByMemberId: 'owner',
+        members: [{ id: 'owner', name: 'Owner', avatarColor: 'bg-blue-500' }, { id: 'payer', name: 'Payer', avatarColor: 'bg-green-500' }],
+        items: [{ id: 'i1', name: 'Dinner', price: 9999999, quantity: 1, assignedMemberIds: ['owner','payer'] }],
+      },
+    };
+    mocks.rpc.mockResolvedValueOnce({ data: fixture, error: null }).mockResolvedValueOnce({ data: { phone_number: '+70000000000', russia_bank: 'Test bank', russia_account_holder: 'Owner', russia_qr_url: 'PRIVATE_QR' }, error: null });
+    await renderPage();
+    const select = host.querySelector('select')!;
+    await act(async () => { select.value = 'payer'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(mocks.rpc).toHaveBeenCalledTimes(1);
+    expect(host.textContent).not.toContain('+70000000000');
+    const button = [...host.querySelectorAll('button')].find(item => item.textContent?.includes('View payment details'))!;
+    await act(async () => { button.click(); });
+    expect(mocks.rpc).toHaveBeenLastCalledWith('fairshare_get_public_payment_details', { p_bill_id: BILL_ID, p_token: VALID_TOKEN, p_from_member_id: 'payer', p_to_member_id: 'owner' });
+    expect(host.textContent).toContain('+70000000000');
+    expect(host.textContent).not.toContain('PRIVATE_QR');
+    await act(async () => { select.value = 'all'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(host.textContent).not.toContain('+70000000000');
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+
 });

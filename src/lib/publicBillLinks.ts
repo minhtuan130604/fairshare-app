@@ -17,3 +17,8 @@ export function buildPublicBillUrl(origin: string, billId: string, token: string
   if (!isPublicBillToken(token) || !billId || billId.length > 200) throw new Error('Invalid public bill link');
   return `${origin}/bill/${encodeURIComponent(billId)}#token=${token}`;
 }
+
+// Do not round a settlement to whole currency units when copying it.
+export function publicTransferCopyValue(amount: number): string {
+  return Number.isFinite(amount) && amount > 0 ? String(amount) : '';
+}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { QrCode } from 'lucide-react';
 import { ArrowRight, Check, Copy, CreditCard, Home, X, Download } from 'lucide-react';
 import { supabase } from '../lib/supabase';
@@ -6,7 +6,7 @@ import { calculateBillTotals, calculateMemberBreakdowns, calculateSettlements } 
 import { formatCurrency, formatDate } from '../utils/formatters';
 import type { BillSession, Member } from '../types/bill';
 import { useLocale, t } from '../hooks/useLocale';
-import { isPublicBillToken } from '../lib/publicBillLinks';
+import { isPublicBillToken, publicTransferCopyValue } from '../lib/publicBillLinks';
 import { bounded } from '../store/saveQueue';
 
 interface PublicBillPageProps { billId: string; token: string }
@@ -28,6 +28,7 @@ const normaliseBill = (row: Record<string, unknown>): BillSession => {
 
 export function PublicBillPage({ billId, token }: PublicBillPageProps) {
   const [bill, setBill] = useState<BillSession | null>(null);
+  const [paymentRecipientMemberId, setPaymentRecipientMemberId] = useState<string | null>(null);
   const [selectedMemberId, setSelectedMemberId] = useState('all');
   const [selectedTransferKey, setSelectedTransferKey] = useState('');
   const [status, setStatus] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading');
@@ -46,6 +47,7 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
   useEffect(() => {
     let active = true;
     setBill(null);
+    setPaymentRecipientMemberId(null);
     setStatus('loading');
     setSelectedMemberId('all');
     setSelectedTransferKey('');
@@ -79,6 +81,7 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
           return;
         }
         setBill(normaliseBill(row as Record<string, unknown>));
+        setPaymentRecipientMemberId(typeof row.paymentRecipientMemberId === 'string' ? row.paymentRecipientMemberId : null);
         setStatus('ready');
       } catch {
         if (active) setStatus('error');
@@ -123,7 +126,7 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
     ? (bill.expenses || []).reduce((sum, expense) => sum + expense.items.filter(item => Array.isArray(item.assignedMemberIds) && item.assignedMemberIds.length === 0).length, 0)
     : (bill?.items || []).filter(item => !item.assignedMemberIds?.length).length;
   const transferKey = (transfer: (typeof settlements)[number]) =>
-    `${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`;
+    JSON.stringify([transfer.fromMemberId, transfer.toMemberId, transfer.amount]);
   const activeTransfer = selectedTransfers.length === 1
     ? selectedTransfers[0]
     : selectedTransfers.find(transfer => transferKey(transfer) === selectedTransferKey);
@@ -131,12 +134,12 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
   const formatAmount = (amount: number) => formatCurrency(amount, bill?.currency, locale);
   const copyValue = async (value: string, key: string) => {
     if (!value || value === '—') return;
-    await navigator.clipboard.writeText(value);
+    try { await navigator.clipboard.writeText(value); } catch { setCopiedKey('copy-error'); return; }
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey(current => current === key ? null : current), 2000);
   };
-  const amountToCopy = Math.round(activeTransfer?.amount || 0);
-  const copyAmount = () => copyValue(String(amountToCopy), 'amount');
+  const amountToCopy = activeTransfer?.amount ?? 0;
+  const copyAmount = () => copyValue(publicTransferCopyValue(amountToCopy), 'amount');
   const dismissPwa = () => { setPwaVisible(false); try { sessionStorage.setItem('fairshare_pwa_banner_dismissed', 'true'); } catch { /* storage may be unavailable */ } };
   const installPwa = async () => {
     if (!installEvent) return;
@@ -149,15 +152,15 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
   if (status === 'error' || !bill || !totals) return <PageMessage text={t('public_bill_error', locale)} locale={locale} />;
 
   return (
-    <main className="min-h-screen bg-canvas px-4 py-8 text-ink sm:px-6">
-      <div className="mx-auto max-w-2xl space-y-5">
-        {pwaVisible && <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-xs text-ink-2"><span className="min-w-0">{installEvent ? <button type="button" onClick={() => void installPwa()} className="inline-flex items-center gap-2 font-semibold text-accent"><Download className="h-4 w-4 shrink-0" />{t('pwa_install_btn', locale)}</button> : /iPad|iPhone|iPod/.test(navigator.userAgent) && !('standalone' in navigator && (navigator as Navigator & { standalone?: boolean }).standalone) ? t('pwa_ios_guide', locale) : null}</span><button type="button" aria-label="Close" onClick={dismissPwa} className="shrink-0 rounded-lg p-1 hover:bg-surface-2"><X className="h-4 w-4" /></button></div>}
-        <header className="rounded-3xl border border-line bg-surface p-6 text-center shadow-lg shadow-black/10">
+    <main className="min-h-screen bg-canvas px-3 py-4 text-ink sm:px-6 sm:py-8">
+      <div className="mx-auto max-w-2xl space-y-3 sm:space-y-5">
+        {pwaVisible && (installEvent || /iPad|iPhone|iPod/.test(navigator.userAgent) && !(navigator as Navigator & { standalone?: boolean }).standalone) && <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-xs text-ink-2"><span className="min-w-0">{installEvent ? <button type="button" onClick={() => void installPwa()} className="inline-flex items-center gap-2 font-semibold text-accent"><Download className="h-4 w-4 shrink-0" />{t('pwa_install_btn', locale)}</button> : /iPad|iPhone|iPod/.test(navigator.userAgent) && !('standalone' in navigator && (navigator as Navigator & { standalone?: boolean }).standalone) ? t('pwa_ios_guide', locale) : null}</span><button type="button" aria-label="Close" onClick={dismissPwa} className="shrink-0 rounded-lg p-1 hover:bg-surface-2"><X className="h-4 w-4" /></button></div>}
+        <header className="overflow-hidden rounded-3xl border border-line bg-surface px-4 py-5 text-center sm:p-7">
           <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-accent/15 text-accent"><QrCode /></div>
           <p className="text-xs uppercase tracking-[0.2em] text-ink-3">{t('public_bill_subtitle', locale)}</p>
           <h1 className="mt-2 break-words text-2xl font-bold">{bill.title}</h1>
           <p className="mt-1 text-sm text-ink-3">{formatDate(bill.date, locale)}</p>
-          <p className="mt-4 text-3xl font-bold text-accent">{formatAmount(totals.total)}</p>
+          <p className="mt-4 break-words text-[clamp(1.5rem,6.5vw,2.25rem)] font-bold tabular-nums text-accent">{formatAmount(totals.total)}</p>
         </header>
         {unassignedCount > 0 && <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-ink-2" role="status">
           {locale === 'ru' ? `${unassignedCount} позиций не назначены участникам и не включены в долг.`
@@ -165,26 +168,34 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
             : locale === 'zh' ? `${unassignedCount} 个项目未分配参与人，因此未计入成员欠款。`
             : `${unassignedCount} items are unassigned and have not been charged to any participant.`}
         </p>}
-        <section className="rounded-3xl border border-line bg-surface p-5">
+        <section className="min-w-0 rounded-2xl border border-line bg-surface p-3 sm:rounded-3xl sm:p-5">
           <h2 className="mb-3 text-sm font-semibold">{t('select_name_to_view', locale)}</h2>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => setSelectedMemberId('all')} className={`rounded-full px-4 py-2 text-sm ${selectedMemberId === 'all' ? 'bg-accent text-white' : 'bg-surface-2 text-ink-2'}`}>{t('total_bill_tab', locale)}</button>
-            {billMembers.map((member: Member) => <button type="button" key={member.id} onClick={() => setSelectedMemberId(member.id)} className={`rounded-full px-4 py-2 text-sm ${selectedMemberId === member.id ? 'bg-accent text-white' : 'bg-surface-2 text-ink-2'}`}>{member.name}</button>)}
+          <select aria-label={t('select_name_to_view', locale)} value={selectedMemberId} onChange={event => { setSelectedMemberId(event.target.value); setSelectedTransferKey(''); setCopiedKey(null); }} className="block min-h-11 w-full min-w-0 rounded-xl border border-line bg-surface-2 px-3 py-2 text-sm text-ink sm:hidden">
+            <option value="all">{t('total_bill_tab', locale)}</option>
+            {billMembers.map((member: Member) => <option key={member.id} value={member.id}>{member.name || member.id}</option>)}
+          </select>
+          <div className="hidden flex-wrap gap-2 sm:flex">
+            <button type="button" aria-pressed={selectedMemberId === 'all'} onClick={() => { setSelectedMemberId('all'); setSelectedTransferKey(''); setCopiedKey(null); }} className={`rounded-full px-4 py-2 text-sm ${selectedMemberId === 'all' ? 'bg-accent text-white' : 'bg-surface-2 text-ink-2'}`}>{t('total_bill_tab', locale)}</button>
+            {billMembers.map((member: Member) => <button type="button" key={member.id} aria-pressed={selectedMemberId === member.id} onClick={() => { setSelectedMemberId(member.id); setSelectedTransferKey(''); setCopiedKey(null); }} className={`max-w-full break-words rounded-full px-4 py-2 text-sm ${selectedMemberId === member.id ? 'bg-accent text-white' : 'bg-surface-2 text-ink-2'}`}>{member.name || member.id}</button>)}
           </div>
-          {selectedMember && selectedBreakdown && <div className="mt-5 overflow-hidden rounded-2xl border border-accent/20">
+          {selectedMemberId === 'all' && <div className="mt-3 space-y-2 rounded-xl bg-surface-2 p-3 text-sm">
+            {breakdowns.map(member => <div key={member.memberId} className="flex items-start justify-between gap-3"><span className="min-w-0 break-words text-ink-2">{billMembers.find(m => m.id === member.memberId)?.name || '—'}</span><span className="shrink-0 font-semibold tabular-nums">{formatAmount(member.totalOwed)}</span></div>)}
+            <div className="flex justify-between gap-3 border-t border-line pt-2 font-semibold"><span>{t('total_bill_tab', locale)}</span><span className="text-accent">{formatAmount(totals.total)}</span></div>
+          </div>}
+          {selectedMember && selectedBreakdown && <div className="mt-3 overflow-hidden rounded-2xl border border-accent/20">
             <div className="bg-accent/10 p-4">
               <p className="text-sm font-semibold">{selectedTransfers.length > 0 ? (locale === 'ru' ? 'К переводу' : locale === 'zh' ? '待转账' : locale === 'vi' ? 'Cần chuyển' : 'Transfers due') : (isSelectedPayer ? t('payerAdvance_label', locale) : (locale === 'ru' ? 'Доля участника' : locale === 'zh' ? '个人份额' : locale === 'vi' ? 'Phần tiền của bạn' : 'Your share'))}</p>
               {isSelectedPayer && <p className="mt-1 text-sm text-ink-2">{t('recipient_net_label', locale)}</p>}
-              <strong className="mt-2 block text-2xl font-bold text-accent">{formatAmount(selectedTransfers.length > 0 ? selectedTransfers.reduce((sum, transfer) => sum + transfer.amount, 0) : (isSelectedPayer ? amountReceived : selectedBreakdown.totalOwed))}</strong>
+              <strong className="mt-2 block break-words text-xl font-bold tabular-nums text-accent sm:text-2xl">{formatAmount(selectedTransfers.length > 0 ? selectedTransfers.reduce((sum, transfer) => sum + transfer.amount, 0) : (isSelectedPayer ? amountReceived : selectedBreakdown.totalOwed))}</strong>
             </div>
             <div className="border-t border-line p-4">
               <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-ink-3">{t('items_label', locale)}</h3>
-              <div className="space-y-2.5 text-sm">{filteredItems.length ? filteredItems.map((item) => <div className="flex items-start justify-between gap-3" key={`${item.section}-${item.id}`}><span className="min-w-0 text-ink-2">{item.section ? <span className="block text-xs text-ink-3">{item.section}</span> : null}{item.name} <span className="ml-1 rounded-full bg-surface-2 px-2 py-0.5 text-xs text-ink-3">x{item.quantity}</span></span><span className="shrink-0 font-medium">{formatAmount(item.personalTotal)}</span></div>) : <p className="text-ink-3">{t('no_assigned_items', locale)}</p>}</div>
-              {filteredItems.length > 0 && <div className="mt-3 flex justify-between border-t border-line pt-3 text-sm font-semibold"><span>{t('personal_food_total', locale)}</span><span>{formatAmount(selectedBreakdown.subtotal)}</span></div>}
+              <div className="space-y-2.5 text-sm">{filteredItems.length ? filteredItems.map((item) => <div className="flex items-start justify-between gap-3" key={`${item.section}-${item.id}`}><span className="min-w-0 break-words text-ink-2">{item.section ? <span className="block text-xs text-ink-3">{item.section}</span> : null}{item.name} <span className="ml-1 rounded-full bg-surface-2 px-2 py-0.5 text-xs text-ink-3">x{item.quantity}</span></span><span className="shrink-0 font-medium">{formatAmount(item.personalTotal)}</span></div>) : <p className="text-ink-3">{t('no_assigned_items', locale)}</p>}</div>
+              {filteredItems.length > 0 && <div className="mt-3 flex flex-wrap justify-between gap-2 border-t border-line pt-3 text-sm font-semibold"><span>{t('personal_food_total', locale)}</span><span>{formatAmount(selectedBreakdown.subtotal)}</span></div>}
             </div>
           </div>}
         </section>
-        {showPaymentSection && <section className="rounded-3xl border border-line bg-surface p-5">
+        {showPaymentSection && <section className="min-w-0 rounded-2xl border border-line bg-surface p-3 sm:rounded-3xl sm:p-5">
           <h2 className="flex items-center gap-2 text-lg font-semibold"><CreditCard className="h-5 w-5 text-accent" /> {t('transfer_info_title', locale)}</h2>
           {selectedTransfers.length > 1 && <div className="my-3 flex flex-wrap gap-2" role="group" aria-label={locale === 'ru' ? 'Выберите получателя' : 'Choose recipient'}>
             {selectedTransfers.map(transfer => <button key={transferKey(transfer)} type="button" onClick={() => setSelectedTransferKey(transferKey(transfer))}
@@ -193,18 +204,60 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
             </button>)}
           </div>}
           {activeTransfer ? <>
-           <p className="mt-2 text-sm text-ink-2">{billMembers.find(member => member.id === activeTransfer.toMemberId)?.name || '—'} · {formatAmount(activeTransfer.amount)}</p>
-           <p className="mt-3 text-xs text-ink-3" role="status">{{vi: 'Link công khai không hiển thị thông tin ngân hàng. Hãy hỏi người nhận hoặc dùng hóa đơn được chia sẻ trong FairShare.', en: 'Public links do not reveal bank details. Ask the recipient or use the bill shared with your FairShare account.', ru: 'Публичная ссылка не содержит банковских реквизитов. Запросите их у получателя или откройте счёт, которым поделились в FairShare.', zh: '公开链接不显示银行信息。请联系收款人或在 FairShare 中打开共享账单。'}[locale]}</p>
-           <button type="button" onClick={() => void copyAmount()} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-line px-3 py-3 text-xs font-semibold hover:bg-surface-2">{copiedKey === 'amount' ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}{copiedKey === 'amount' ? t('copied_amount', locale) : t('copy_amount', locale, { amount: formatAmount(amountToCopy) })}</button>
+           <div className="mt-3 space-y-1 rounded-xl bg-surface-2 p-3"><p className="break-words text-sm text-ink-2">{billMembers.find(member => member.id === activeTransfer.toMemberId)?.name || '—'}</p><p className="break-words text-xl font-bold tabular-nums text-accent">{formatAmount(activeTransfer.amount)}</p></div>
+           <button type="button" onClick={() => void copyAmount()} className="mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-line px-3 py-3 text-center text-sm font-semibold hover:bg-surface-2">{copiedKey === 'amount' ? <Check className="h-4 w-4 shrink-0" /> : <Copy className="h-4 w-4 shrink-0" />}{copiedKey === 'amount' ? t('copied_amount', locale) : t('copy_amount', locale, { amount: formatAmount(amountToCopy) })}</button>
+           {copiedKey === 'copy-error' && <p role="alert" className="mt-2 text-xs text-rose-500">{{vi:'Không thể sao chép. Hãy sao chép thủ công.',en:'Copy failed. Please copy manually.',ru:'Не удалось скопировать. Скопируйте вручную.',zh:'复制失败，请手动复制。'}[locale]}</p>}
+           {paymentRecipientMemberId === activeTransfer.toMemberId ? <PublicPaymentDetails key={JSON.stringify([billId, token, activeTransfer.fromMemberId, activeTransfer.toMemberId])} billId={billId} token={token} fromId={activeTransfer.fromMemberId} toId={activeTransfer.toMemberId} currency={bill.currency} locale={locale} /> : <p className="mt-3 text-xs leading-relaxed text-ink-3">{{vi:'Người nhận chưa cho phép công khai thông tin chuyển khoản qua link này. Hãy liên hệ người nhận hoặc mở hóa đơn được chia sẻ trong FairShare.',en:'The recipient has not enabled public payment details for this link. Contact them or open your shared bill in FairShare.',ru:'Получатель не открыл реквизиты для этой ссылки. Свяжитесь с ним или откройте общий счёт в FairShare.',zh:'收款人未允许通过此链接公开收款信息。请联系收款人或在 FairShare 中打开共享账单。'}[locale]}</p>}
           </> : <p className="mt-3 text-sm text-ink-3">{locale === 'ru' ? 'Выберите конкретного получателя выше. Нельзя использовать реквизиты владельца счёта по умолчанию.' : locale === 'vi' ? 'Chọn người nhận ở trên. Không tự dùng tài khoản chủ hóa đơn.' : locale === 'zh' ? '请选择实际收款人，不能默认使用账单所有者账户。' : 'Choose a recipient above. The bill owner is not automatically the payee.'}</p>}
         </section>}
-        <button type="button" onClick={() => { window.location.href = '/'; }} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-accent px-5 py-4 text-center font-semibold text-white hover:opacity-90">{t('create_bill_cta', locale)} <ArrowRight className="h-4 w-4" /></button>
+        <button type="button" onClick={() => { window.location.href = '/'; }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-3 py-3 text-center text-sm font-semibold text-white hover:opacity-90 sm:rounded-2xl sm:py-4">{t('create_bill_cta', locale)} <ArrowRight className="h-4 w-4 shrink-0" /></button>
         <a href="/" className="flex items-center justify-center gap-2 text-sm text-ink-3"><Home className="h-4 w-4" /> {t('home_link', locale)}</a>
       </div>
     </main>
   );
 }
 
+
+
+function PublicPaymentDetails({ billId, token, fromId, toId, currency, locale }: { billId: string; token: string; fromId: string; toId: string; currency: BillSession['currency']; locale: 'vi' | 'en' | 'ru' | 'zh' }) {
+  const [fields, setFields] = useState<{ label: string; value: string }[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const live = useRef(true);
+  const pending = useRef(false);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const copy = {
+    vi: { show:'Xem thông tin chuyển khoản', hide:'Ẩn thông tin chuyển khoản', bank:'Ngân hàng', account:'Số tài khoản', phone:'Số điện thoại SBP', holder:'Chủ tài khoản', unavailable:'Thông tin không còn được phép hiển thị hoặc chưa được thiết lập.', error:'Không thể tải thông tin. Vui lòng thử lại.', copied:'Đã sao chép', copy:'Sao chép', failed:'Không thể sao chép' },
+    en: { show:'View payment details', hide:'Hide payment details', bank:'Bank', account:'Account number', phone:'SBP phone', holder:'Account holder', unavailable:'Details are no longer available or have not been set up.', error:'Could not load details. Please retry.', copied:'Copied', copy:'Copy', failed:'Copy failed' },
+    ru: { show:'Показать реквизиты', hide:'Скрыть реквизиты', bank:'Банк', account:'Номер счёта', phone:'Телефон СБП', holder:'Получатель', unavailable:'Реквизиты недоступны или не заполнены.', error:'Не удалось загрузить реквизиты. Повторите.', copied:'Скопировано', copy:'Копировать', failed:'Ошибка копирования' },
+    zh: { show:'查看收款信息', hide:'隐藏收款信息', bank:'银行', account:'银行账号', phone:'SBP 手机号', holder:'账户持有人', unavailable:'收款信息已不可用或尚未设置。', error:'无法加载收款信息，请重试。', copied:'已复制', copy:'复制', failed:'复制失败' },
+  }[locale];
+  const toggle = async () => {
+    if (pending.current) return;
+    setNotice('');
+    if (fields) { setFields(null); return; }
+    if (!supabase) { setNotice(copy.error); return; }
+    pending.current = true; setBusy(true);
+    try {
+      const { data, error } = await bounded(supabase.rpc('fairshare_get_public_payment_details', {
+        p_bill_id: billId, p_token: token, p_from_member_id: fromId, p_to_member_id: toId,
+      }));
+      if (!live.current) return;
+      if (error) throw error;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) { setNotice(copy.unavailable); return; }
+      const keys = currency === 'RUB' ? [['russia_bank',copy.bank],['phone_number',copy.phone],['russia_account_holder',copy.holder]] : [['bank_name',copy.bank],['account_number',copy.account],['account_holder',copy.holder]];
+      const next = keys.flatMap(([key,label]) => typeof data[key] === 'string' && data[key].trim() ? [{ label, value: data[key] as string }] : []);
+      if (!next.length) { setNotice(copy.unavailable); return; }
+      setFields(next);
+    } catch { if (live.current) setNotice(copy.error); }
+    finally { pending.current = false; if (live.current) setBusy(false); }
+  };
+  return <div className="mt-3 space-y-2">
+    <button type="button" aria-expanded={Boolean(fields)} disabled={busy} onClick={() => void toggle()} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent/10 px-3 py-3 text-center text-sm font-semibold text-accent disabled:opacity-50"><CreditCard size={16} className="shrink-0" />{busy ? t('loading',locale) : fields ? copy.hide : copy.show}</button>
+    {fields && <div className="space-y-2 rounded-xl border border-line p-3">{fields.map(field => <div key={field.label} className="flex items-center justify-between gap-2"><div className="min-w-0"><p className="text-xs text-ink-3">{field.label}</p><p className="break-all text-sm font-semibold">{field.value}</p></div><button type="button" aria-label={`${copy.copy}: ${field.label}`} className="shrink-0 rounded-lg border border-line p-2 text-accent" onClick={() => { void (async () => { try { await navigator.clipboard.writeText(field.value); if (live.current) setNotice(copy.copied); } catch { if (live.current) setNotice(copy.failed); } })(); }}><Copy size={16} /></button></div>)}</div>}
+    {notice && <p role="status" className="text-xs text-ink-2">{notice}</p>}
+  </div>;
+}
 
 function PageMessage({ text, locale }: { text: string; locale: 'vi' | 'ru' | 'en' | 'zh' }) {
   return <main className="flex min-h-screen items-center justify-center bg-canvas px-6 text-center text-ink"><div className="rounded-3xl border border-line bg-surface p-8 shadow-lg"><p>{text}</p><a href="/" className="mt-5 inline-flex items-center gap-2 text-accent">{t('home_link', locale)} <ArrowRight className="h-4 w-4" /></a></div></main>;

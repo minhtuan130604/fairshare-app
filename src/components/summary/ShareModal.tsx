@@ -1,9 +1,9 @@
 
 
 
-import { Download, Check, QrCode, Smartphone, Share2, Link2, Image, FileSpreadsheet, ShieldCheck, AlertCircle } from 'lucide-react';
+import { Download, Check, QrCode, Smartphone, Share2, Link2, Image, FileSpreadsheet, ShieldCheck, AlertCircle, Copy, ExternalLink, Trash2 } from 'lucide-react';
 import { exportBillToCsv } from '../../utils/exportCsv';
-import { captureBillSession, isBillSessionCurrent, useBillStore } from '../../store/useBillStore';
+import { billSaveRevision, captureBillSession, isBillSessionCurrent, useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { isValidUUID } from '../../utils/isValidUUID';
@@ -76,6 +76,8 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkNotice, setLinkNotice] = useState('');
   const [revokeConfirm, setRevokeConfirm] = useState(false);
+  const [paymentOptIn, setPaymentOptIn] = useState(false);
+  const [localLink, setLocalLink] = useState<{ ownerId: string; billId: string; session: number; url: string; payment: boolean } | null>(null);
   const linkRequest = useRef<object | null>(null);
   useEffect(() => {
     linkRequest.current = null;
@@ -86,6 +88,11 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
     return () => { linkRequest.current = null; };
   }, [isOpen, authUserId, currentBill?.id]);
   
+  useEffect(() => {
+    setLocalLink(null);
+    setPaymentOptIn(false);
+  }, [authUserId, currentBill?.id]);
+
   const receiptRef = useRef<HTMLDivElement>(null);
 
   if (!currentBill) return null;
@@ -162,46 +169,60 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   const canCreateLink = Boolean(authUserId && !currentBill.isSharedBill &&
     (!currentBill.user_id || currentBill.user_id === authUserId));
   const linkError = {vi: 'Không thể tạo hoặc sao chép link. Hãy kiểm tra lưu hóa đơn và thử lại.', en: 'Could not create or copy the link. Check that the bill is saved and try again.', ru: 'Не удалось создать или скопировать ссылку. Проверьте сохранение счёта и повторите попытку.', zh: '无法创建或复制链接。请检查账单是否已保存后重试。'}[locale];
+  // A public capability is intentionally never persisted in browser storage.
+  // Reuse it only in this mounted account/bill session; old links can be revoked
+  // even when the client no longer possesses their original token.
+  const knownLink = localLink && localLink.ownerId === authUserId && localLink.billId === currentBill.id &&
+    isBillSessionCurrent(localLink.session, localLink.ownerId) ? localLink : null;
+  const canPublishOwnPayment = Boolean(canCreateLink && isRecipientMyAccount && paymentRecipient &&
+    (isVnd ? recipientPayment?.bank_name && recipientPayment?.account_number : isRub && recipientPayment?.phone_number));
+  const linkCopy = {
+    vi: { create: 'Tạo link chia sẻ', created: 'Link đã tạo trong phiên này', copy: 'Sao chép link', preview: 'Mở xem trước', share: 'Gửi link', payment: 'Cho phép xem thông tin chuyển khoản của tôi', hint: 'Bất kỳ ai có link này đều có thể xem số tài khoản hoặc số điện thoại SBP của bạn khi bạn là người nhận tiền. QR vẫn riêng tư.', unavailable: 'Chỉ người nhận tiền mới có thể công khai thông tin của chính mình. Với người nhận khác, hãy dùng chia sẻ trong FairShare.', fixed: 'Muốn đổi quyền, hãy thu hồi link cũ rồi tạo link mới.', noLink: 'Link chỉ xem, có thể thu hồi bất cứ lúc nào.', ownerOnly: 'Chỉ chủ hóa đơn có thể tạo và quản lý link.' },
+    en: { create: 'Create share link', created: 'Link created in this session', copy: 'Copy link', preview: 'Preview', share: 'Share link', payment: 'Allow viewing my payment details', hint: 'Anyone with this link can see your bank account or SBP phone when you are the payee. QR stays private.', unavailable: 'Only the payee may publish their own details. For other payees, share inside FairShare.', fixed: 'To change access, revoke the old links and create a new link.', noLink: 'View-only link. Revoke at any time.', ownerOnly: 'Only the bill owner can create and manage links.' },
+    ru: { create: 'Создать ссылку', created: 'Ссылка создана в этой сессии', copy: 'Копировать', preview: 'Просмотр', share: 'Отправить', payment: 'Показать мои реквизиты', hint: 'Любой, у кого есть ссылка, увидит ваш счёт или телефон СБП, если вы получатель. QR остаётся приватным.', unavailable: 'Получатель может открыть только свои реквизиты. Для других получателей поделитесь счётом в FairShare.', fixed: 'Чтобы изменить доступ, отзовите старые ссылки и создайте новую.', noLink: 'Только просмотр. Доступ можно отозвать.', ownerOnly: 'Ссылками управляет только владелец счёта.' },
+    zh: { create: '创建分享链接', created: '本次会话已创建链接', copy: '复制链接', preview: '预览', share: '发送链接', payment: '允许查看我的收款信息', hint: '任何持有链接的人都可以在您为收款人时查看您的银行账号或 SBP 手机号。二维码仍为私密信息。', unavailable: '收款人只能公开自己的收款信息。其他收款人请通过 FairShare 分享账单。', fixed: '如需更改权限，请撤销旧链接并创建新链接。', noLink: '仅查看，可随时撤销。', ownerOnly: '仅账单所有者可创建和管理链接。' },
+  }[locale];
+  const copyLink = async () => {
+    if (!knownLink || !isOpen || linkRequest.current || !authUserId) return;
+    const request = {};
+    linkRequest.current = request;
+    const valid = () => linkRequest.current === request && isBillSessionCurrent(knownLink.session, authUserId) &&
+      useBillStore.getState().currentBill?.id === knownLink.billId;
+    setLinkBusy(true); setLinkNotice('');
+    try {
+      await navigator.clipboard.writeText(knownLink.url);
+      if (valid()) setCopied(true);
+    } catch { if (valid()) setLinkNotice(linkError); }
+    finally { if (linkRequest.current === request) { linkRequest.current = null; setLinkBusy(false); } }
+  };
   const handleShareURL = async () => {
-    if (!isOpen || !canCreateLink || !authUserId || !supabase ||
-        unknownAssignments.length || unknownPayers.length || linkRequest.current) return;
+    if (!isOpen || !canCreateLink || !authUserId || !supabase || knownLink ||
+        unknownAssignments.length || unknownPayers.length || linkRequest.current ||
+        (paymentOptIn && !canPublishOwnPayment)) return;
     const request = {};
     linkRequest.current = request;
     const session = captureBillSession();
-    const valid = () => linkRequest.current === request &&
-      isBillSessionCurrent(session, authUserId) &&
-      useBillStore.getState().currentBill === currentBill;
-    setLinkBusy(true);
-    setLinkNotice('');
+    const revision = billSaveRevision(currentBill);
+    const valid = () => linkRequest.current === request && isBillSessionCurrent(session, authUserId) &&
+      useBillStore.getState().currentBill?.id === currentBill.id;
+    setLinkBusy(true); setLinkNotice(''); setCopied(false);
     try {
       const saved = await useBillStore.getState().saveBillToCloud(currentBill);
       if (!valid()) return;
-      if (saved.status !== 'saved') throw new Error('Bill not saved');
-      const { data: token, error } = await bounded(supabase.rpc('fairshare_create_public_bill_link', {
-        p_bill_id: currentBill.id,
-      }));
+      const active = useBillStore.getState().currentBill;
+      if (!active || billSaveRevision(active) !== revision || saved.status !== 'saved' ||
+          saved.billId !== currentBill.id || saved.ownerId !== authUserId || saved.revision !== revision) throw new Error('Bill not saved');
+      const { data: token, error } = await bounded(paymentOptIn && paymentRecipient
+        ? supabase.rpc('fairshare_create_payment_public_bill_link', { p_bill_id: currentBill.id, p_recipient_member_id: paymentRecipient.id })
+        : supabase.rpc('fairshare_create_public_bill_link', { p_bill_id: currentBill.id }));
       if (!valid()) return;
       if (error || !isPublicBillToken(token)) throw new Error('Link unavailable');
-      const shareUrl = buildPublicBillUrl(window.location.origin, currentBill.id, token);
-      if (typeof navigator.share === 'function') {
-        try {
-          await navigator.share({ title: currentBill.title || 'FairShare', url: shareUrl });
-          return;
-        } catch (error) {
-          if (error instanceof DOMException && error.name === 'AbortError') return;
-        }
-      }
-      if (!valid()) return;
-      await navigator.clipboard.writeText(shareUrl);
-      if (valid()) setCopied(true);
-    } catch {
-      if (valid()) setLinkNotice(linkError);
-    } finally {
-      if (linkRequest.current === request) {
-        linkRequest.current = null;
-        setLinkBusy(false);
-      }
-    }
+      const url = buildPublicBillUrl(window.location.origin, currentBill.id, token);
+      // Save the capability before attempting clipboard; clipboard rejection
+      // must not cause another token to be minted on retry.
+      setLocalLink({ ownerId: authUserId, billId: currentBill.id, session, url, payment: paymentOptIn });
+    } catch { if (valid()) setLinkNotice(linkError); }
+    finally { if (linkRequest.current === request) { linkRequest.current = null; setLinkBusy(false); } }
   };
 
   const revokeCopy = {
@@ -222,7 +243,7 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       const { data, error } = await bounded(supabase.rpc('fairshare_revoke_public_bill_links', { p_bill_id: currentBill.id }));
       if (!valid()) return;
       if (error || typeof data !== 'number' || !Number.isInteger(data) || data < 0) throw new Error('Link revocation failed');
-      setCopied(false); setRevokeConfirm(false); setLinkNotice(revokeCopy.success);
+      setLocalLink(null); setPaymentOptIn(false); setCopied(false); setRevokeConfirm(false); setLinkNotice(revokeCopy.success);
     } catch { if (valid()) setLinkNotice(revokeCopy.error); }
     finally {
       if (linkRequest.current === request) { linkRequest.current = null; setLinkBusy(false); }
@@ -281,23 +302,32 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       </div>
       {isOpen && canCreateLink && authUserId && <BillShareAccess key={`${authUserId}:${currentBill.id}`} billId={currentBill.id} ownerId={authUserId} />}
       <div className="fs-share-section-title">{shareCopy.linkLabel}</div>
-      <div className="fs-share-action fs-share-link-card">
-        <span className="fs-share-icon"><Link2 size={20} aria-hidden="true" /></span>
-        <span className="fs-share-action-copy"><strong>{shareCopy.linkTitle}</strong><small>{shareCopy.linkHint}</small></span>
-        <button type="button" onClick={handleShareURL} disabled={!canCreateLink || linkBusy || revokeConfirm || unknownAssignments.length > 0 || unknownPayers.length > 0} className="fs-share-link-button">
-          {copied ? <Check size={16} aria-hidden="true" /> : <Share2 size={16} aria-hidden="true" />}
-          <span>{linkBusy ? t('loading', locale) : copied ? t('copiedLink', locale) : shareCopy.linkAction}</span>
-        </button>
+      <div className="min-w-0 space-y-3 rounded-2xl border border-line bg-surface p-3 sm:p-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="fs-share-icon shrink-0"><Link2 size={20} aria-hidden="true" /></span>
+          <span className="min-w-0 flex-1"><strong className="block break-words text-sm">{shareCopy.linkTitle}</strong><small className="mt-1 block text-xs text-ink-3">{knownLink ? linkCopy.created : linkCopy.noLink}</small></span>
+        </div>
+        {canCreateLink ? <>
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-surface-2 p-3">
+            <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-accent" checked={knownLink ? knownLink.payment : paymentOptIn}
+              disabled={Boolean(knownLink) || linkBusy || (!canPublishOwnPayment && !paymentOptIn) || revokeConfirm} onChange={event => setPaymentOptIn(event.target.checked)} />
+            <span className="min-w-0"><strong className="block text-sm">{linkCopy.payment}</strong><small className="mt-1 block text-xs leading-relaxed text-ink-3">{knownLink ? linkCopy.fixed : canPublishOwnPayment ? linkCopy.hint : linkCopy.unavailable}</small></span>
+          </label>
+          {knownLink ? <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => void copyLink()} disabled={linkBusy || revokeConfirm} className="col-span-2 flex min-h-11 items-center justify-center gap-2 rounded-xl bg-accent px-3 py-3 text-center text-sm font-semibold text-white disabled:opacity-50">{copied ? <Check size={17} /> : <Copy size={17} />}{copied ? t('copiedLink', locale) : linkCopy.copy}</button>
+            <a href={knownLink.url} target="_blank" rel="noopener noreferrer" className={`${typeof navigator.share === 'function' ? '' : 'col-span-2'} flex min-h-11 items-center justify-center gap-2 rounded-xl border border-line px-2 py-2 text-center text-xs font-semibold`}><ExternalLink size={16} className="shrink-0" />{linkCopy.preview}</a>
+            {typeof navigator.share === 'function' ? <button type="button" disabled={linkBusy || revokeConfirm} onClick={() => { void navigator.share({ title: currentBill.title || 'FairShare', url: knownLink.url }).catch(() => undefined); }} className="flex min-h-11 items-center justify-center gap-2 rounded-xl border border-line px-2 py-2 text-center text-xs font-semibold"><Share2 size={16} className="shrink-0" />{linkCopy.share}</button> : null}
+          </div> : <button type="button" onClick={() => void handleShareURL()} disabled={linkBusy || revokeConfirm || unknownAssignments.length > 0 || unknownPayers.length > 0 || (paymentOptIn && !canPublishOwnPayment)} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-accent px-3 py-3 text-center text-sm font-semibold text-white disabled:opacity-50"><Link2 size={17} />{linkBusy ? t('loading', locale) : linkCopy.create}</button>}
+          {!revokeConfirm ? <button type="button" disabled={linkBusy} onClick={() => setRevokeConfirm(true)} className="flex min-h-10 w-full items-center justify-center gap-2 rounded-xl border border-rose-500/30 px-2 py-2 text-xs font-semibold text-rose-500"><Trash2 size={15} />{revokeCopy.action}</button> : <div className="space-y-2 rounded-xl border border-rose-500/30 p-3 text-xs">
+            <p>{revokeCopy.confirm}</p>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" disabled={linkBusy} onClick={() => setRevokeConfirm(false)} className="min-h-10 rounded-lg border border-line px-2">{revokeCopy.cancel}</button>
+              <button type="button" disabled={linkBusy} className="min-h-10 rounded-lg bg-rose-500/10 px-2 font-semibold text-rose-500" onClick={() => void revokeLinks()}>{revokeCopy.action}</button>
+            </div>
+          </div>}
+        </> : <p className="text-xs text-ink-3">{linkCopy.ownerOnly}</p>}
+        {linkNotice && <p role="status" className="break-words text-xs text-ink-2">{linkNotice}</p>}
       </div>
-      {canCreateLink && <div className="space-y-2 text-xs">
-        {!revokeConfirm ? <button type="button" disabled={linkBusy} onClick={() => setRevokeConfirm(true)} className="text-ink-3 underline">{revokeCopy.action}</button> : <div className="rounded-xl border border-line p-3 space-y-2">
-          <p>{revokeCopy.confirm}</p>
-          <div className="flex justify-end gap-3">
-            <button type="button" disabled={linkBusy} onClick={() => setRevokeConfirm(false)}>{revokeCopy.cancel}</button>
-            <button type="button" disabled={linkBusy} className="font-semibold text-rose-500" onClick={() => void revokeLinks()}>{revokeCopy.action}</button>
-          </div>
-        </div>}
-      </div>}
       <div className="fs-share-section-title">{shareCopy.exportLabel}</div>
       <div className="fs-share-export-grid">
         <button type="button" onClick={() => void handleExportImage()} disabled={exporting || unknownAssignments.length > 0} className="fs-share-export-tile">
@@ -311,7 +341,6 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
           <Download size={16} aria-hidden="true" />
         </button>
       </div>
-      {linkNotice && <div className="fs-share-notice" role="status"><AlertCircle size={17} />{linkNotice}</div>}
       {exportNotice && <div className="fs-share-notice" role="status"><AlertCircle size={17} />{exportNotice}</div>}
       <div className="fs-share-privacy"><ShieldCheck size={17} aria-hidden="true" /><span>{shareCopy.privacy}</span></div>
     </div>

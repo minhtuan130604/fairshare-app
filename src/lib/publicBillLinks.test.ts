@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildPublicBillUrl, isPublicBillToken, parsePublicBillRoute } from './publicBillLinks';
+import { buildPublicBillUrl, isPublicBillToken, parsePublicBillRoute, publicTransferCopyValue } from './publicBillLinks';
 
 const token = 'a'.repeat(64);
 describe('public bill capability links', () => {
@@ -22,4 +22,12 @@ describe('public bill capability links', () => {
   it('never emits an insecure legacy link on token failure', () => {
     expect(() => buildPublicBillUrl('https://example.invalid', 'b1', '')).toThrow();
   });
+});
+
+it('preserves fractional transfer amounts when copying', () => {
+  expect(publicTransferCopyValue(4999999.5)).toBe('4999999.5');
+  expect(publicTransferCopyValue(12.34)).toBe('12.34');
+  expect(publicTransferCopyValue(120000)).toBe('120000');
+  expect(publicTransferCopyValue(Number.NaN)).toBe('');
+  expect(publicTransferCopyValue(-1)).toBe('');
 });
