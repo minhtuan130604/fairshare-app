@@ -1,0 +1,158 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mocks = vi.hoisted(() => ({ rpc: vi.fn(), from: vi.fn(), signUp: vi.fn(), signOut: vi.fn(), update: vi.fn(), eq: vi.fn(), is: vi.fn(), select: vi.fn(), maybeSingle: vi.fn() }));
+vi.mock('../lib/supabase', () => ({ supabase: { rpc: mocks.rpc, from: mocks.from, auth: { signUp: mocks.signUp } } }));
+vi.mock('../store/saveQueue', () => ({ bounded: (request: unknown) => request }));
+vi.mock('../hooks/useLocale', () => ({ useLocale: () => ({ locale: 'en' }), t: (key: string) => key }));
+vi.mock('../store/useAuthStore', async () => {
+  const { create } = await import('zustand');
+  return { useAuthStore: create<{ user: { id: string; email: string } | null; isTransitioning: boolean; signOut: () => void }>(() => ({ user: null, isTransitioning: false, signOut: mocks.signOut })) };
+});
+import { useAuthStore } from '../store/useAuthStore';
+import { AdminPage } from './AdminPage';
+
+const actor = { id: 'actor', email: 'actor@example.test' };
+const row = (id: string, is_admin: boolean | undefined) => ({ id, email: `${id}@example.test`, display_name: id, is_admin, role: is_admin ? 'admin' : 'user', created_at: '2026-01-01T00:00:00Z' });
+const rows = [row('actor', false), row('other-admin', true), row('unknown-role', undefined), row('ordinary', false)];
+const ticket = { id: 'ticket', user_id: 'ordinary', user_email: 'ordinary@example.test', user_name: 'Support fixture', type: 'support', message: 'Fixture question', status: 'pending', admin_reply: null, replied_at: null, rating: null, created_at: '2026-01-01T00:00:00Z' };
+const ok = (data: unknown) => ({ data, error: null });
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(r => { resolve = r; });
+  return { promise, resolve };
+}
+let root: Root;
+let host: HTMLDivElement;
+let previousActEnvironment: unknown;
+const button = (text: string) => {
+  const element = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes(text));
+  if (!element) throw new Error(`Missing button: ${text}`);
+  return element;
+};
+const click = async (text: string) => { await act(async () => button(text).click()); };
+const enter = async (element: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+  await act(async () => {
+    const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(element, value);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+};
+const mount = async () => { await act(async () => root.render(<AdminPage />)); };
+const calls = (name: string) => mocks.rpc.mock.calls.filter(call => call[0] === name);
+const userRow = (id: string) => Array.from(host.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(`${id}@example.test`));
+const replyInput = () => host.querySelector<HTMLInputElement>('input[placeholder="Nhập câu trả lời cho người dùng này..."]')!;
+const prepareReply = async () => { await mount(); await click('3. Trả lời User'); await enter(replyInput(), 'Fixture answer'); };
+const prepareBroadcast = async () => {
+  await mount(); await click('adminBroadcast');
+  await enter(host.querySelector<HTMLInputElement>('[role="dialog"] input')!, 'Fixture title');
+  await enter(host.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!, 'Fixture body');
+  return host.querySelector<HTMLFormElement>('[role="dialog"] form')!;
+};
+
+beforeEach(() => {
+  previousActEnvironment = (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: unknown }).IS_REACT_ACT_ENVIRONMENT;
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  for (const mock of Object.values(mocks)) mock.mockReset();
+  useAuthStore.setState({ user: actor as never, isTransitioning: false });
+  mocks.rpc.mockImplementation(async (name: string) => {
+    if (name === 'is_app_admin') return ok(useAuthStore.getState().user?.id === actor.id);
+    if (name === 'get_admin_overview_stats') return ok({ total_users: rows.length });
+    if (name === 'get_admin_users_list_v2') return ok(rows);
+    if (name === 'admin_delete_user') return ok(null);
+    throw new Error(`Unexpected RPC: ${name}`);
+  });
+  const mutation = { eq: mocks.eq, is: mocks.is, select: mocks.select, maybeSingle: mocks.maybeSingle };
+  mocks.eq.mockReturnValue(mutation); mocks.is.mockReturnValue(mutation); mocks.select.mockReturnValue(mutation);
+  mocks.update.mockReturnValue(mutation);
+  mocks.maybeSingle.mockResolvedValue(ok(null));
+  mocks.from.mockImplementation((table: string) => {
+    if (table !== 'support_messages') throw new Error(`Unexpected table: ${table}`);
+    return { select: () => ({ order: async () => ok([ticket]) }), update: mocks.update };
+  });
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount()); host.remove();
+  vi.restoreAllMocks();
+  if (previousActEnvironment === undefined) delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: unknown }).IS_REACT_ACT_ENVIRONMENT;
+  else Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: previousActEnvironment });
+});
+
+describe('P5.5C AdminPage security', () => {
+  it('does not request privileged data while authorization is pending or denied', async () => {
+    const auth = deferred<ReturnType<typeof ok>>();
+    mocks.rpc.mockReturnValueOnce(auth.promise);
+    await mount();
+    expect(host.textContent).toBe('loading');
+    expect(calls('get_admin_users_list_v2')).toHaveLength(0);
+    await act(async () => auth.resolve(ok(false)));
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    expect(calls('get_admin_overview_stats')).toHaveLength(0);
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+  it('protects other admins and missing membership information', async () => {
+    await mount();
+    expect(userRow('other-admin')).toBeDefined();
+    expect(userRow('unknown-role')).toBeDefined();
+    expect(userRow('other-admin')?.querySelector('button')).toBeNull();
+    expect(userRow('unknown-role')?.querySelector('button')).toBeNull();
+    expect(userRow('ordinary')?.querySelector('button')).not.toBeNull();
+  });
+  it('protects the current account even if its row says ordinary user', async () => {
+    await mount();
+    expect(userRow('actor')).toBeDefined();
+    expect(userRow('actor')?.querySelector('button')).toBeNull();
+    expect(calls('admin_delete_user')).toHaveLength(0);
+  });
+  it('keeps reply draft and pending ticket when no update row is returned', async () => {
+    await prepareReply(); await click('Gửi trả lời');
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.eq).toHaveBeenCalledWith('status', 'pending');
+    expect(mocks.is).toHaveBeenCalledWith('admin_reply', null);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('saveError');
+    expect(replyInput().value).toBe('Fixture answer');
+    expect(host.textContent).toContain('Chờ phản hồi');
+  });
+  it('accepts a confirmed reply and removes the pending reply input', async () => {
+    mocks.maybeSingle.mockResolvedValue(ok({ id: ticket.id, status: 'resolved', admin_reply: 'Fixture answer', replied_at: '2026-01-02T00:00:00Z' }));
+    await prepareReply(); await click('Gửi trả lời');
+    expect(replyInput()).toBeNull();
+    expect(host.textContent).toContain('Fixture answer');
+    expect(host.textContent).toContain('Đã xử lý');
+  });
+  it('serializes duplicate broadcast submissions before the request completes', async () => {
+    const pending = deferred<ReturnType<typeof ok>>();
+    const form = await prepareBroadcast();
+    mocks.rpc.mockImplementationOnce(() => pending.promise);
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(calls('fairshare_admin_broadcast')).toHaveLength(1);
+    await act(async () => pending.resolve(ok(2)));
+    expect(host.textContent).toContain('adminBroadcastSuccess');
+  });
+  it('discards an old users response after switching to an ordinary account', async () => {
+    const pending = deferred<ReturnType<typeof ok>>();
+    const original = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation((name: string) => name === 'get_admin_users_list_v2' ? pending.promise : original(name));
+    await mount();
+    expect(calls('get_admin_users_list_v2')).toHaveLength(1);
+    await act(async () => useAuthStore.setState({ user: { id: 'ordinary', email: 'ordinary@example.test' } as never }));
+    await act(async () => pending.resolve(ok(rows)));
+    expect(host.querySelector('tbody')).toBeNull();
+    expect(host.textContent).not.toContain('other-admin@example.test');
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+  it('does not expose the old account creation form or call signUp', async () => {
+    await mount();
+    expect(host.textContent).toContain('Admin account creation is temporarily unavailable');
+    expect(host.querySelector('input[type="password"]')).toBeNull();
+    expect(host.querySelector('form')).toBeNull();
+    expect(mocks.signUp).not.toHaveBeenCalled();
+  });
+});

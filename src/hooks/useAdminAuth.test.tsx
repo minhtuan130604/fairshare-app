@@ -13,6 +13,7 @@ vi.mock('../store/useAuthStore', async () => {
 import { useAuthStore } from '../store/useAuthStore';
 import { useAdminAuth } from './useAdminAuth';
 
+let previousActEnvironment: unknown;
 let root: Root;
 let host: HTMLDivElement;
 function Probe() {
@@ -25,12 +26,18 @@ function deferred() {
   return { promise, resolve };
 }
 beforeEach(() => {
+  previousActEnvironment = (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: unknown }).IS_REACT_ACT_ENVIRONMENT;
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   rpc.mockReset();
   useAuthStore.setState({ user: null, isTransitioning: false });
   host = document.createElement('div');
   root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); });
+afterEach(async () => {
+  await act(async () => root.unmount());
+  if (previousActEnvironment === undefined) delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: unknown }).IS_REACT_ACT_ENVIRONMENT;
+  else Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: previousActEnvironment });
+});
 describe('Admin authorization session', () => {
   it('does not request admin data for anonymous users', async () => {
     await act(async () => root.render(<Probe />));
