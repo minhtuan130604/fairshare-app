@@ -5,11 +5,8 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { useLocale } from '../../hooks/useLocale';
 import { BillControls } from '../layout/BillControls';
-import {
-  calculateBillTotals,
-  calculateMemberBreakdowns,
-  calculateSettlements,
-} from '../../utils/calculations';
+import { buildFinancialViewModel } from '../../utils/financialViewModel';
+import { VersionedBillPreview } from './VersionedBillPreview';
 import {
   formatCurrency,
   formatShortDate,
@@ -66,28 +63,12 @@ export function SingleBillWorkspace({
 
   const copy = SINGLE_BILL_COPY[locale];
 
-  const totals = useMemo(
-    () =>
-      currentBill
-        ? calculateBillTotals(currentBill)
-        : null,
-    [currentBill]
-  );
-
-  const breakdowns = useMemo(
-    () =>
-      currentBill
-        ? calculateMemberBreakdowns(currentBill)
-        : [],
-    [currentBill]
-  );
-
-  const transfers = useMemo(
-    () => calculateSettlements(breakdowns),
-    [breakdowns]
-  );
-
-  if (!currentBill || !totals) return null;
+  const financial = useMemo(() => buildFinancialViewModel(currentBill), [currentBill]);
+  if (!currentBill || financial.kind === 'empty') return null;
+  if (financial.kind !== 'legacy') {
+    return <VersionedBillPreview bill={currentBill} view={financial} locale={locale} />;
+  }
+  const { totals, memberBreakdowns: breakdowns, settlements: transfers } = financial;
 
   const billMembers = Array.isArray(currentBill.members)
     ? currentBill.members

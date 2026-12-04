@@ -76,7 +76,23 @@ function normalizeString(str: string): string {
     .trim();
 }
 
-export function DebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimelineCard = false }: DebtSettlementFlowProps = {}) {
+export function DebtSettlementFlow(props: DebtSettlementFlowProps = {}) {
+  const { currentBill } = useBillStore();
+  const { locale } = useLocale();
+  // Payment V1 must never receive a versioned financial document before parity.
+  // Unmount the legacy flow, including any open QR and payment effects.
+  if (currentBill && 'calculationVersion' in currentBill && currentBill.calculationVersion !== undefined) {
+    return <section className="card p-4" role="status">{{
+      vi: 'Chưa hỗ trợ thanh toán cho phiên bản tính toán này.',
+      en: 'Payments are not available for this calculation version yet.',
+      ru: 'Оплата для этой версии расчёта пока недоступна.',
+      zh: '此计算版本暂不支持付款。',
+    }[locale]}</section>;
+  }
+  return <LegacyDebtSettlementFlow {...props} />;
+}
+
+function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimelineCard = false }: DebtSettlementFlowProps) {
   const workspaceMode = workspaceSummary != null;
   const store = useBillStore() as any;
   const { currentBill } = store;
