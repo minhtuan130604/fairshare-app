@@ -1,0 +1,259 @@
+{
+  "audit_mode": "READ_ONLY",
+  "checkpoint": "SQL-156-P5-Database-Security-Snapshot",
+  "bucket_config": [
+    {
+      "id": "avatars",
+      "public": true,
+      "file_size_limit": 2097152,
+      "allowed_mime_types": [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+      ]
+    },
+    {
+      "id": "bill-avatar-archive",
+      "public": false,
+      "file_size_limit": 2097152,
+      "allowed_mime_types": [
+        "image/jpeg"
+      ]
+    },
+    {
+      "id": "payment-qr",
+      "public": false,
+      "file_size_limit": 2097152,
+      "allowed_mime_types": [
+        "image/png",
+        "image/jpeg",
+        "image/webp"
+      ]
+    }
+  ],
+  "admin_functions": [
+    {
+      "arguments": "target_user_id uuid",
+      "definition": "CREATE OR REPLACE FUNCTION public.admin_delete_user(target_user_id uuid)\n RETURNS void\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n    v_actor_id uuid;\r\nBEGIN\r\n    v_actor_id := auth.uid();\r\n\r\n    -- 1. Authentication and authorization\r\n\r\n    IF v_actor_id IS NULL\r\n       OR NOT COALESCE(\r\n           public.is_app_admin(),\r\n           false\r\n       )\r\n    THEN\r\n        RAISE EXCEPTION\r\n            'Admin authorization required'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    -- 2. Validate target\r\n\r\n    IF target_user_id IS NULL THEN\r\n        RAISE EXCEPTION\r\n            'Target user is required'\r\n            USING ERRCODE = '22023';\r\n    END IF;\r\n\r\n    -- 3. Prevent self-deletion\r\n\r\n    IF target_user_id = v_actor_id THEN\r\n        RAISE EXCEPTION\r\n            'Admin cannot delete own account'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    -- 4. Prevent concurrent admin membership changes\r\n\r\n    LOCK TABLE public.app_admins\r\n        IN SHARE ROW EXCLUSIVE MODE;\r\n\r\n    -- Recheck authorization after acquiring lock\r\n\r\n    IF NOT COALESCE(\r\n        public.is_app_admin(),\r\n        false\r\n    ) THEN\r\n        RAISE EXCEPTION\r\n            'Admin authorization required'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    -- 5. Protect every admin account\r\n\r\n    IF EXISTS (\r\n        SELECT 1\r\n        FROM public.app_admins AS a\r\n        WHERE a.user_id = target_user_id\r\n    ) THEN\r\n        RAISE EXCEPTION\r\n            'Protected admin account'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    -- 6. Delete ordinary user only\r\n\r\n    DELETE FROM auth.users\r\n    WHERE id = target_user_id;\r\n\r\n    IF NOT FOUND THEN\r\n        RAISE EXCEPTION\r\n            'Target user not found'\r\n            USING ERRCODE = 'P0002';\r\n    END IF;\r\nEND;\r\n$function$\n",
+      "anon_execute": false,
+      "explicit_acl": "{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}",
+      "function_name": "admin_delete_user",
+      "function_config": [
+        "search_path=\"\""
+      ],
+      "security_definer": true,
+      "service_role_execute": true,
+      "authenticated_execute": true
+    },
+    {
+      "arguments": "p_i18n jsonb",
+      "definition": "CREATE OR REPLACE FUNCTION public.fairshare_admin_broadcast(p_i18n jsonb)\n RETURNS integer\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n\r\n    v_locale text;\r\n\r\n    v_title text;\r\n    v_description text;\r\n\r\n    v_default_title text;\r\n    v_default_description text;\r\n\r\n    v_normalized jsonb := '{}'::jsonb;\r\n\r\n    v_recipient_count integer;\r\n\r\nBEGIN\r\n\r\n    IF auth.uid() IS NULL\r\n\r\n       OR NOT COALESCE(\r\n           public.is_app_admin(),\r\n           false\r\n       )\r\n\r\n    THEN\r\n\r\n        RAISE EXCEPTION\r\n            'Admin authorization required'\r\n            USING ERRCODE = '42501';\r\n\r\n    END IF;\r\n\r\n\r\n    IF p_i18n IS NULL\r\n\r\n       OR jsonb_typeof(p_i18n) <> 'object'\r\n\r\n       OR octet_length(p_i18n::text) > 80000\r\n\r\n    THEN\r\n\r\n        RAISE EXCEPTION\r\n            'Invalid announcement payload'\r\n            USING ERRCODE = '22023';\r\n\r\n    END IF;\r\n\r\n\r\n    IF EXISTS (\r\n\r\n        SELECT 1\r\n\r\n        FROM jsonb_object_keys(p_i18n)\r\n            AS k(key)\r\n\r\n        WHERE k.key NOT IN (\r\n            'vi', 'en', 'ru', 'zh'\r\n        )\r\n\r\n    ) THEN\r\n\r\n        RAISE EXCEPTION\r\n            'Unsupported announcement locale'\r\n            USING ERRCODE = '22023';\r\n\r\n    END IF;\r\n\r\n\r\n    IF jsonb_typeof(\r\n        p_i18n->'vi'->'title'\r\n    ) IS DISTINCT FROM 'string'\r\n\r\n       OR jsonb_typeof(\r\n           p_i18n->'vi'->'description'\r\n       ) IS DISTINCT FROM 'string'\r\n\r\n    THEN\r\n\r\n        RAISE EXCEPTION\r\n            'Default announcement required'\r\n            USING ERRCODE = '22023';\r\n\r\n    END IF;\r\n\r\n\r\n    v_default_title :=\r\n        btrim(p_i18n->'vi'->>'title');\r\n\r\n    v_default_description :=\r\n        btrim(p_i18n->'vi'->>'description');\r\n\r\n\r\n    IF length(v_default_title)\r\n       NOT BETWEEN 1 AND 200\r\n\r\n       OR length(v_default_description)\r\n          NOT BETWEEN 1 AND 4000\r\n\r\n    THEN\r\n\r\n        RAISE EXCEPTION\r\n            'Invalid announcement length'\r\n            USING ERRCODE = '22023';\r\n\r\n    END IF;\r\n\r\n\r\n    FOREACH v_locale IN ARRAY\r\n        ARRAY['vi', 'en', 'ru', 'zh']\r\n\r\n    LOOP\r\n\r\n        IF p_i18n ? v_locale THEN\r\n\r\n            IF jsonb_typeof(\r\n                p_i18n->v_locale\r\n            ) IS DISTINCT FROM 'object'\r\n\r\n            THEN\r\n\r\n                RAISE EXCEPTION\r\n                    'Invalid translation object'\r\n                    USING ERRCODE = '22023';\r\n\r\n            END IF;\r\n\r\n\r\n            IF EXISTS (\r\n\r\n                SELECT 1\r\n\r\n                FROM jsonb_object_keys(\r\n                    p_i18n->v_locale\r\n                ) AS k(key)\r\n\r\n                WHERE k.key NOT IN (\r\n                    'title', 'description'\r\n                )\r\n\r\n            ) THEN\r\n\r\n                RAISE EXCEPTION\r\n                    'Unsupported translation field'\r\n                    USING ERRCODE = '22023';\r\n\r\n            END IF;\r\n\r\n\r\n            IF (\r\n\r\n                (p_i18n->v_locale) ? 'title'\r\n\r\n                AND jsonb_typeof(\r\n                    p_i18n->v_locale->'title'\r\n                ) IS DISTINCT FROM 'string'\r\n\r\n            )\r\n\r\n            OR (\r\n\r\n                (p_i18n->v_locale) ? 'description'\r\n\r\n                AND jsonb_typeof(\r\n                    p_i18n->v_locale->'description'\r\n                ) IS DISTINCT FROM 'string'\r\n\r\n            )\r\n\r\n            THEN\r\n\r\n                RAISE EXCEPTION\r\n                    'Invalid translation value'\r\n                    USING ERRCODE = '22023';\r\n\r\n            END IF;\r\n\r\n        END IF;\r\n\r\n\r\n        v_title := COALESCE(\r\n\r\n            NULLIF(\r\n                btrim(\r\n                    p_i18n->v_locale->>'title'\r\n                ),\r\n                ''\r\n            ),\r\n\r\n            v_default_title\r\n\r\n        );\r\n\r\n\r\n        v_description := COALESCE(\r\n\r\n            NULLIF(\r\n                btrim(\r\n                    p_i18n->v_locale->>'description'\r\n                ),\r\n                ''\r\n            ),\r\n\r\n            v_default_description\r\n\r\n        );\r\n\r\n\r\n        IF length(v_title) > 200\r\n\r\n           OR length(v_description) > 4000\r\n\r\n        THEN\r\n\r\n            RAISE EXCEPTION\r\n                'Announcement translation too long'\r\n                USING ERRCODE = '22023';\r\n\r\n        END IF;\r\n\r\n\r\n        v_normalized :=\r\n\r\n            v_normalized ||\r\n\r\n            jsonb_build_object(\r\n\r\n                v_locale,\r\n\r\n                jsonb_build_object(\r\n                    'title', v_title,\r\n                    'description', v_description\r\n                )\r\n\r\n            );\r\n\r\n    END LOOP;\r\n\r\n\r\n    INSERT INTO public.notifications (\r\n        user_id,\r\n        type,\r\n        title,\r\n        description,\r\n        data,\r\n        is_read,\r\n        created_at\r\n    )\r\n\r\n    SELECT\r\n\r\n        u.id,\r\n\r\n        'system_announcement',\r\n\r\n        v_default_title,\r\n\r\n        v_default_description,\r\n\r\n        jsonb_build_object(\r\n            'i18n', v_normalized,\r\n            'source', 'admin_broadcast_rpc'\r\n        ),\r\n\r\n        false,\r\n\r\n        now()\r\n\r\n    FROM auth.users AS u;\r\n\r\n\r\n    GET DIAGNOSTICS\r\n        v_recipient_count = ROW_COUNT;\r\n\r\n\r\n    RETURN v_recipient_count;\r\n\r\nEND;\r\n$function$\n",
+      "anon_execute": false,
+      "explicit_acl": "{postgres=X/postgres,authenticated=X/postgres}",
+      "function_name": "fairshare_admin_broadcast",
+      "function_config": [
+        "search_path=\"\""
+      ],
+      "security_definer": true,
+      "service_role_execute": false,
+      "authenticated_execute": true
+    },
+    {
+      "arguments": "",
+      "definition": "CREATE OR REPLACE FUNCTION public.get_admin_overview_stats()\n RETURNS jsonb\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nDECLARE\r\n  v_total_users INT;\r\n  v_total_bills INT;\r\n  v_total_shares INT;\r\n  v_total_volume_vnd NUMERIC := 0;\r\n  v_total_volume_rub NUMERIC := 0;\r\nBEGIN\r\n  -- Kiểm tra quyền Admin\r\n  IF NOT public.is_admin() THEN\r\n    RAISE EXCEPTION 'Access denied. Admin only.';\r\n  END IF;\r\n\r\n  SELECT COUNT(*) INTO v_total_users FROM auth.users;\r\n  SELECT COUNT(*) INTO v_total_bills FROM public.bills;\r\n  SELECT COUNT(*) INTO v_total_shares FROM public.bill_shares;\r\n\r\n  -- Quét tính tiền linh hoạt: kiểm tra cả VND và RUB trong cột data hoặc các trường liên quan\r\n  SELECT \r\n    COALESCE(SUM(\r\n      CASE \r\n        WHEN UPPER(COALESCE(bills.data->>'currency', 'VND')) = 'VND' \r\n        THEN COALESCE(\r\n          (bills.data->>'totalAmount')::numeric, \r\n          (bills.data->>'total_amount')::numeric,\r\n          0\r\n        )\r\n        ELSE 0 \r\n      END\r\n    ), 0),\r\n    COALESCE(SUM(\r\n      CASE \r\n        WHEN UPPER(COALESCE(bills.data->>'currency', '')) = 'RUB' \r\n        THEN COALESCE(\r\n          (bills.data->>'totalAmount')::numeric, \r\n          (bills.data->>'total_amount')::numeric,\r\n          0\r\n        )\r\n        ELSE 0 \r\n      END\r\n    ), 0)\r\n  INTO v_total_volume_vnd, v_total_volume_rub\r\n  FROM public.bills;\r\n\r\n  RETURN jsonb_build_object(\r\n    'total_users', v_total_users,\r\n    'total_bills', v_total_bills,\r\n    'total_shares', v_total_shares,\r\n    'total_amount_vnd', v_total_volume_vnd,\r\n    'total_amount_rub', v_total_volume_rub\r\n  );\r\nEND;\r\n$function$\n",
+      "anon_execute": false,
+      "explicit_acl": "{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}",
+      "function_name": "get_admin_overview_stats",
+      "function_config": [
+        "search_path=\"\""
+      ],
+      "security_definer": true,
+      "service_role_execute": true,
+      "authenticated_execute": true
+    },
+    {
+      "arguments": "",
+      "definition": "CREATE OR REPLACE FUNCTION public.get_admin_users_list()\n RETURNS TABLE(id uuid, email text, display_name text, created_at timestamp with time zone, last_sign_in_at timestamp with time zone, bills_count bigint, shared_count bigint, has_qr boolean)\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nBEGIN\r\n  IF NOT public.is_admin() THEN\r\n    RAISE EXCEPTION 'Access denied. Admin only.';\r\n  END IF;\r\n\r\n  RETURN QUERY\r\n  SELECT \r\n    u.id,\r\n    u.email::TEXT,\r\n    COALESCE(p.display_name, split_part(u.email::TEXT, '@', 1)) AS display_name,\r\n    u.created_at,\r\n    u.last_sign_in_at,\r\n    COUNT(DISTINCT b.id) AS bills_count,\r\n    COUNT(DISTINCT bs.id) AS shared_count,\r\n    (p.custom_qr_url IS NOT NULL AND p.custom_qr_url != '' OR p.russia_qr_url IS NOT NULL AND p.russia_qr_url != '') AS has_qr\r\n  FROM auth.users u\r\n  LEFT JOIN public.profiles p ON p.id = u.id\r\n  LEFT JOIN public.bills b ON b.user_id = u.id\r\n  LEFT JOIN public.bill_shares bs ON bs.bill_id = b.id\r\n  GROUP BY u.id, u.email, p.display_name, u.created_at, u.last_sign_in_at, p.custom_qr_url, p.russia_qr_url\r\n  ORDER BY u.created_at DESC;\r\nEND;\r\n$function$\n",
+      "anon_execute": false,
+      "explicit_acl": "{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}",
+      "function_name": "get_admin_users_list",
+      "function_config": [
+        "search_path=\"\""
+      ],
+      "security_definer": true,
+      "service_role_execute": true,
+      "authenticated_execute": true
+    },
+    {
+      "arguments": "",
+      "definition": "CREATE OR REPLACE FUNCTION public.get_admin_users_list_v2()\n RETURNS TABLE(id uuid, email text, display_name text, role text, is_admin boolean, created_at timestamp with time zone, last_sign_in_at timestamp with time zone, bills_count bigint, shared_count bigint, has_qr boolean)\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nBEGIN\r\n\r\n    -- 1. Admin-only authorization\r\n\r\n    IF auth.uid() IS NULL\r\n       OR NOT COALESCE(\r\n           public.is_app_admin(),\r\n           false\r\n       )\r\n    THEN\r\n        RAISE EXCEPTION\r\n            'Admin authorization required'\r\n            USING ERRCODE = '42501';\r\n    END IF;\r\n\r\n    -- 2. Return minimal management information\r\n\r\n    RETURN QUERY\r\n    SELECT\r\n        u.id,\r\n\r\n        u.email::text,\r\n\r\n        COALESCE(\r\n            p.display_name,\r\n            split_part(u.email::text, '@', 1),\r\n            ''\r\n        )::text,\r\n\r\n        COALESCE(\r\n            a.admin_role,\r\n            'user'\r\n        )::text,\r\n\r\n        COALESCE(\r\n            a.has_admin_membership,\r\n            false\r\n        ),\r\n\r\n        u.created_at,\r\n\r\n        u.last_sign_in_at,\r\n\r\n        (\r\n            SELECT COUNT(*)\r\n            FROM public.bills AS b\r\n            WHERE b.user_id = u.id\r\n        )::bigint,\r\n\r\n        (\r\n            SELECT COUNT(*)\r\n            FROM public.bill_shares AS bs\r\n            JOIN public.bills AS b\r\n                ON b.id = bs.bill_id\r\n            WHERE b.user_id = u.id\r\n        )::bigint,\r\n\r\n        (\r\n            NULLIF(\r\n                btrim(\r\n                    COALESCE(p.custom_qr_url, '')\r\n                ),\r\n                ''\r\n            ) IS NOT NULL\r\n\r\n            OR\r\n\r\n            NULLIF(\r\n                btrim(\r\n                    COALESCE(p.russia_qr_url, '')\r\n                ),\r\n                ''\r\n            ) IS NOT NULL\r\n        )\r\n\r\n    FROM auth.users AS u\r\n\r\n    LEFT JOIN public.profiles AS p\r\n        ON p.id = u.id\r\n\r\n    LEFT JOIN LATERAL (\r\n        SELECT\r\n            MAX(adm.role)::text AS admin_role,\r\n            COUNT(*) > 0 AS has_admin_membership\r\n        FROM public.app_admins AS adm\r\n        WHERE adm.user_id = u.id\r\n    ) AS a ON true\r\n\r\n    ORDER BY u.created_at DESC;\r\n\r\nEND;\r\n$function$\n",
+      "anon_execute": false,
+      "explicit_acl": "{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}",
+      "function_name": "get_admin_users_list_v2",
+      "function_config": [
+        "search_path=\"\""
+      ],
+      "security_definer": true,
+      "service_role_execute": true,
+      "authenticated_execute": true
+    },
+    {
+      "arguments": "",
+      "definition": "CREATE OR REPLACE FUNCTION public.is_admin()\n RETURNS boolean\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$\r\nBEGIN\r\n    RETURN public.is_app_admin();\r\nEND;\r\n$function$\n",
+      "anon_execute": true,
+      "explicit_acl": "{=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}",
+      "function_name": "is_admin",
+      "function_config": [
+        "search_path=\"\""
+      ],
+      "security_definer": true,
+      "service_role_execute": true,
+      "authenticated_execute": true
+    },
+    {
+      "arguments": "",
+      "definition": "CREATE OR REPLACE FUNCTION public.is_app_admin()\n RETURNS boolean\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO ''\nAS $function$ BEGIN RETURN EXISTS ( SELECT 1 FROM public.app_admins WHERE user_id = auth.uid() ); END; $function$\n",
+      "anon_execute": true,
+      "explicit_acl": "{=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}",
+      "function_name": "is_app_admin",
+      "function_config": [
+        "search_path=\"\""
+      ],
+      "security_definer": true,
+      "service_role_execute": true,
+      "authenticated_execute": true
+    }
+  ],
+  "storage_policies": [
+    {
+      "cmd": "INSERT",
+      "qual": null,
+      "roles": [
+        "authenticated"
+      ],
+      "permissive": "PERMISSIVE",
+      "policyname": "bill_avatar_archive_owner_insert",
+      "with_check": "((bucket_id = 'bill-avatar-archive'::text) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text))"
+    },
+    {
+      "cmd": "SELECT",
+      "qual": "((bucket_id = 'bill-avatar-archive'::text) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text))",
+      "roles": [
+        "authenticated"
+      ],
+      "permissive": "PERMISSIVE",
+      "policyname": "bill_avatar_archive_owner_select",
+      "with_check": null
+    },
+    {
+      "cmd": "INSERT",
+      "qual": null,
+      "roles": [
+        "authenticated"
+      ],
+      "permissive": "PERMISSIVE",
+      "policyname": "fairshare_avatar_owner_insert",
+      "with_check": "((bucket_id = 'avatars'::text) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text))"
+    },
+    {
+      "cmd": "SELECT",
+      "qual": "((bucket_id = 'avatars'::text) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text))",
+      "roles": [
+        "authenticated"
+      ],
+      "permissive": "PERMISSIVE",
+      "policyname": "fairshare_avatar_owner_select",
+      "with_check": null
+    },
+    {
+      "cmd": "UPDATE",
+      "qual": "((bucket_id = 'avatars'::text) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text))",
+      "roles": [
+        "authenticated"
+      ],
+      "permissive": "PERMISSIVE",
+      "policyname": "fairshare_avatar_owner_update",
+      "with_check": "((bucket_id = 'avatars'::text) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text))"
+    },
+    {
+      "cmd": "SELECT",
+      "qual": "((bucket_id <> 'avatars'::text) OR ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text))",
+      "roles": [
+        "anon",
+        "authenticated"
+      ],
+      "permissive": "RESTRICTIVE",
+      "policyname": "fairshare_avatar_read_scope",
+      "with_check": null
+    },
+    {
+      "cmd": "INSERT",
+      "qual": null,
+      "roles": [
+        "anon",
+        "authenticated"
+      ],
+      "permissive": "RESTRICTIVE",
+      "policyname": "fairshare_avatar_write_scope_insert",
+      "with_check": "((bucket_id <> 'avatars'::text) OR ((( SELECT auth.uid() AS uid) IS NOT NULL) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text)))"
+    },
+    {
+      "cmd": "UPDATE",
+      "qual": "((bucket_id <> 'avatars'::text) OR ((( SELECT auth.uid() AS uid) IS NOT NULL) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text)))",
+      "roles": [
+        "anon",
+        "authenticated"
+      ],
+      "permissive": "RESTRICTIVE",
+      "policyname": "fairshare_avatar_write_scope_update",
+      "with_check": "((bucket_id <> 'avatars'::text) OR ((( SELECT auth.uid() AS uid) IS NOT NULL) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text)))"
+    },
+    {
+      "cmd": "INSERT",
+      "qual": null,
+      "roles": [
+        "anon",
+        "authenticated"
+      ],
+      "permissive": "RESTRICTIVE",
+      "policyname": "fairshare_block_public_qr_insert",
+      "with_check": "(NOT ((bucket_id = 'avatars'::text) AND (name ~* '(^|/)(russia_qr|custom_qr|payment_qr|payment-qr)(_|-|\\.|$)'::text)))"
+    },
+    {
+      "cmd": "UPDATE",
+      "qual": "true",
+      "roles": [
+        "anon",
+        "authenticated"
+      ],
+      "permissive": "RESTRICTIVE",
+      "policyname": "fairshare_block_public_qr_update",
+      "with_check": "(NOT ((bucket_id = 'avatars'::text) AND (name ~* '(^|/)(russia_qr|custom_qr|payment_qr|payment-qr)(_|-|\\.|$)'::text)))"
+    },
+    {
+      "cmd": "INSERT",
+      "qual": null,
+      "roles": [
+        "authenticated"
+      ],
+      "permissive": "PERMISSIVE",
+      "policyname": "payment_qr_owner_insert",
+      "with_check": "((bucket_id = 'payment-qr'::text) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text))"
+    },
+    {
+      "cmd": "SELECT",
+      "qual": "((bucket_id = 'payment-qr'::text) AND ((storage.foldername(name))[1] = (( SELECT auth.uid() AS uid))::text))",
+      "roles": [
+        "authenticated"
+      ],
+      "permissive": "PERMISSIVE",
+      "policyname": "payment_qr_owner_select",
+      "with_check": null
+    }
+  ],
+  "storage_inventory": {
+    "total_objects": 14,
+    "empty_placeholders": 3,
+    "remaining_test_objects": 0
+  }
+}
