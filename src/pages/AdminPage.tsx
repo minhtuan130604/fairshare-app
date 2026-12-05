@@ -81,6 +81,15 @@ function AuthorizedAdminPage() {
   const [statusFilter, setStatusFilter] = useState<MessageStatusFilter>('all');
   const [typeFilter, setTypeFilter] = useState<MessageTypeFilter>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
+  const [ticketSearch, setTicketSearch] = useState('');
+  const [ticketOrder, setTicketOrder] = useState('newest');
+  const [ticketPage, setTicketPage] = useState(1);
+  const inboxLabels = ({
+    vi: { search: 'Tìm yêu cầu hỗ trợ', newest: 'Mới nhất', oldest: 'Cũ nhất', audience: 'Thông báo được gửi đến tất cả tài khoản. Kiểm tra nội dung trước khi gửi.', recipients: 'Số người nhận' },
+    en: { search: 'Search support tickets', newest: 'Newest', oldest: 'Oldest', audience: 'This announcement goes to all accounts. Review before sending.', recipients: 'Recipients' },
+    ru: { search: 'Поиск обращений', newest: 'Сначала новые', oldest: 'Сначала старые', audience: 'Объявление получат все аккаунты. Проверьте текст перед отправкой.', recipients: 'Получателей' },
+    zh: { search: '搜索支持请求', newest: '最新', oldest: '最早', audience: '公告将发送给所有账号。发送前请检查内容。', recipients: '接收人数' },
+  })[locale];
   const [replyTextMap, setReplyTextMap] = useState<Record<string, string>>({});
   const [submittingReplyId, setSubmittingReplyId] = useState<string | null>(null);
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
@@ -120,7 +129,7 @@ function AuthorizedAdminPage() {
       if (!current()) return;
       if (error) throw error;
       if (typeof data !== 'number' || !Number.isInteger(data) || data < 1) throw new Error(t('adminNoRecipients', locale));
-      setBroadcastMessage(t('adminBroadcastSuccess', locale));
+      setBroadcastMessage(`${t('adminBroadcastSuccess', locale)} · ${inboxLabels.recipients}: ${data}`);
       setBroadcastTranslations({ vi: { title: '', description: '' }, en: { title: '', description: '' }, ru: { title: '', description: '' }, zh: { title: '', description: '' } });
       setBroadcastLocale('vi');
       setIsBroadcastOpen(false);
@@ -191,7 +200,7 @@ function AuthorizedAdminPage() {
 
   const handleSendReply = async (msg: SupportMessage) => {
     const text = replyTextMap[msg.id]?.trim();
-    if (!text || !supabase || msg.status !== 'pending' || msg.admin_reply) return;
+    if (!text || text.length > 4000 || !supabase || msg.status !== 'pending' || msg.admin_reply) return;
     const current = begin();
     if (!current) return;
 
@@ -294,16 +303,23 @@ function AuthorizedAdminPage() {
   useEffect(() => { setUserPage((page) => Math.min(page, pageCount)); }, [pageCount]);
 
   const filteredMessages = messages.filter((msg) => {
+    const query = ticketSearch.trim().toLocaleLowerCase();
+    if (query && ![msg.id, msg.user_name, msg.user_email, msg.message].some(value => (value ?? '').toLocaleLowerCase().includes(query))) return false;
     if (statusFilter !== 'all' && msg.status !== statusFilter) return false;
     if (typeFilter !== 'all' && msg.type !== typeFilter) return false;
     if (dateFilter) {
-      const msgDate = new Date(msg.created_at).toISOString().slice(0, 10);
+      const day = new Date(msg.created_at);
+      const msgDate = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
       if (msgDate !== dateFilter) return false;
     }
     return true;
-  });
+  }).sort((a, b) => (Date.parse(a.created_at) - Date.parse(b.created_at)) * (ticketOrder === 'oldest' ? 1 : -1));
+  const ticketPages = Math.max(1, Math.ceil(filteredMessages.length / 25));
+  const visibleTicketPage = Math.min(ticketPage, ticketPages);
+  useEffect(() => { setTicketPage(1); }, [ticketSearch, ticketOrder, statusFilter, typeFilter, dateFilter]);
+  useEffect(() => { setTicketPage(page => Math.min(page, ticketPages)); }, [ticketPages]);
 
-  const groupedMessagesByDay = filteredMessages.reduce<Record<string, SupportMessage[]>>(
+  const groupedMessagesByDay = filteredMessages.slice((visibleTicketPage - 1) * 25, visibleTicketPage * 25).reduce<Record<string, SupportMessage[]>>(
     (acc, msg) => {
       const dayKey = formatDayHeader(msg.created_at);
       if (!acc[dayKey]) acc[dayKey] = [];
@@ -755,6 +771,15 @@ function AuthorizedAdminPage() {
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              <input className="field flex-1 min-w-0 text-xs" aria-label={inboxLabels.search} placeholder={inboxLabels.search} value={ticketSearch} onChange={e => setTicketSearch(e.target.value)} />
+              <select className="field text-xs" aria-label={labels.sort} value={ticketOrder} onChange={e => setTicketOrder(e.target.value)}>
+                <option value="newest">{inboxLabels.newest}</option><option value="oldest">{inboxLabels.oldest}</option>
+              </select>
+              <span className="text-xs text-ink-3">{filteredMessages.length} · {visibleTicketPage}/{ticketPages}</span>
+              <button type="button" className="btn btn-secondary text-xs" disabled={visibleTicketPage <= 1} onClick={() => setTicketPage(visibleTicketPage - 1)}>{labels.previous}</button>
+              <button type="button" className="btn btn-secondary text-xs" disabled={visibleTicketPage >= ticketPages} onClick={() => setTicketPage(visibleTicketPage + 1)}>{labels.next}</button>
+            </div>
             {Object.keys(groupedMessagesByDay).length === 0 ? (
               <div className="py-14 text-center text-xs text-ink-3">
                 Không có tin nhắn nào khớp với bộ lọc hiện tại.
@@ -847,6 +872,7 @@ function AuthorizedAdminPage() {
                             <div className="flex gap-2 pt-1">
                               <input
                                 className="field flex-1 text-xs"
+                                maxLength={4000}
                                 placeholder="Nhập câu trả lời cho người dùng này..."
                                 value={replyTextMap[msg.id] || ''}
                                 onChange={(e) =>
@@ -904,8 +930,9 @@ function AuthorizedAdminPage() {
                 </button>
               ))}
             </div>
-            <label className="block text-xs text-ink-3">{t('adminBroadcastTitle', locale)}{broadcastLocale === 'vi' && ' · Mặc định'}<input required={broadcastLocale === 'vi'} value={broadcastTranslations[broadcastLocale].title} onChange={(e) => updateBroadcastField('title', e.target.value)} className="field mt-1 w-full text-sm" /></label>
-            <label className="block text-xs text-ink-3">{t('adminBroadcastDescription', locale)}{broadcastLocale === 'vi' && ' · Mặc định'}<textarea required={broadcastLocale === 'vi'} rows={5} value={broadcastTranslations[broadcastLocale].description} onChange={(e) => updateBroadcastField('description', e.target.value)} className="field mt-1 w-full text-sm resize-none" /></label>
+            <label className="block text-xs text-ink-3">{t('adminBroadcastTitle', locale)}{broadcastLocale === 'vi' && ' · Mặc định'}<input maxLength={200} required={broadcastLocale === 'vi'} value={broadcastTranslations[broadcastLocale].title} onChange={(e) => updateBroadcastField('title', e.target.value)} className="field mt-1 w-full text-sm" /></label>
+            <label className="block text-xs text-ink-3">{t('adminBroadcastDescription', locale)}{broadcastLocale === 'vi' && ' · Mặc định'}<textarea maxLength={4000} required={broadcastLocale === 'vi'} rows={5} value={broadcastTranslations[broadcastLocale].description} onChange={(e) => updateBroadcastField('description', e.target.value)} className="field mt-1 w-full text-sm resize-none" /></label>
+            <p className="text-xs text-ink-2">{inboxLabels.audience}</p>
             <p className="text-xs text-ink-3">Các bản dịch để trống sẽ dùng nội dung tiếng Việt mặc định.</p>
             <button type="submit" disabled={busy || sendingBroadcast} className="btn btn-primary w-full flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
               {sendingBroadcast ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}{t('adminBroadcastSend', locale)}
