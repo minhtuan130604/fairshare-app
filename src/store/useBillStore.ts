@@ -4,6 +4,8 @@ import { isBillReadOnly, type BillSession, type BillExpense, type BillMode, type
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from './useAuthStore';
 import { SaveQueue, bounded } from './saveQueue';
+import { createFinancialSaveClient, type FinancialSaveRequest, type FinancialSaveOutcome } from '../lib/financialSaveClient';
+import { enqueueFinancialSave } from './financialSaveQueue';
 import { isValidUUID } from '../utils/isValidUUID';
 import { copyMemberForNewSnapshot } from '../utils/paymentSnapshots';
 import { readDefaultCurrency } from '../utils/currencyPreference';
@@ -104,6 +106,7 @@ interface BillState {
   // Cloud Sync
   fetchUserBills: (force?: boolean) => Promise<boolean>;
   saveBillToCloud: (bill?: BillSession) => Promise<BillSaveResult>;
+  saveVersionedBill: (request: FinancialSaveRequest) => Promise<FinancialSaveOutcome>;
   flushPendingSaves: () => Promise<BillSaveResult[]>;
   syncHistory: () => Promise<boolean>;
   deleteBillFromCloud: (billId: string) => Promise<void>;
@@ -460,6 +463,23 @@ let loadGeneration = 0;
 let fetchGeneration = 0;
 let remoteUpdate = false;
 const dirtyBills = new Map<string, BillSession>();
+// Independent opt-in. The legacy autosave and mutation guards remain in place.
+const versionedSaveEnabled = import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true';
+const versionedSaveClient = createFinancialSaveClient({
+  enabled: versionedSaveEnabled,
+  sessionEpoch: () => saveSession,
+  async accountId() {
+    if (!supabase) return null;
+    const { data, error } = await bounded(supabase.auth.getSession());
+    if (error) throw error;
+    return data.session?.user.id ?? null;
+  },
+  async write(args) {
+    if (!supabase) throw new Error('Supabase unavailable');
+    // Do not race a timeout against a physical write. SaveQueue retains its lane.
+    return await supabase.rpc('fairshare_save_financial_bill_v2', args);
+  },
+});
 let groupsRevision = 0;
 export const captureGroupsRevision = () => groupsRevision;
 export const captureBillSession = () => saveSession;
@@ -1935,6 +1955,19 @@ export const useBillStore = create<BillState>()(
             if (fetchSucceeded && valid()) lastFetchBillsTime = Date.now();
           }
         }
+      },
+
+      // Explicit immutable request: caller supplies the observed server CAS token
+      // and retains the same request for recovery. No implicit rebase or autosave.
+      saveVersionedBill: async (request) => {
+        const owner = useAuthStore.getState().user?.id;
+        const session = saveSession;
+        const valid = () => Boolean(owner && owner === request.ownerId &&
+          sessionValid(session, owner) && get().persistenceHydration === 'ready' &&
+          persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
+        if (!versionedSaveEnabled || !supabase) return { status: 'rejected', request };
+        if (!valid()) return { status: 'cancelled', request };
+        return enqueueFinancialSave(saveQueue, versionedSaveClient, request, valid);
       },
 
       saveBillToCloud: async (billToSave?: BillSession): Promise<BillSaveResult> => {
