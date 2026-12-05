@@ -1,5 +1,5 @@
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useAdminAuth } from '../hooks/useAdminAuth';
 import { useAdminOperation } from '../hooks/useAdminOperation';
 import { readAdminOverview } from '../lib/adminOverviewService';
@@ -64,6 +64,17 @@ function AuthorizedAdminPage() {
 
   // Tab 1: Quản lý Users
   const [userSearch, setUserSearch] = useState('');
+  const [userRole, setUserRole] = useState('all');
+  const [userActivity, setUserActivity] = useState('all');
+  const [userSort, setUserSort] = useState('newest');
+  const [userPage, setUserPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const labels = ({
+    vi: { search: 'Tìm theo email hoặc tên...', role: 'Vai trò', activity: 'Đăng nhập', sort: 'Sắp xếp', all: 'Tất cả', admin: 'Admin / được bảo vệ', member: 'Người dùng', recent: '7 ngày qua', never: 'Chưa đăng nhập', newest: 'Mới nhất', oldest: 'Cũ nhất', name: 'Tên A–Z', bills: 'Nhiều hóa đơn nhất', previous: 'Trước', next: 'Sau', size: 'Số dòng', empty: 'Không có tài khoản phù hợp', clear: 'Xóa bộ lọc', scope: 'Danh sách tài khoản đã tải' },
+    en: { search: 'Search email or name...', role: 'Role', activity: 'Sign-in', sort: 'Sort', all: 'All', admin: 'Admin / protected', member: 'User', recent: 'Last 7 days', never: 'Never signed in', newest: 'Newest', oldest: 'Oldest', name: 'Name A–Z', bills: 'Most bills', previous: 'Previous', next: 'Next', size: 'Rows', empty: 'No matching accounts', clear: 'Clear filters', scope: 'Loaded account list' },
+    ru: { search: 'Поиск по почте или имени...', role: 'Роль', activity: 'Вход', sort: 'Сортировка', all: 'Все', admin: 'Админ / защищён', member: 'Пользователь', recent: 'За 7 дней', never: 'Без входа', newest: 'Сначала новые', oldest: 'Сначала старые', name: 'По имени', bills: 'По числу счетов', previous: 'Назад', next: 'Далее', size: 'Строк', empty: 'Нет подходящих аккаунтов', clear: 'Сбросить фильтры', scope: 'Загруженные аккаунты' },
+    zh: { search: '搜索邮箱或姓名...', role: '角色', activity: '登录', sort: '排序', all: '全部', admin: '管理员 / 受保护', member: '用户', recent: '最近7天', never: '从未登录', newest: '最新', oldest: '最早', name: '姓名排序', bills: '账单最多', previous: '上一页', next: '下一页', size: '行数', empty: '没有匹配的账号', clear: '清除筛选', scope: '已加载账号列表' },
+  })[locale];
   const { actionError, setActionError, busy, begin, finish } = useAdminOperation(user?.id);
 
   // Tab 3: Hộp thư hỗ trợ
@@ -254,11 +265,33 @@ function AuthorizedAdminPage() {
     });
   };
 
-  const filteredUsers = usersList.filter(
-    (u) =>
-      u.email.toLowerCase().includes(userSearch.toLowerCase()) ||
-      u.display_name.toLowerCase().includes(userSearch.toLowerCase())
-  );
+  const filteredUsers = useMemo(() => {
+    const query = userSearch.trim().toLocaleLowerCase();
+    const now = Date.now();
+    const time = (value: string) => Date.parse(value) || 0;
+    return usersList.filter((u) => {
+      if (query && !u.email.toLocaleLowerCase().includes(query) && !u.display_name.toLocaleLowerCase().includes(query)) return false;
+      if (userRole === 'admin' && !u.is_admin) return false;
+      if (userRole === 'member' && u.is_admin) return false;
+      if (userActivity === 'never' && u.last_sign_in_at !== null) return false;
+      if (userActivity === 'recent') {
+        const signedIn = u.last_sign_in_at ? Date.parse(u.last_sign_in_at) : NaN;
+        if (!Number.isFinite(signedIn) || signedIn > now || now - signedIn > 7 * 86400000) return false;
+      }
+      return true;
+    }).sort((a, b) => {
+      const comparison = userSort === 'name' ? a.display_name.localeCompare(b.display_name, locale)
+        : userSort === 'bills' ? b.bills_count - a.bills_count
+        : userSort === 'oldest' ? time(a.created_at) - time(b.created_at)
+        : time(b.created_at) - time(a.created_at);
+      return comparison || a.id.localeCompare(b.id);
+    });
+  }, [usersList, userSearch, userRole, userActivity, userSort, locale]);
+  const pageCount = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
+  const visiblePage = Math.min(userPage, pageCount);
+  const pageStart = (visiblePage - 1) * pageSize;
+  const visibleUsers = filteredUsers.slice(pageStart, pageStart + pageSize);
+  useEffect(() => { setUserPage((page) => Math.min(page, pageCount)); }, [pageCount]);
 
   const filteredMessages = messages.filter((msg) => {
     if (statusFilter !== 'all' && msg.status !== statusFilter) return false;
@@ -411,7 +444,7 @@ function AuthorizedAdminPage() {
                     Danh sách Tài khoản ({filteredUsers.length})
                   </h2>
                   <p className="text-xs text-ink-3">
-                    Truy vấn trực tiếp từ bảng auth.users của Supabase
+                    {labels.scope} · {usersList.length}
                   </p>
                 </div>
 
@@ -420,13 +453,20 @@ function AuthorizedAdminPage() {
                   <input
                     type="text"
                     value={userSearch}
-                    onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Tìm theo email hoặc tên..."
+                    onChange={(e) => { setUserSearch(e.target.value); setUserPage(1); }}
+                    aria-label={labels.search}
+                    placeholder={labels.search}
                     className="field pl-9 w-full text-xs"
                   />
                 </div>
               </div>
 
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="text-xs text-ink-2">{labels.role}<select className="field block mt-1" value={userRole} onChange={(e) => { setUserRole(e.target.value); setUserPage(1); }}><option value="all">{labels.all}</option><option value="admin">{labels.admin}</option><option value="member">{labels.member}</option></select></label>
+                <label className="text-xs text-ink-2">{labels.activity}<select className="field block mt-1" value={userActivity} onChange={(e) => { setUserActivity(e.target.value); setUserPage(1); }}><option value="all">{labels.all}</option><option value="recent">{labels.recent}</option><option value="never">{labels.never}</option></select></label>
+                <label className="text-xs text-ink-2">{labels.sort}<select className="field block mt-1" value={userSort} onChange={(e) => { setUserSort(e.target.value); setUserPage(1); }}><option value="newest">{labels.newest}</option><option value="oldest">{labels.oldest}</option><option value="name">{labels.name}</option><option value="bills">{labels.bills}</option></select></label>
+                <button type="button" className="btn btn-secondary text-xs" onClick={() => { setUserSearch(''); setUserRole('all'); setUserActivity('all'); setUserSort('newest'); setUserPage(1); }}>{labels.clear}</button>
+              </div>
               {loading ? (
                 <div className="py-12 text-center text-xs text-ink-3">Đang tải danh sách người dùng...</div>
               ) : (
@@ -445,7 +485,8 @@ function AuthorizedAdminPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-line/40">
-                      {filteredUsers.map((u) => (
+                      {visibleUsers.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-ink-3">{labels.empty}</td></tr>}
+                      {visibleUsers.map((u) => (
                         <tr key={u.id} className="hover:bg-surface-2/40 transition">
                           <td className="py-3 px-2">
                             <p className="font-semibold text-ink-1">{u.display_name}</p>
@@ -495,6 +536,11 @@ function AuthorizedAdminPage() {
                       ))}
                     </tbody>
                   </table>
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs">
+                    <span aria-live="polite">{filteredUsers.length ? pageStart + 1 : 0}–{Math.min(pageStart + pageSize, filteredUsers.length)} / {filteredUsers.length}</span>
+                    <label>{labels.size} <select className="field" value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setUserPage(1); }}><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></select></label>
+                    <div className="flex items-center gap-2"><button type="button" className="btn btn-secondary text-xs" disabled={visiblePage <= 1} onClick={() => setUserPage(visiblePage - 1)}>{labels.previous}</button><span>{visiblePage} / {pageCount}</span><button type="button" className="btn btn-secondary text-xs" disabled={visiblePage >= pageCount} onClick={() => setUserPage(visiblePage + 1)}>{labels.next}</button></div>
+                  </div>
                 </div>
               )}
             </div>
