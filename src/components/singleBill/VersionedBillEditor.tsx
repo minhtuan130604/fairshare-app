@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { BillSession } from '../../types/bill';
 import type { Locale } from '../../hooks/useLocale';
-import { readFinancialEditableLines, type FinancialEditableLine } from '../../lib/financialEditV2';
+import { freshEditorDraft, readEditorDraft, writeEditorDraft, discardEditorDraft, sameEditorFields, type EditorDraft as Draft } from '../../lib/financialEditorDraft';
 import { FINANCIAL_RECOVERY_CHANGE_EVENT } from '../../lib/financialSaveRecovery';
 import { captureBillSession, isBillSessionCurrent, useBillStore } from '../../store/useBillStore';
 
@@ -13,29 +13,27 @@ const COPY = {
   zh: { heading: '编辑账单', note: '仅在点击保存后发送更改。未保存的编辑不会持久保存。', title: '账单名称', price: '单价', quantity: '数量', save: '保存更改', saving: '正在保存…', blocked: '请先在账单同步中处理待完成的请求。', invalid: '无法编辑此账单。', stale: '账单已更改。未保存的编辑已保留，但无法发送到云端。', reset: '放弃编辑并重新读取账单', saved: '服务器已确认保存，请核对云端账单。', pending: '保存尚未确认，请检查账单同步。', failed: '无法保存，请检查数据、连接和云端版本。', noChange: '没有新更改或账单尚未就绪。' },
 } satisfies Record<Locale, Record<string, string>>;
 
-type Draft = { source: BillSession; title: string; lines: FinancialEditableLine[] };
 function makeDraft(bill: BillSession): Draft | null {
-  try { return { source: bill, title: bill.title || '', lines: readFinancialEditableLines(bill) }; }
-  catch { return null; }
+  try { return freshEditorDraft(bill); } catch { return null; }
 }
 
-// Preserve unsent edits when another snapshot arrives. Rebase only a clean
-// form, or one whose editable fields already match the new snapshot (our own
-// staged save). Never silently attach a stale edited form to a new revision.
-function sameEditableFields(a: Draft, b: Draft): boolean {
-  return a.title.trim() === b.title.trim() && a.lines.length === b.lines.length &&
-    a.lines.every((line, index) => {
-      const other = b.lines[index];
-      return line.expenseId === other.expenseId && line.itemId === other.itemId &&
-        line.price === other.price && line.quantity === other.quantity;
-    });
-}
+const DRAFT_COPY = {
+  vi: { note: 'Bản nháp được giữ khi tải lại tab này. Chỉ gửi cloud khi bấm Lưu.', error: 'Không thể lưu hoặc đọc bản nháp trong tab. Nội dung có thể mất khi tải lại.' },
+  en: { note: 'Drafts survive reloads in this tab. Cloud saves require Save.', error: 'Could not read or store the tab draft. Edits may be lost on reload.' },
+  ru: { note: 'Черновик сохраняется при перезагрузке вкладки. Отправка только по кнопке.', error: 'Не удалось прочитать или сохранить черновик. Правки могут быть потеряны.' },
+  zh: { note: '草稿在此标签页刷新后保留。点击保存才会发送到云端。', error: '无法读取或保存标签页草稿，刷新后可能丢失。' },
+} satisfies Record<Locale, Record<string, string>>;
 
 /** Feature-gated pilot. Inputs are exact decimal strings; the legacy editor is
  * never mounted for these documents. A save is explicit, never on mount/focus. */
 export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSession; ownerId: string; locale: Locale }) {
   const copy = COPY[locale];
-  const [draft, setDraft] = useState<Draft | null>(() => makeDraft(bill));
+  const [initial] = useState(() => {
+    try { return { draft: readEditorDraft(sessionStorage, ownerId, bill), failed: false }; }
+    catch { return { draft: makeDraft(bill), failed: true }; }
+  });
+  const [draft, setDraft] = useState<Draft | null>(initial.draft);
+  const [draftError, setDraftError] = useState(initial.failed);
   const [blocked, setBlocked] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<'saved' | 'pending' | 'failed' | 'noChange' | null>(null);
@@ -45,9 +43,11 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
       if (previous?.source === bill) return previous;
       const next = makeDraft(bill);
       if (!previous) return next;
-      const original = makeDraft(previous.source);
-      if (original && sameEditableFields(previous, original)) return next;
-      return next && sameEditableFields(previous, next) ? next : previous;
+      if (next && previous.baseline === next.baseline) return { ...previous, source: bill };
+      if (!previous.source) return previous;
+      const original = previous.source ? makeDraft(previous.source) : null;
+      if (original && sameEditorFields(previous, original)) return next;
+      return next && sameEditorFields(previous, next) ? next : previous;
     });
   }, [bill]);
   useEffect(() => {
@@ -84,6 +84,10 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
     active.busy = true; setBusy(true); setMessage(null);
     try {
       const result = await useBillStore.getState().editVersionedBill(bill, { title: draft.title, lines: draft.lines });
+      if (active.valid() && result?.status === 'saved') {
+        try { discardEditorDraft(sessionStorage, ownerId, bill); setDraftError(false); }
+        catch { setDraftError(true); }
+      }
       if (active.valid()) setMessage(!result ? 'noChange' : result.status === 'saved' ? 'saved' : result.status === 'unknown' || result.status === 'busy' || result.status === 'cancelled' ? 'pending' : 'failed');
     } catch { if (active.valid()) setMessage('failed'); }
     finally {
@@ -95,24 +99,35 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
       }
     }
   };
-  const setLine = (index: number, field: 'price' | 'quantity', value: string) => setDraft(previous => previous && ({ ...previous, lines: previous.lines.map((line, at) => at === index ? { ...line, [field]: value } : line) }));
+  const updateDraft = (next: Draft) => {
+    if (!scope.current?.valid() || scope.current.busy || blocked || next.source !== bill || useBillStore.getState().currentBill !== bill) return;
+    setDraft(next);
+    try { writeEditorDraft(sessionStorage, ownerId, bill, next); setDraftError(false); }
+    catch { setDraftError(true); }
+  };
+  const setLine = (index: number, field: 'price' | 'quantity', value: string) => {
+    if (draft) updateDraft({ ...draft, lines: draft.lines.map((line, at) => at === index ? { ...line, [field]: value } : line) });
+  };
   if (!draft) return <p role="status" className="text-sm">{copy.invalid}</p>;
   const stale = draft.source !== bill;
   return <section className="card p-4 mt-3 space-y-3" aria-label={copy.heading}>
     <h3 className="font-semibold">{copy.heading}</h3>
-    <p className="text-sm text-ink-3">{copy.note}</p>
+    <p className="text-sm text-ink-3">{DRAFT_COPY[locale].note}</p>
+    {draftError && <p role="alert" className="text-sm text-warn">{DRAFT_COPY[locale].error}</p>}
     {blocked && <p role="status" className="text-sm text-warn">{copy.blocked}</p>}
     {stale && <div className="space-y-2">
       <p role="status" className="text-sm text-warn">{copy.stale}</p>
       <button type="button" className="btn btn-secondary" disabled={busy || blocked} onClick={() => {
         if (scope.current?.valid() && useBillStore.getState().currentBill === bill) {
+          try { discardEditorDraft(sessionStorage, ownerId, bill); setDraftError(false); }
+          catch { setDraftError(true); return; }
           setDraft(makeDraft(bill)); setMessage(null);
         }
       }}>{copy.reset}</button>
     </div>}
     <form onSubmit={event => { void submit(event); }}>
       <fieldset disabled={busy || blocked || stale} className="space-y-3">
-        <label className="block text-sm">{copy.title}<input required maxLength={500} className="input w-full" value={draft.title} onChange={event => setDraft(previous => previous && ({ ...previous, title: event.target.value }))} /></label>
+        <label className="block text-sm">{copy.title}<input required maxLength={500} className="input w-full" value={draft.title} onChange={event => updateDraft({ ...draft, title: event.target.value })} /></label>
         {draft.lines.map((line, index) => <div className="rounded-xl border border-line p-3 space-y-2" key={JSON.stringify([line.expenseId, line.itemId])}>
           <p className="text-sm font-semibold">{line.expenseLabel ? `${line.expenseLabel} · ` : ''}{line.label}</p>
           <div className="grid grid-cols-2 gap-3">

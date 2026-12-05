@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BillSession } from '../../types/bill';
 import { FINANCIAL_RECOVERY_CHANGE_EVENT } from '../../lib/financialSaveRecovery';
+import { freshEditorDraft, writeEditorDraft } from '../../lib/financialEditorDraft';
 import { VersionedBillEditor } from './VersionedBillEditor';
 
 const mock = vi.hoisted(() => ({
@@ -23,6 +24,7 @@ const submit = () => act(async () => { host.querySelector('form')!.dispatchEvent
 const saveButton = () => host.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  sessionStorage.clear();
   mock.session = 0; mock.owner = owner; mock.bill = fixture();
   mock.read.mockReset(); mock.read.mockReturnValue(null); mock.edit.mockReset(); mock.edit.mockResolvedValue(null);
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
@@ -30,6 +32,22 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
 describe('versioned explicit edit controls', () => {
+  it('restores an unsent draft without sending a cloud request on mount', async () => {
+    const draft = freshEditorDraft(mock.bill!);
+    writeEditorDraft(sessionStorage, owner, mock.bill!, { ...draft, title: 'Recovered' });
+    await mount();
+    expect(host.querySelector('input')?.value).toBe('Recovered');
+    expect(mock.edit).not.toHaveBeenCalled();
+  });
+  it('blocks restored stale drafts before invoking the store', async () => {
+    const draft = freshEditorDraft(mock.bill!);
+    writeEditorDraft(sessionStorage, owner, mock.bill!, { ...draft, title: 'Recovered' });
+    mock.bill = { ...mock.bill!, title: 'Remote' };
+    await mount(); await submit();
+    expect(host.querySelector('input')?.value).toBe('Recovered');
+    expect(saveButton().disabled).toBe(true);
+    expect(mock.edit).not.toHaveBeenCalled();
+  });
   it('uses decimal text fields and never writes on mount or focus', async () => {
     await mount();
     expect(Array.from(host.querySelectorAll('input')).map(input => input.value)).toEqual(['Test','1.25','1']);
