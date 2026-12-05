@@ -13,11 +13,10 @@ import { isValidUUID } from '../../utils/isValidUUID';
 import { calculateMemberBreakdowns, calculateSettlements, calculateBillTotals } from '../../utils/calculations';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { Modal } from '../ui/Modal';
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import { supabase } from '../../lib/supabase';
 import { bounded } from '../../store/saveQueue';
 import { buildPublicBillUrl, isPublicBillToken } from '../../lib/publicBillLinks';
-import { toPng } from 'html-to-image';
 import { useLocale, t } from '../../hooks/useLocale';
 import { ShareRecipientPicker } from './ShareRecipientPicker';
 import { BillShareAccess } from './BillShareAccess';
@@ -97,6 +96,11 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   }, [authUserId, currentBill?.id]);
 
   const receiptRef = useRef<HTMLDivElement>(null);
+  const exportGeneration = useRef(0);
+  useLayoutEffect(() => {
+    exportGeneration.current += 1;
+    return () => { exportGeneration.current += 1; };
+  }, [isOpen, authUserId, currentBill?.id]);
 
   if (!currentBill) return null;
   if (isVersionedBill(currentBill)) {
@@ -272,10 +276,18 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   };
 
   const handleExportImage = async () => {
-    if (unknownAssignments.length || !receiptRef.current || exporting) return;
+    if (!isOpen || unknownAssignments.length || !receiptRef.current || exporting) return;
+    const receipt = receiptRef.current;
+    const session = captureBillSession();
+    const generation = exportGeneration.current;
+    const valid = () => exportGeneration.current === generation && receipt.isConnected && receiptRef.current === receipt &&
+      useAuthStore.getState().user?.id === authUserId && captureBillSession() === session &&
+      useBillStore.getState().currentBill === currentBill;
     setExportNotice('');
     setExporting(true);
     try {
+      const { toPng } = await import('html-to-image');
+      if (!valid()) return;
       const exportOptions = {
         backgroundColor: '#ffffff',
         pixelRatio: 2,
@@ -285,17 +297,20 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       };
       let dataUrl: string;
       try {
-        dataUrl = await toPng(receiptRef.current, exportOptions);
+        dataUrl = await toPng(receipt, exportOptions);
       } catch (firstError) {
         // QR / external avatar hosts can disallow cross-origin image embedding.
         // Receipt data remains exportable, even when such images are blocked.
+        if (!valid()) return;
         console.warn('PNG with external images failed, retrying without external images:', firstError);
-        dataUrl = await toPng(receiptRef.current, {
+        dataUrl = await toPng(receipt, {
           ...exportOptions,
           filter: (node: HTMLElement) => !(node instanceof HTMLButtonElement) && !(node instanceof HTMLImageElement && /^https?:/i.test(node.src)),
         });
+        if (!valid()) return;
         setExportNotice(shareCopy.exportFallback);
       }
+      if (!valid()) return;
       const link = document.createElement('a');
       link.download = `fairshare-${(currentBill.title || 'bill').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')}-${Date.now()}.png`;
       link.href = dataUrl;
@@ -304,7 +319,7 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       link.remove();
     } catch (err) {
       console.error('Failed to export PNG:', err);
-      setExportNotice(shareCopy.exportError);
+      if (valid()) setExportNotice(shareCopy.exportError);
     } finally {
       setExporting(false);
     }

@@ -1,35 +1,23 @@
 
 import { lazy, Suspense, useState } from 'react';
-import { HomePage } from './pages/HomePage';
 import { HistoryPage } from './pages/HistoryPage';
-import { GroupsPage } from './pages/GroupsPage';
 import { ProfilePage } from './pages/ProfilePage';
-
-const AdminPage = lazy(() => import('./pages/AdminPage').then(({ AdminPage }) => ({ default: AdminPage })));
-const SpendingAnalyticsDashboard = lazy(() => import('./components/analytics/SpendingAnalyticsDashboard').then(({ SpendingAnalyticsDashboard }) => ({ default: SpendingAnalyticsDashboard })));
 
 import { useBillStore } from './store/useBillStore';
 import { useAuthStore } from './store/useAuthStore';
-import { LandingPage } from './components/auth/LandingPage';
 import { AuthModal } from './components/auth/AuthModal';
-import { GuestTrial } from './components/guest/GuestTrial';
-import { LegalPage } from './pages/LegalPage';
-import { ResetPasswordPage } from './components/auth/ResetPasswordPage';
 import { AppShell } from './components/layout/AppShell';
 import { shouldRenderNeoSingleBill } from './components/singleBill/previewState';
 import './components/layout/AppShell.css';
 import { Footer } from './components/layout/Footer';
 import { SupportWidget } from './components/support/SupportWidget';
 
-import { ScanReceiptModal } from './components/items/ScanReceiptModal';
-import { ShareModal } from './components/summary/ShareModal';
-import { LuckyRouletteModal } from './components/summary/LuckyRouletteModal';
+import { DeferredScanReceiptModal, DeferredShareModal, DeferredLuckyRouletteModal } from './components/layout/DeferredWorkspaceModals';
 import { useLocale, t } from './hooks/useLocale';
 import { useAutoSaveBill } from './hooks/useAutoSaveBill';
 import { MobileNav } from './components/layout/MobileNav';
 import { useRealtimeBills } from './hooks/useRealtimeBills';
 import { captureIdentitySession } from './lib/accountIdentity';
-import { PublicBillPage } from './pages/PublicBillPage';
 import { parsePublicBillRoute } from './lib/publicBillLinks';
 
 import type { ActivePage } from './components/layout/Header';
@@ -45,6 +33,16 @@ import { WorkspaceSaveStatus } from './components/layout/WorkspaceSaveStatus';
 import { useOwnedBillRealtime } from './hooks/useOwnedBillRealtime';
 import { useWorkspaceBootstrap } from './hooks/useWorkspaceBootstrap';
 import { useDesktopWorkspace, useWorkspaceBrowserEffects } from './hooks/useWorkspaceBrowserEffects';
+
+const HomePage = lazy(() => import('./pages/HomePage').then(({ HomePage }) => ({ default: HomePage })));
+const GroupsPage = lazy(() => import('./pages/GroupsPage').then(({ GroupsPage }) => ({ default: GroupsPage })));
+const AdminPage = lazy(() => import('./pages/AdminPage').then(({ AdminPage }) => ({ default: AdminPage })));
+const SpendingAnalyticsDashboard = lazy(() => import('./components/analytics/SpendingAnalyticsDashboard').then(({ SpendingAnalyticsDashboard }) => ({ default: SpendingAnalyticsDashboard })));
+const LandingPage = lazy(() => import('./components/auth/LandingPage').then(({ LandingPage }) => ({ default: LandingPage })));
+const GuestTrial = lazy(() => import('./components/guest/GuestTrial').then(({ GuestTrial }) => ({ default: GuestTrial })));
+const LegalPage = lazy(() => import('./pages/LegalPage').then(({ LegalPage }) => ({ default: LegalPage })));
+const ResetPasswordPage = lazy(() => import('./components/auth/ResetPasswordPage').then(({ ResetPasswordPage }) => ({ default: ResetPasswordPage })));
+const PublicBillPage = lazy(() => import('./pages/PublicBillPage').then(({ PublicBillPage }) => ({ default: PublicBillPage })));
 
 function AppContent() {
   useRealtimeBills();
@@ -91,7 +89,7 @@ function AppContent() {
   };
 
   if (isResetPasswordRoute) {
-    return <ResetPasswordPage onComplete={finishPasswordReset} />;
+    return <Suspense fallback={<WorkspaceLoading locale={locale} />}><ResetPasswordPage onComplete={finishPasswordReset} /></Suspense>;
   }
 
   if (!user) {
@@ -100,8 +98,8 @@ function AppContent() {
     if (isTransitioning && !guestTrialOpen) {
       return <WorkspaceLoading locale={locale} />;
     }
-    if (guestTrialOpen) return <GuestTrial onExit={() => setGuestTrialOpen(false)} />;
-    return <LandingPage onTryGuest={() => setGuestTrialOpen(true)} />;
+    if (guestTrialOpen) return <Suspense fallback={<WorkspaceLoading locale={locale} />}><GuestTrial onExit={() => setGuestTrialOpen(false)} /></Suspense>;
+    return <Suspense fallback={<WorkspaceLoading locale={locale} />}><LandingPage onTryGuest={() => setGuestTrialOpen(true)} /></Suspense>;
   }
 
   if (bootstrapError) {
@@ -166,6 +164,7 @@ function AppContent() {
       />
 
       <div className="workspace-content flex-1 pb-24 lg:pb-8">
+        <Suspense fallback={<p role="status" className="py-12 text-center text-ink-2">{t('loading', locale)}</p>}>
         {activePage === 'home' && <HomePage onNavigate={handleNavigate} onScan={() => { if (currentBill.isSharedBill || isBillReadOnly(currentBill, user?.id)) initializeNewBill(); handleNavigate('workspace'); openScan(); }} onNewBill={() => { void handleNewBill(); }} />}
 
         {activePage === 'history' && (
@@ -190,6 +189,8 @@ function AppContent() {
           <ProfilePage onBack={() => setActivePage('workspace')} onOpenSupport={() => setIsFeedbackOpen(true)} onSwitchAccount={() => setIsSwitchAccountOpen(true)} />
         )}
 
+        </Suspense>
+
         {activePage === 'workspace' && (
           <WorkspaceContent currentBill={currentBill} userId={userId} identityEpoch={identityEpoch}
             locale={locale} versioned={versioned} useNeoSingleBill={useNeoSingleBill}
@@ -211,9 +212,9 @@ function AppContent() {
       />
 
       {!versioned && <>
-        <ScanReceiptModal isOpen={isScanOpen} onClose={() => setIsScanOpen(false)} />
-        <ShareModal isOpen={isShareOpen} onClose={() => setIsShareOpen(false)} />
-        <LuckyRouletteModal isOpen={isRouletteOpen} onClose={() => setIsRouletteOpen(false)} />
+        <DeferredScanReceiptModal isOpen={isScanOpen} onClose={() => setIsScanOpen(false)} />
+        <DeferredShareModal isOpen={isShareOpen} onClose={() => setIsShareOpen(false)} />
+        <DeferredLuckyRouletteModal isOpen={isRouletteOpen} onClose={() => setIsRouletteOpen(false)} />
       </>}
       </AppShell>
       <AuthModal
@@ -227,13 +228,14 @@ function AppContent() {
 }
 
 export function App() {
+  const { locale } = useLocale();
   const publicRoute = parsePublicBillRoute(window.location.pathname, window.location.hash);
   if (publicRoute) {
-    return <PublicBillPage key={`${publicRoute.billId}:${publicRoute.token}`} {...publicRoute} />;
+    return <Suspense fallback={<WorkspaceLoading locale={locale} />}><PublicBillPage key={`${publicRoute.billId}:${publicRoute.token}`} {...publicRoute} /></Suspense>;
   }
   const legalPath = window.location.pathname.replace(/\/+$/, '');
   if (legalPath === '/privacy' || legalPath === '/terms') {
-    return <LegalPage kind={legalPath === '/privacy' ? 'privacy' : 'terms'} />;
+    return <Suspense fallback={<WorkspaceLoading locale={locale} />}><LegalPage kind={legalPath === '/privacy' ? 'privacy' : 'terms'} /></Suspense>;
   }
   return <AppContent />;
 }

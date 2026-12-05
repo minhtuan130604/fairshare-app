@@ -8,7 +8,7 @@ import { isBillReadOnly } from '../../types/bill';
 import { useLocale, t } from '../../hooks/useLocale';
 import { formatCurrency, formatShortDate } from '../../utils/formatters';
 import { Avatar } from '../ui/Avatar';
-import { ScanReceiptModal } from './ScanReceiptModal';
+import { DeferredScanReceiptModal } from '../layout/DeferredWorkspaceModals';
 import { CategorySelector } from '../bill/CategorySelector';
 import { CategoryPickerTrigger } from '../bill/CategoryPickerSheet';
 import type { BillExpense, ExpenseItem } from '../../types/bill';
@@ -622,7 +622,7 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
             )}
           </div>
 
-          <ScanReceiptModal isOpen={isScanOpen} onClose={() => setIsScanOpen(false)} expenseId={expense.id} />
+          <DeferredScanReceiptModal isOpen={isScanOpen} onClose={() => setIsScanOpen(false)} expenseId={expense.id} />
 
           <div className="mt-4 border-t border-line/60 pt-3">
             <div className="flex flex-wrap items-start justify-between gap-3">

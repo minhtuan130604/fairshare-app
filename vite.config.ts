@@ -17,7 +17,7 @@ export default defineConfig(({ mode }) => {
           manualChunks: (id) => {
             if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) return 'vendor-react';
             if (id.includes('node_modules/@supabase')) return 'vendor-supabase';
-            if (id.includes('node_modules/lucide-react') || id.includes('node_modules/framer-motion') || id.includes('node_modules/html-to-image') || id.includes('node_modules/react-easy-crop') || id.includes('node_modules/react-image-crop')) return 'vendor-ui';
+            if (id.includes('node_modules/lucide-react') || id.includes('node_modules/framer-motion')) return 'vendor-ui';
           },
         },
       },
