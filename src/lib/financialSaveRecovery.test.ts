@@ -145,3 +145,35 @@ describe('P6.6 R2 fresh document reconciliation', () => {
     expect(matchesRecoveredDocument({ status: 'saved', request: original }, baseline, unownedDraft)).toBe(false);
   });
 });
+
+describe('P6.6 R3 write-ahead edit staging', () => {
+  it('publishes the local edit only after the durable request is verified', async () => {
+    const { outbox } = setup();
+    const stages: string[] = [];
+    const outcome = await outbox.save(request, valid, async r => {
+      stages.push('dispatch'); return unknown(r);
+    }, r => {
+      expect(outbox.read(owner, 'bill')?.request).toEqual(r);
+      stages.push('stage');
+    });
+    expect(outcome.status).toBe('unknown'); expect(stages).toEqual(['stage','dispatch']);
+  });
+  it('never stages or dispatches when durable storage fails', async () => {
+    const { outbox, storage } = setup(); storage.setItem = () => { throw new Error('quota'); };
+    const stage = vi.fn(); const dispatch = vi.fn(unknown);
+    expect((await outbox.save(request, valid, dispatch, stage)).status).toBe('unknown');
+    expect(stage).not.toHaveBeenCalled(); expect(dispatch).not.toHaveBeenCalled();
+  });
+  it('retains the write-ahead record if staging throws', async () => {
+    const { outbox } = setup(); const dispatch = vi.fn(unknown);
+    expect((await outbox.save(request, valid, dispatch, () => { throw new Error('local failure'); })).status).toBe('unknown');
+    expect(dispatch).not.toHaveBeenCalled(); expect(outbox.read(owner, 'bill')?.request).toEqual(request);
+  });
+  it('does not stage on a retry or a competing request', async () => {
+    const { outbox } = setup(); const stage = vi.fn();
+    await outbox.save(request, valid, unknown, stage);
+    await outbox.save(request, valid, unknown, stage);
+    await outbox.save(newer, valid, unknown, stage);
+    expect(stage).toHaveBeenCalledOnce();
+  });
+});

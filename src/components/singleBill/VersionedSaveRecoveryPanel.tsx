@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Locale } from '../../hooks/useLocale';
-import type { FinancialRecoveryEntry } from '../../lib/financialSaveRecovery';
+import { FINANCIAL_RECOVERY_CHANGE_EVENT, type FinancialRecoveryEntry } from '../../lib/financialSaveRecovery';
 import { captureBillSession, isBillSessionCurrent, useBillStore } from '../../store/useBillStore';
 
 const COPY = {
@@ -42,11 +42,13 @@ export function VersionedSaveRecoveryPanel({ ownerId, billId, locale }: { ownerI
     };
     refresh();
     window.addEventListener('focus', refresh);
+    window.addEventListener(FINANCIAL_RECOVERY_CHANGE_EVENT, refresh);
     window.addEventListener('storage', onStorage);
     return () => {
       mounted = false;
       scopeRef.current = null;
       window.removeEventListener('focus', refresh);
+      window.removeEventListener(FINANCIAL_RECOVERY_CHANGE_EVENT, refresh);
       window.removeEventListener('storage', onStorage);
     };
   }, [ownerId, billId, read]);

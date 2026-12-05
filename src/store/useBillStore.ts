@@ -6,7 +6,8 @@ import { useAuthStore } from './useAuthStore';
 import { SaveQueue, bounded } from './saveQueue';
 import { createFinancialSaveClient, type FinancialSaveRequest, type FinancialSaveOutcome } from '../lib/financialSaveClient';
 import { enqueueFinancialSave } from './financialSaveQueue';
-import { financialSaveRecovery, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline, type FinancialRecoveryEntry, type VersionedSaveBaseline } from '../lib/financialSaveRecovery';
+import { financialSaveRecovery, notifyFinancialRecoveryChange, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline, type FinancialRecoveryEntry, type VersionedSaveBaseline } from '../lib/financialSaveRecovery';
+import { createVersionedEditRequest, type FinancialEdit } from '../lib/financialEditV2';
 import { isValidUUID } from '../utils/isValidUUID';
 import { copyMemberForNewSnapshot } from '../utils/paymentSnapshots';
 import { readDefaultCurrency } from '../utils/currencyPreference';
@@ -108,6 +109,7 @@ interface BillState {
   // Cloud Sync
   fetchUserBills: (force?: boolean) => Promise<boolean>;
   saveBillToCloud: (bill?: BillSession) => Promise<BillSaveResult>;
+  editVersionedBill: (expected: BillSession, edit: FinancialEdit) => Promise<FinancialSaveOutcome | null>;
   saveVersionedBill: (request: FinancialSaveRequest) => Promise<FinancialSaveOutcome>;
   readVersionedSaveBaseline: (billId: string) => Promise<VersionedSaveBaseline | null>;
   readVersionedSaveRecovery: (billId: string) => FinancialRecoveryEntry | null;
@@ -2082,7 +2084,9 @@ export const useBillStore = create<BillState>()(
             (expectedRequestId !== undefined && entry.request.requestId !== expectedRequestId)) return false;
         const baseline = await get().readVersionedSaveBaseline(billId);
         if (!valid() || !baseline || !matchesRecoveredDocument(entry, baseline, current)) return false;
-        return financialSaveRecovery.clear(owner, billId, entry.request.requestId, valid, entry);
+        const cleared = await financialSaveRecovery.clear(owner, billId, entry.request.requestId, valid, entry);
+        if (cleared) notifyFinancialRecoveryChange();
+        return cleared;
       },
 
       // Explicit read-only verification: never replace a document with an outstanding
@@ -2112,7 +2116,41 @@ export const useBillStore = create<BillState>()(
         const valid = () => Boolean(owner && sessionValid(session, owner) &&
           get().persistenceHydration === 'ready' && persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
         if (!versionedSaveEnabled || !owner || !valid()) return false;
-        return financialSaveRecovery.clear(owner, billId, requestId, valid);
+        const cleared = await financialSaveRecovery.clear(owner, billId, requestId, valid);
+        if (cleared) notifyFinancialRecoveryChange();
+        return cleared;
+      },
+
+      // Existing complete owned V2 documents only. The draft is staged in the
+      // write-ahead outbox before publishing it to the local workspace. Never
+      // attach a freshly fetched token to a differing local document.
+      editVersionedBill: async (expected, edit) => {
+        const owner = useAuthStore.getState().user?.id;
+        const session = saveSession;
+        const generation = loadGeneration;
+        let staged: BillSession | undefined;
+        const valid = () => Boolean(versionedSaveEnabled && import.meta.env.VITE_FINANCIAL_EDIT_V2 === 'true' &&
+          owner && expected.user_id === owner && !expected.isSharedBill && isVersionedBill(expected) &&
+          sessionValid(session, owner) && loadGeneration === generation &&
+          (get().currentBill === expected || (staged && get().currentBill === staged)) &&
+          get().persistenceHydration === 'ready' && persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
+        if (!supabase || !owner || !valid() || hasVersionedRecovery(owner, expected)) return null;
+        const baseline = await get().readVersionedSaveBaseline(expected.id);
+        if (!valid() || !baseline || hasVersionedRecovery(owner, expected)) return null;
+        const request = createVersionedEditRequest(baseline, expected, edit, crypto.randomUUID());
+        if (!request) return null;
+        const outcome = await financialSaveRecovery.save(request, valid,
+          captured => enqueueFinancialSave(saveQueue, versionedSaveClient, captured, valid),
+          captured => {
+            // No local edit until the exact request is durably recoverable.
+            staged = { ...captured.payload, isSharedBill: false } as unknown as BillSession;
+            set(state => ({ currentBill: staged!, history: withBillInHistory(state, staged!) }));
+            notifyFinancialRecoveryChange();
+          });
+        notifyFinancialRecoveryChange();
+        if (!valid()) return { status: 'cancelled', request };
+        if (outcome.status === 'saved') billAcknowledgementRevision++;
+        return outcome;
       },
 
       // Write-ahead recovery stores the exact request before dispatch. No implicit
@@ -2127,6 +2165,7 @@ export const useBillStore = create<BillState>()(
         if (!valid()) return { status: 'cancelled', request };
         const result = await financialSaveRecovery.save(request, valid,
           captured => enqueueFinancialSave(saveQueue, versionedSaveClient, captured, valid));
+        notifyFinancialRecoveryChange();
         if (!valid()) return { status: 'cancelled', request };
         if (result.status === 'saved') billAcknowledgementRevision++;
         return result;

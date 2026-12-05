@@ -57,7 +57,8 @@ export function createFinancialSaveRecovery(storage: StoragePort, lock: LockPort
     if (storage.getItem(key) !== raw) throw new Error('Recovery write not verified');
   };
   async function save(input: FinancialSaveRequest, valid: () => boolean,
-    dispatch: (request: FinancialSaveRequest) => Promise<FinancialSaveOutcome>): Promise<FinancialSaveOutcome> {
+    dispatch: (request: FinancialSaveRequest) => Promise<FinancialSaveOutcome>,
+    onPrepared?: (request: FinancialSaveRequest) => void): Promise<FinancialSaveOutcome> {
     if (!valid()) return { status: 'cancelled', request: input };
     try {
       const request = canonicalRequest(input);
@@ -66,7 +67,11 @@ export function createFinancialSaveRecovery(storage: StoragePort, lock: LockPort
         const existing = read(request.ownerId, request.billId);
         if (existing && !sameRequest(existing.request, request)) return { status: 'busy', request };
         if (existing?.status === 'conflict' || existing?.status === 'rejected') return { status: existing.status, request };
-        if (!existing) persist({ status: 'pending', request });
+        if (!existing) {
+          persist({ status: 'pending', request });
+          // Only after verified durable storage, under the same cross-tab lock.
+          if (valid()) onPrepared?.(request);
+        }
         if (!valid()) return { status: 'cancelled', request };
         const outcome = await dispatch(existing?.request ?? request);
         if (!valid()) return { status: 'cancelled', request };
@@ -97,6 +102,13 @@ export function createFinancialSaveRecovery(storage: StoragePort, lock: LockPort
       } catch { return false; }
     },
   };
+}
+
+// Storage events only fire in other tabs. Same-tab consumers refresh from the
+// outbox after edits, retries and cleanup without starting another write.
+export const FINANCIAL_RECOVERY_CHANGE_EVENT = 'fairshare:financial-recovery-change';
+export function notifyFinancialRecoveryChange() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(FINANCIAL_RECOVERY_CHANGE_EVENT));
 }
 
 export const financialSaveRecovery = createFinancialSaveRecovery({
