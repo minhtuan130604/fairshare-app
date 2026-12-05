@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createFinancialSaveClient, createFinancialSaveRequest, type FinancialSaveOutcome, type FinancialSaveRequest } from './financialSaveClient';
-import { createFinancialSaveRecovery, parseVersionedSaveBaseline } from './financialSaveRecovery';
+import { createFinancialSaveRecovery, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline } from './financialSaveRecovery';
 
 const owner = '10000000-0000-4000-8000-000000000001';
 const token = '10000000-0000-4000-8000-000000000002';
@@ -83,5 +83,65 @@ describe('durable versioned save recovery',()=>{
   it('never downgrades a recorded successful commit after replay is rejected',async()=>{
     const {outbox}=setup();await outbox.save(request,valid,savedClient().save);
     const result=await outbox.save(request,valid,async r=>({status:'rejected',request:r}));expect(result.status).toBe('rejected');expect(outbox.read(owner,'bill')?.status).toBe('saved');
+  });
+});
+
+describe('P6.6 R2 fresh document reconciliation', () => {
+  const saved = { status: 'saved' as const, request };
+  const baseline = parseVersionedSaveBaseline(row, owner, 'bill');
+  it('ignores JSON object key order, including nested objects', () => {
+    const reordered = { ...document, items: [{ assignedMemberIds: ['b'], quantity: '1', price: '1.25', name: 'Item', id: 'i' }] };
+    const reversed = Object.fromEntries(Object.entries(reordered).reverse());
+    expect(matchesRecoveredDocument(saved, parseVersionedSaveBaseline({ ...row, data: reversed }, owner, 'bill'), document)).toBe(true);
+  });
+  it('accepts only the known SQL233-managed top-level changes', () => {
+    const normalized = { ...document, transfer_confirmations: { previous: { payerConfirmed: true } }, settled_transfers: ['previous'] };
+    const current = { ...document, isSharedBill: false, shareId: undefined, save_revision_token: token };
+    expect(matchesRecoveredDocument(saved, parseVersionedSaveBaseline({ ...row, data: normalized }, owner, 'bill'), current)).toBe(true);
+    expect(matchesVersionedBaseline(baseline, { ...current, unexpectedMetadata: 'changed' })).toBe(false);
+  });
+  it('never clears pending, conflict or rejected requests even if the data matches', () => {
+    for (const status of ['pending', 'conflict', 'rejected'] as const) {
+      expect(matchesRecoveredDocument({ status, request }, baseline, document)).toBe(false);
+    }
+  });
+  it('withholds reconciliation if current cloud content or local edits differ', () => {
+    const changed = { ...document, items: [{ ...document.items[0], price: '1.26' }] };
+    const fresh = parseVersionedSaveBaseline({ ...row, data: changed }, owner, 'bill');
+    expect(matchesRecoveredDocument(saved, fresh, document)).toBe(false);
+    expect(matchesRecoveredDocument(saved, baseline, changed)).toBe(false);
+    // Even matching local and remote is insufficient if they differ from the request.
+    expect(matchesRecoveredDocument(saved, fresh, changed)).toBe(false);
+    expect(matchesVersionedBaseline(fresh, changed)).toBe(true);
+  });
+  it('does not ignore changes to presentation metadata or array order', () => {
+    expect(matchesVersionedBaseline(baseline, { ...document, members: [...document.members].reverse() })).toBe(false);
+    expect(matchesVersionedBaseline(baseline, { ...document, items: [{ ...document.items[0], name: 'Changed' }] })).toBe(false);
+    expect(matchesVersionedBaseline(baseline, { ...document, title: 'Changed' })).toBe(false);
+  });
+  it('fails closed for read-only projections, unknown versions and wrong identities', () => {
+    for (const invalid of [{ ...document, isSharedBill: true }, { ...document, __historyProjection: true },
+      { ...document, calculationVersion: 'future' }, { ...document, user_id: token }, { ...document, id: 'other' }]) {
+      expect(matchesRecoveredDocument(saved, baseline, invalid)).toBe(false);
+    }
+    expect(matchesRecoveredDocument(saved, { ...baseline, ownerId: token }, document)).toBe(false);
+  });
+  it('rechecks the verified saved request under the cross-tab cleanup lock', async () => {
+    const { outbox, map } = setup();
+    await outbox.save(request, valid, savedClient().save);
+    const observed = outbox.read(owner, 'bill')!;
+    const key = [...map.keys()][0];
+    const replacement = createFinancialSaveRequest(owner, { ...document, title: 'Different' }, token, requestId);
+    map.set(key, JSON.stringify({ status: 'saved', request: replacement }));
+    expect(await outbox.clear(owner, 'bill', requestId, valid, observed)).toBe(false);
+    expect(outbox.read(owner, 'bill')?.request.title).toBe('Different');
+    map.set(key, JSON.stringify(observed));
+    expect(await outbox.clear(owner, 'bill', requestId, valid, observed)).toBe(true);
+  });
+  it('accepts the owner injected by SQL233 only for the original request', () => {
+    const { user_id: _owner, ...unownedDraft } = document;
+    const original = createFinancialSaveRequest(owner, unownedDraft, null, requestId);
+    expect(matchesRecoveredDocument({ status: 'saved', request: original }, baseline, document)).toBe(true);
+    expect(matchesRecoveredDocument({ status: 'saved', request: original }, baseline, unownedDraft)).toBe(false);
   });
 });

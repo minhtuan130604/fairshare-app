@@ -54,6 +54,7 @@ import { exportBillToCsv } from './utils/exportCsv';
 import { isVersionedBill } from './utils/billFinancialLifecycle';
 import { buildFinancialViewModel } from './utils/financialViewModel';
 import { VersionedBillPreview } from './components/singleBill/VersionedBillPreview';
+import { VersionedSaveRecoveryPanel } from './components/singleBill/VersionedSaveRecoveryPanel';
 import './components/layout/Workspace.css';
 import './components/groupBills/GroupBillsScreen.css';
 
@@ -492,6 +493,9 @@ function AppContent() {
             {versionedView?.kind === 'v2' || versionedView?.kind === 'invalid' ? (
               <>
                 <VersionedBillPreview bill={currentBill} view={versionedView} locale={locale} />
+                {import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true' && userId && currentBill.user_id === userId && !currentBill.isSharedBill && (
+                  <VersionedSaveRecoveryPanel key={`${userId}:${identityEpoch}:${currentBill.id}`} ownerId={userId} billId={currentBill.id} locale={locale} />
+                )}
                 {versionedView.kind === 'v2' && versionedView.result.status === 'complete' && (
                   <VersionedExportButton key={`${userId}:${currentBill.id}`} bill={currentBill} locale={locale} />
                 )}

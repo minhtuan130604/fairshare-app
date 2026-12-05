@@ -82,13 +82,14 @@ export function createFinancialSaveRecovery(storage: StoragePort, lock: LockPort
   }
   return {
     read, save,
-    async clear(owner: string, bill: string, requestId: string, valid: () => boolean): Promise<boolean> {
+    async clear(owner: string, bill: string, requestId: string, valid: () => boolean, verified?: FinancialRecoveryEntry): Promise<boolean> {
       if (!valid()) return false;
       try {
         return (await lock(keyFor(owner, bill), async () => {
           if (!valid()) return false;
           const entry = read(owner, bill);
           if (!entry || entry.request.requestId !== requestId || entry.status === 'pending') return false;
+          if (verified && (entry.status !== 'saved' || verified.status !== 'saved' || !sameRequest(entry.request, verified.request))) return false;
           const key = keyFor(owner, bill);
           storage.removeItem(key);
           return storage.getItem(key) === null;
@@ -106,3 +107,44 @@ export const financialSaveRecovery = createFinancialSaveRecovery({
   if (typeof navigator === 'undefined' || !navigator.locks) return undefined;
   return navigator.locks.request(key, { ifAvailable: true }, lock => lock ? task() : undefined);
 });
+
+// Compare the complete writable document, not a financial-only projection or
+// JSON.stringify insertion order. Only SQL233-managed top-level fields differ.
+const serverManagedKeys = new Set(['transfer_confirmations','settled_transfers','isSharedBill',
+  '__historyProjection','save_revision_token','sharedBy','shareId']);
+function orderedJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(orderedJson);
+  if (value !== null && typeof value === 'object') {
+    const row = value as Record<string, unknown>;
+    return Object.fromEntries(Object.keys(row).sort().map(key => [key, orderedJson(row[key])]));
+  }
+  return value;
+}
+function writableDocument(value: Readonly<Record<string, unknown>>, owner: string, bill: string, title: string) {
+  const clean = Object.fromEntries(Object.entries(value).filter(([key]) => !serverManagedKeys.has(key)));
+  return JSON.stringify(orderedJson({ ...clean, id: bill, title, user_id: owner }));
+}
+/** Match only a full, strict owned document, never a History projection. */
+export function matchesVersionedBaseline(baseline: VersionedSaveBaseline, current: unknown): boolean {
+  try {
+    const local = captureStrictVersionedSaveSnapshot(current).payload;
+    const remote = baseline.snapshot.payload;
+    const { ownerId, billId } = baseline;
+    if (local.id !== billId || local.user_id !== ownerId || local.title !== remote.title ||
+        remote.id !== billId || remote.user_id !== ownerId || typeof remote.title !== 'string') return false;
+    return writableDocument(local, ownerId, billId, remote.title) ===
+      writableDocument(remote, ownerId, billId, remote.title);
+  } catch { return false; }
+}
+/** An acknowledgement alone is not evidence that the current cloud row still
+ * contains this request. A mismatch retains the entire recovery record. */
+export function matchesRecoveredDocument(entry: FinancialRecoveryEntry, baseline: VersionedSaveBaseline,
+  current: unknown): boolean {
+  try {
+    const r = entry.request;
+    if (entry.status !== 'saved' || baseline.ownerId !== r.ownerId || baseline.billId !== r.billId ||
+        baseline.snapshot.payload.title !== r.title || !matchesVersionedBaseline(baseline, current)) return false;
+    return writableDocument(baseline.snapshot.payload, r.ownerId, r.billId, r.title) ===
+      writableDocument(r.payload, r.ownerId, r.billId, r.title);
+  } catch { return false; }
+}

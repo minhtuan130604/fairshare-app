@@ -6,7 +6,7 @@ import { useAuthStore } from './useAuthStore';
 import { SaveQueue, bounded } from './saveQueue';
 import { createFinancialSaveClient, type FinancialSaveRequest, type FinancialSaveOutcome } from '../lib/financialSaveClient';
 import { enqueueFinancialSave } from './financialSaveQueue';
-import { financialSaveRecovery, parseVersionedSaveBaseline, type FinancialRecoveryEntry, type VersionedSaveBaseline } from '../lib/financialSaveRecovery';
+import { financialSaveRecovery, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline, type FinancialRecoveryEntry, type VersionedSaveBaseline } from '../lib/financialSaveRecovery';
 import { isValidUUID } from '../utils/isValidUUID';
 import { copyMemberForNewSnapshot } from '../utils/paymentSnapshots';
 import { readDefaultCurrency } from '../utils/currencyPreference';
@@ -111,8 +111,10 @@ interface BillState {
   saveVersionedBill: (request: FinancialSaveRequest) => Promise<FinancialSaveOutcome>;
   readVersionedSaveBaseline: (billId: string) => Promise<VersionedSaveBaseline | null>;
   readVersionedSaveRecovery: (billId: string) => FinancialRecoveryEntry | null;
-  retryVersionedBillSave: (billId: string) => Promise<FinancialSaveOutcome | null>;
+  retryVersionedBillSave: (billId: string, expectedRequestId?: string) => Promise<FinancialSaveOutcome | null>;
   clearVersionedSaveRecovery: (billId: string, requestId: string) => Promise<boolean>;
+  reconcileVersionedSave: (billId: string, expectedRequestId?: string) => Promise<boolean>;
+  verifyVersionedBill: (billId: string) => Promise<boolean>;
   flushPendingSaves: () => Promise<BillSaveResult[]>;
   syncHistory: () => Promise<boolean>;
   deleteBillFromCloud: (billId: string) => Promise<void>;
@@ -494,10 +496,13 @@ const dirtyBills = new Map<string, BillSession>();
 const versionedSaveEnabled = import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true';
 // A corrupted/unreadable recovery record is also a reason not to replace a
 // local versioned snapshot with a remote projection.
-function hasVersionedRecovery(owner: string, bill: BillSession): boolean {
-  if (!versionedSaveEnabled || !isVersionedBill(bill) || bill.isSharedBill || bill.user_id !== owner) return false;
-  try { return financialSaveRecovery.read(owner, bill.id) !== null; }
+function hasVersionedRecoveryId(owner: string, billId: string): boolean {
+  if (!versionedSaveEnabled) return false;
+  try { return financialSaveRecovery.read(owner, billId) !== null; }
   catch { return true; }
+}
+function hasVersionedRecovery(owner: string, bill: BillSession): boolean {
+  return !bill.isSharedBill && bill.user_id === owner && hasVersionedRecoveryId(owner, bill.id);
 }
 const versionedSaveClient = createFinancialSaveClient({
   enabled: versionedSaveEnabled,
@@ -551,6 +556,7 @@ export function applyInactiveOwnedBillRealtime(event: unknown, ownerId: string):
   const raw = data.data;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const document = raw as Record<string, unknown>;
+  if (isVersionedBill(document)) return false;
   if (!Array.isArray(document.items) || !Array.isArray(document.members) ||
       (document.expenses !== undefined && !Array.isArray(document.expenses)) ||
       !Object.prototype.hasOwnProperty.call(data, 'transfer_confirmations') ||
@@ -564,7 +570,7 @@ export function applyInactiveOwnedBillRealtime(event: unknown, ownerId: string):
   const key = ownerId + ':' + billId;
   if (dirtyBills.has(key) || saveQueue.busy(key)) return false;
   const prior = state.history.find(bill => bill.id === billId);
-  if (!prior || prior.isSharedBill ||
+  if (!prior || prior.isSharedBill || isVersionedBill(prior) ||
       (prior.user_id && prior.user_id !== ownerId) || hasVersionedRecovery(ownerId, prior)) return false;
   if (useAuthStore.getState().user?.id !== ownerId) return false;
 
@@ -1733,6 +1739,26 @@ export const useBillStore = create<BillState>()(
         }
         const bill = history.find((b) => b.id === billId)
           || sharedBills.find((b) => b.id === billId || b.shareId === billId);
+        if (owner && !bill?.isSharedBill && hasVersionedRecoveryId(owner, billId)) {
+          const candidates = [get().currentBill, bill];
+          const local = candidates.find((candidate): candidate is BillSession => Boolean(candidate &&
+            candidate.id === billId && candidate.user_id === owner && !candidate.isSharedBill &&
+            isVersionedBill(candidate) && !(candidate as BillSession & { __historyProjection?: boolean }).__historyProjection));
+          if (local) {
+            hydrate(() => set({ currentBill: local }));
+            return;
+          }
+          try {
+            const entry = get().readVersionedSaveRecovery(billId);
+            if (entry && valid()) {
+              const restored = { ...entry.request.payload, user_id: owner, isSharedBill: false } as unknown as BillSession;
+              hydrate(() => set(state => ({ currentBill: restored, history: withBillInHistory(state, restored) })));
+              return;
+            }
+          } catch { /* Corrupted recovery must not be replaced with a cloud projection. */ }
+          if (valid()) set({ syncError: 'Financial recovery unavailable; local data retained.' });
+          return;
+        }
         // History rows from fairshare_list_history_light are financial projections.
         // Never open or save a projection as if it were the complete bill.
         if (bill && !bill.isSharedBill && (!bill.user_id || bill.user_id === owner) && !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection &&
@@ -1794,6 +1820,10 @@ export const useBillStore = create<BillState>()(
             shareId = received.id;
           }
           if (!valid() || !data) return;
+          if (data.user_id === user.id && hasVersionedRecoveryId(user.id, data.id)) {
+            set({ syncError: 'Financial recovery pending; cloud document not substituted.' });
+            return;
+          }
           const raw = data.user_id !== user.id
             ? receivedFinancialDocument(data)
             : (data as any).data || data;
@@ -1824,6 +1854,11 @@ export const useBillStore = create<BillState>()(
       },
 
       deleteBillFromHistory: async (billId: string) => {
+        const recoveryOwner = useAuthStore.getState().user?.id;
+        if (recoveryOwner && hasVersionedRecoveryId(recoveryOwner, billId)) {
+          set({ syncError: 'Financial recovery pending; bill retained.' });
+          return;
+        }
         const { history } = get();
         set({ history: history.filter((b) => b.id !== billId) });
         const user = useAuthStore.getState().user;
@@ -1956,7 +1991,7 @@ export const useBillStore = create<BillState>()(
               sharedBillsList.find((b) => b.id === activeBill.id);
             if (activeBill.isSharedBill && !sharedBillsList.some(b => b.id === activeBill.id)) refreshedCurrentBill = null;
             // Do not replace an editable full bill with a read-only list projection.
-            if (matchedCloudBill && (!activeBill.isSharedBill || matchedCloudBill.isSharedBill) && !(matchedCloudBill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
+            if (matchedCloudBill && (!versionedSaveEnabled || activeBill.isSharedBill || !isVersionedBill(activeBill)) && (!activeBill.isSharedBill || matchedCloudBill.isSharedBill) && !(matchedCloudBill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
               refreshedCurrentBill = {
                 ...matchedCloudBill,
                 currency: matchedCloudBill.currency,
@@ -2022,9 +2057,52 @@ export const useBillStore = create<BillState>()(
         return financialSaveRecovery.read(owner, billId);
       },
 
-      retryVersionedBillSave: async (billId) => {
+      retryVersionedBillSave: async (billId, expectedRequestId) => {
         const entry = get().readVersionedSaveRecovery(billId);
-        return entry ? get().saveVersionedBill(entry.request) : null;
+        if (!entry || (expectedRequestId !== undefined &&
+            (entry.request.requestId !== expectedRequestId || entry.status !== 'pending'))) return null;
+        return get().saveVersionedBill(entry.request);
+      },
+
+      // A retry never advances the local baseline using a historical ack token.
+      // Only a matching fresh cloud read and unchanged local document permit cleanup.
+      reconcileVersionedSave: async (billId, expectedRequestId) => {
+        const owner = useAuthStore.getState().user?.id;
+        const session = saveSession;
+        const generation = loadGeneration;
+        const current = get().currentBill;
+        const valid = () => Boolean(versionedSaveEnabled && owner && current &&
+          current.id === billId && current.user_id === owner && !current.isSharedBill &&
+          isVersionedBill(current) && sessionValid(session, owner) && loadGeneration === generation &&
+          get().currentBill === current && get().persistenceHydration === 'ready' &&
+          persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
+        if (!owner || !valid()) return false;
+        const entry = get().readVersionedSaveRecovery(billId);
+        if (!entry || entry.status !== 'saved' ||
+            (expectedRequestId !== undefined && entry.request.requestId !== expectedRequestId)) return false;
+        const baseline = await get().readVersionedSaveBaseline(billId);
+        if (!valid() || !baseline || !matchesRecoveredDocument(entry, baseline, current)) return false;
+        return financialSaveRecovery.clear(owner, billId, entry.request.requestId, valid, entry);
+      },
+
+      // Explicit read-only verification: never replace a document with an outstanding
+      // or unreadable outbox. The remote row/token are read together under RLS.
+      verifyVersionedBill: async (billId) => {
+        const owner = useAuthStore.getState().user?.id;
+        const session = saveSession;
+        const generation = loadGeneration;
+        const current = get().currentBill;
+        const valid = () => Boolean(versionedSaveEnabled && owner && current &&
+          current.id === billId && current.user_id === owner && !current.isSharedBill &&
+          isVersionedBill(current) && sessionValid(session, owner) && loadGeneration === generation &&
+          get().currentBill === current && get().persistenceHydration === 'ready' &&
+          persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
+        if (!owner || !current || !valid() || hasVersionedRecovery(owner, current)) return false;
+        const baseline = await get().readVersionedSaveBaseline(billId);
+        if (!valid() || !baseline || hasVersionedRecovery(owner, current)) return false;
+        // Do not replace a differing local document. Explicit conflict resolution
+        // belongs to the editor; this is only a verification of the cloud state.
+        return matchesVersionedBaseline(baseline, current);
       },
 
       // Local terminal cleanup is explicit. Never discard unknown writes.
@@ -2203,6 +2281,10 @@ export const useBillStore = create<BillState>()(
       deleteBillFromCloud: async (billId: string) => {
         if (!supabase) return;
         const owner = useAuthStore.getState().user?.id;
+        if (owner && hasVersionedRecoveryId(owner, billId)) {
+          set({ syncError: 'Financial recovery pending; bill retained.' });
+          return;
+        }
         const session = saveSession;
         set({ isSyncing: true, syncError: null });
         try {
