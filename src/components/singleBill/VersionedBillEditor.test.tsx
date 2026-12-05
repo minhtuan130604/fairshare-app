@@ -25,11 +25,12 @@ const saveButton = () => host.querySelector<HTMLButtonElement>('button[type="sub
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   sessionStorage.clear();
+  vi.stubEnv('VITE_FINANCIAL_AUTOSAVE_V2', 'false');
   mock.session = 0; mock.owner = owner; mock.bill = fixture();
   mock.read.mockReset(); mock.read.mockReturnValue(null); mock.edit.mockReset(); mock.edit.mockResolvedValue(null);
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe('versioned explicit edit controls', () => {
   it('restores an unsent draft without sending a cloud request on mount', async () => {
@@ -85,5 +86,51 @@ describe('versioned explicit edit controls', () => {
     mock.session++; mock.owner = 'other';
     await act(async () => finish({ status: 'saved' }));
     expect(host.textContent).not.toContain('Server acknowledged the save');
+  });
+});
+
+
+describe('opt-in versioned autosave', () => {
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const toggle = () => act(async () => { host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
+  async function setup(price = '1.25') {
+    vi.stubEnv('VITE_FINANCIAL_AUTOSAVE_V2', 'true');
+    vi.useFakeTimers();
+    const draft = freshEditorDraft(mock.bill!);
+    draft.title = 'Local'; draft.lines[0].price = price;
+    writeEditorDraft(sessionStorage, owner, mock.bill!, draft);
+    await mount();
+  }
+  it('does not send on mount, then sends one exact draft after explicit opt-in', async () => {
+    await setup(); await advance(6000); expect(mock.edit).not.toHaveBeenCalled();
+    await toggle(); await advance(2999); expect(mock.edit).not.toHaveBeenCalled();
+    await advance(1); expect(mock.edit).toHaveBeenCalledTimes(1);
+    expect(mock.edit.mock.calls[0][1].title).toBe('Local');
+    await advance(9000); expect(mock.edit).toHaveBeenCalledTimes(1);
+  });
+  it('cancels the timer on opt-out', async () => {
+    await setup(); await toggle(); await advance(1000); await toggle();
+    await advance(6000); expect(mock.edit).not.toHaveBeenCalled();
+  });
+  it('does not send incomplete decimal text', async () => {
+    await setup('1.'); await toggle(); await advance(6000); expect(mock.edit).not.toHaveBeenCalled();
+  });
+  it('does not send after the account changes', async () => {
+    await setup(); await toggle(); mock.session++; mock.owner = 'other';
+    await advance(6000); expect(mock.edit).not.toHaveBeenCalled();
+  });
+  it('checks recovery again immediately before dispatch', async () => {
+    await setup(); await toggle(); mock.read.mockReturnValue({ status: 'pending' });
+    await advance(6000); expect(mock.edit).not.toHaveBeenCalled();
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
+  });
+  it('does not retry unknown outcomes automatically', async () => {
+    await setup(); mock.edit.mockResolvedValue({ status: 'unknown' }); await toggle();
+    await advance(3000); await advance(9000); expect(mock.edit).toHaveBeenCalledTimes(1);
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false);
+  });
+  it('manual save cancels the pending automatic dispatch', async () => {
+    await setup(); await toggle(); await submit(); await advance(6000);
+    expect(mock.edit).toHaveBeenCalledTimes(1);
   });
 });

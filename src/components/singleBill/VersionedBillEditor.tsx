@@ -24,8 +24,14 @@ const DRAFT_COPY = {
   zh: { note: '草稿在此标签页刷新后保留。点击保存才会发送到云端。', error: '无法读取或保存标签页草稿，刷新后可能丢失。' },
 } satisfies Record<Locale, Record<string, string>>;
 
-/** Feature-gated pilot. Inputs are exact decimal strings; the legacy editor is
- * never mounted for these documents. A save is explicit, never on mount/focus. */
+const AUTO_COPY = {
+  vi: 'Tự lưu thay đổi trong phiên này (sau 3 giây)',
+  en: 'Autosave edits in this session (after 3 seconds)',
+  ru: 'Автосохранение в этом сеансе (через 3 секунды)',
+  zh: '本次会话自动保存修改（3 秒后）',
+} satisfies Record<Locale, string>;
+
+/** Opt-in pilot; autosave uses the same durable CAS/outbox path as explicit save. */
 export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSession; ownerId: string; locale: Locale }) {
   const copy = COPY[locale];
   const [initial] = useState(() => {
@@ -34,6 +40,8 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
   });
   const [draft, setDraft] = useState<Draft | null>(initial.draft);
   const [draftError, setDraftError] = useState(initial.failed);
+  const [autoSave, setAutoSave] = useState(false);
+  const autoEnabled = import.meta.env.VITE_FINANCIAL_AUTOSAVE_V2 === 'true';
   const [blocked, setBlocked] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<'saved' | 'pending' | 'failed' | 'noChange' | null>(null);
@@ -59,7 +67,7 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
     };
     const active = { valid, busy: false };
     scope.current = active;
-    setBusy(false); setMessage(null);
+    setBusy(false); setMessage(null); setAutoSave(false);
     const refresh = () => {
       if (!valid()) return;
       try { setBlocked(Boolean(useBillStore.getState().readVersionedSaveRecovery(bill.id))); }
@@ -77,8 +85,7 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
       window.removeEventListener(FINANCIAL_RECOVERY_CHANGE_EVENT, refresh);
     };
   }, [bill.id, ownerId]);
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const save = async () => {
     const active = scope.current;
     if (!active || !active.valid() || active.busy || blocked || !draft || draft.source !== bill || useBillStore.getState().currentBill !== bill) return;
     active.busy = true; setBusy(true); setMessage(null);
@@ -88,8 +95,9 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
         try { discardEditorDraft(sessionStorage, ownerId, bill); setDraftError(false); }
         catch { setDraftError(true); }
       }
+      if (active.valid() && result?.status !== 'saved') setAutoSave(false);
       if (active.valid()) setMessage(!result ? 'noChange' : result.status === 'saved' ? 'saved' : result.status === 'unknown' || result.status === 'busy' || result.status === 'cancelled' ? 'pending' : 'failed');
-    } catch { if (active.valid()) setMessage('failed'); }
+    } catch { if (active.valid()) { setAutoSave(false); setMessage('failed'); } }
     finally {
       active.busy = false;
       if (active.valid()) {
@@ -99,6 +107,25 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
       }
     }
   };
+  const latest = useRef({ bill, draft, autoSave, blocked, busy, draftError });
+  latest.current = { bill, draft, autoSave, blocked, busy, draftError };
+  useEffect(() => {
+    if (!autoEnabled || !autoSave || blocked || busy || draftError || !draft || draft.source !== bill) return;
+    const original = makeDraft(bill);
+    if (!original || sameEditorFields(draft, original) || !draft.title.trim() ||
+        draft.lines.some(line => !/^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(line.price) || !/^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(line.quantity))) return;
+    const timer = window.setTimeout(() => {
+      const current = latest.current;
+      if (current.bill !== bill || current.draft !== draft || !current.autoSave || current.blocked || current.busy || current.draftError) return;
+      // Do not retry pending/unknown writes; the recovery panel owns them.
+      try {
+        if (useBillStore.getState().readVersionedSaveRecovery(bill.id)) { setAutoSave(false); return; }
+      } catch { setAutoSave(false); return; }
+      void save();
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [autoEnabled, autoSave, bill, draft, blocked, busy, draftError]);
+  const submit = (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void save(); };
   const updateDraft = (next: Draft) => {
     if (!scope.current?.valid() || scope.current.busy || blocked || next.source !== bill || useBillStore.getState().currentBill !== bill) return;
     setDraft(next);
@@ -112,7 +139,7 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
   const stale = draft.source !== bill;
   return <section className="card p-4 mt-3 space-y-3" aria-label={copy.heading}>
     <h3 className="font-semibold">{copy.heading}</h3>
-    <p className="text-sm text-ink-3">{DRAFT_COPY[locale].note}</p>
+    <p className="text-sm text-ink-3">{autoSave ? AUTO_COPY[locale] : DRAFT_COPY[locale].note}</p>
     {draftError && <p role="alert" className="text-sm text-warn">{DRAFT_COPY[locale].error}</p>}
     {blocked && <p role="status" className="text-sm text-warn">{copy.blocked}</p>}
     {stale && <div className="space-y-2">
@@ -125,7 +152,10 @@ export function VersionedBillEditor({ bill, ownerId, locale }: { bill: BillSessi
         }
       }}>{copy.reset}</button>
     </div>}
-    <form onSubmit={event => { void submit(event); }}>
+    {autoEnabled && <label className="flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={autoSave} disabled={busy || blocked || stale || draftError} onChange={event => setAutoSave(event.target.checked)} />{AUTO_COPY[locale]}
+    </label>}
+    <form onSubmit={submit}>
       <fieldset disabled={busy || blocked || stale} className="space-y-3">
         <label className="block text-sm">{copy.title}<input required maxLength={500} className="input w-full" value={draft.title} onChange={event => updateDraft({ ...draft, title: event.target.value })} /></label>
         {draft.lines.map((line, index) => <div className="rounded-xl border border-line p-3 space-y-2" key={JSON.stringify([line.expenseId, line.itemId])}>
