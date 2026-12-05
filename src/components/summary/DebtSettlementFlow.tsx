@@ -1,4 +1,7 @@
 import { paymentV2Preview } from '../../lib/paymentReviewV2';
+import { financialPaymentV2Preview } from '../../lib/secureFinancialPayments';
+import { CALCULATION_VERSION_V2 } from '../../utils/financialEngineV2';
+import { FinancialPaymentPanel } from './FinancialPaymentPanel';
 import { SecureDebtSettlementPanel } from './SecureDebtSettlementPanel';
 import { PrivateBillQrArchive } from './PrivateBillQrArchive';
 
@@ -82,6 +85,9 @@ export function DebtSettlementFlow(props: DebtSettlementFlowProps = {}) {
   // Payment V1 must never receive a versioned financial document before parity.
   // Unmount the legacy flow, including any open QR and payment effects.
   if (currentBill && 'calculationVersion' in currentBill && currentBill.calculationVersion !== undefined) {
+    if (financialPaymentV2Preview && currentBill.calculationVersion === CALCULATION_VERSION_V2) {
+      return <FinancialPaymentPanel />;
+    }
     return <section className="card p-4" role="status">{{
       vi: 'Chưa hỗ trợ thanh toán cho phiên bản tính toán này.',
       en: 'Payments are not available for this calculation version yet.',

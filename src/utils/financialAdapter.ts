@@ -118,8 +118,12 @@ function timelineExpense(value: unknown, index: number): ExpenseV2 {
   };
 }
 
-/** Resolve only the declared mode/version. Malformed V2 data must never fall back to V1. */
-export function resolveFinancialBill(value: unknown): FinancialResolution {
+export type FinancialProjection =
+  | Extract<FinancialResolution, { kind: 'legacy' | 'invalid' }>
+  | { kind: 'v2'; input: FinancialInputV2 };
+
+/** Shared projection for calculation and exact payment snapshot comparison. */
+export function projectFinancialBill(value: unknown): FinancialProjection {
   let input: FinancialInputV2;
   try {
     const bill = record(value, 'bill');
@@ -156,6 +160,13 @@ export function resolveFinancialBill(value: unknown): FinancialResolution {
     if (error instanceof ProjectionError) return { kind: 'invalid', issues: [error.issue] };
     throw error;
   }
+  return { kind: 'v2', input };
+}
+
+/** Resolve only the declared mode/version. Malformed V2 data must never fall back to V1. */
+export function resolveFinancialBill(value: unknown): FinancialResolution {
+  const projected = projectFinancialBill(value);
+  if (projected.kind !== 'v2') return projected;
   // Do not swallow engine defects or convert an incomplete ledger into an empty one.
-  return { kind: 'v2', result: calculateFinancialV2(input) };
+  return { kind: 'v2', result: calculateFinancialV2(projected.input) };
 }
