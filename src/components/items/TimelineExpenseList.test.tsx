@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   savedGroups: [],
   updateExpenseItem: vi.fn(), removeExpenseItem: vi.fn(),
 }));
-vi.mock('../../store/useBillStore', () => ({ useBillStore: () => state }));
+vi.mock('../../store/useBillStore', () => ({ useBillStore: (selector?: (value: typeof state) => unknown) => selector ? selector(state) : state }));
 vi.mock('../../store/useAuthStore', () => ({ useAuthStore: () => ({ user: { id: 'viewer' } }) }));
 vi.mock('../ui/Avatar', () => ({ Avatar: ({ member }: { member: { name: string } }) => <span>{member.name[0]}</span> }));
 vi.mock('./ScanReceiptModal', () => ({ ScanReceiptModal: () => null }));

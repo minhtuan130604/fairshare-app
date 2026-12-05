@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { buildFinancialViewModel } from '../../utils/financialViewModel';
 import { VersionedBillPreview } from '../singleBill/VersionedBillPreview';
 import { AlertCircle, Pencil, Check, ChevronDown, Clock3, Plus, ScanLine, Trash2, Users, Tag } from 'lucide-react';
@@ -24,7 +25,11 @@ interface DraftItem {
 const EMPTY_DRAFT: DraftItem = { name: '', price: '', quantity: '1', category: 'dining' };
 
 function ExpenseItemRow({ expense, item }: { expense: BillExpense; item: ExpenseItem }) {
-  const { currentBill, updateExpenseItem, removeExpenseItem } = useBillStore();
+  const { currentBill, updateExpenseItem, removeExpenseItem } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    updateExpenseItem: state.updateExpenseItem,
+    removeExpenseItem: state.removeExpenseItem,
+  })));
   const { user } = useAuthStore();
   const { locale } = useLocale();
   const panelId = useId();
@@ -201,7 +206,15 @@ function ExpenseItemRow({ expense, item }: { expense: BillExpense; item: Expense
 }
 
 function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }) {
-  const { currentBill, updateExpense, removeExpense, addItemToExpense, addMember, savedGroups, applyGroupToBill } = useBillStore();
+  const { currentBill, updateExpense, removeExpense, addItemToExpense, addMember, savedGroups, applyGroupToBill } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    updateExpense: state.updateExpense,
+    removeExpense: state.removeExpense,
+    addItemToExpense: state.addItemToExpense,
+    addMember: state.addMember,
+    savedGroups: state.savedGroups,
+    applyGroupToBill: state.applyGroupToBill,
+  })));
   const { user } = useAuthStore();
   const { locale } = useLocale();
   const [draft, setDraft] = useState<DraftItem>(EMPTY_DRAFT);
@@ -682,7 +695,11 @@ function ExpenseCard({ expense, index }: { expense: BillExpense; index: number }
 }
 
 export function TimelineExpenseList() {
-  const { currentBill, addExpense, clearAllExpenses } = useBillStore();
+  const { currentBill, addExpense, clearAllExpenses } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    addExpense: state.addExpense,
+    clearAllExpenses: state.clearAllExpenses,
+  })));
   const { user } = useAuthStore();
   const { locale } = useLocale();
   if (!currentBill) return null;

@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { Plus, Trash2, Crown, Users, BookmarkPlus, X, Check, ChevronDown, ChevronRight, Link2 } from 'lucide-react';
 import { useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -46,7 +47,16 @@ export function MemberManager({ mobilePresentation = false, desktopPresentation 
     saveCurrentMembersAsGroup,
     applyGroupToBill,
     deleteGroup,
-  } = useBillStore();
+  } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    addMember: state.addMember,
+    removeMember: state.removeMember,
+    updatePayer: state.updatePayer,
+    savedGroups: state.savedGroups,
+    saveCurrentMembersAsGroup: state.saveCurrentMembersAsGroup,
+    applyGroupToBill: state.applyGroupToBill,
+    deleteGroup: state.deleteGroup,
+  })));
 
   const { user } = useAuthStore();
   const { profile } = useProfileStore();

@@ -17,7 +17,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('../../store/useBillStore', () => ({
-  useBillStore: () => state,
+  useBillStore: (selector?: (value: typeof state) => unknown) => selector ? selector(state) : state,
 }));
 
 vi.mock('../../store/useAuthStore', () => ({

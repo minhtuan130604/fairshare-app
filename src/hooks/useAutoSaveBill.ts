@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useEffect, useRef, useState } from 'react';
 import { billSaveRevision, useBillStore } from '../store/useBillStore';
 import { useAuthStore } from '../store/useAuthStore';
@@ -6,7 +7,12 @@ import { isVersionedBill } from '../utils/billFinancialLifecycle';
 export type SaveStatus = 'idle' | 'unsaved' | 'queued' | 'saving' | 'saved' | 'error' | 'cancelled' | 'superseded';
 
 export function useAutoSaveBill(debounceMs = 1000) {
-  const { currentBill, saveBillToCloud, cloudSave, cloudSaves } = useBillStore();
+  const { currentBill, saveBillToCloud, cloudSave, cloudSaves } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    saveBillToCloud: state.saveBillToCloud,
+    cloudSave: state.cloudSave,
+    cloudSaves: state.cloudSaves,
+  })));
   const { user } = useAuthStore();
   const [status, setStatus] = useState<SaveStatus>('idle');
   const baseline = useRef({ identity: '', revision: '' });

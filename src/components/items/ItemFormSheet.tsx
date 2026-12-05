@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, X } from 'lucide-react';
@@ -32,7 +33,11 @@ const validationMessages: Record<Locale, Record<Field, { required: string; inval
 };
 
 export function ItemFormSheet({ mode, item, members, onClose, onSaved }: ItemFormSheetProps) {
-  const { currentBill, addItem, updateItem } = useBillStore();
+  const { currentBill, addItem, updateItem } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    addItem: state.addItem,
+    updateItem: state.updateItem,
+  })));
   const { user } = useAuthStore();
   const { locale } = useLocale();
   const titleId = useId();

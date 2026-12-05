@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { CheckCircle2, Dices, Pencil, Plus } from 'lucide-react';
 import { useBillStore } from '../store/useBillStore';
 import { t, type Locale } from '../hooks/useLocale';
@@ -73,7 +73,7 @@ export function WorkspaceContent({ currentBill, userId, identityEpoch, locale, v
   updateBillTitle, openScan, openShare, openRoulette, onProfile, handleNewBill,
 }: WorkspaceContentProps) {
   const workspaceCopy = WORKSPACE_COPY[locale];
-  const versionedView = versioned ? buildFinancialViewModel(currentBill) : null;
+  const versionedView = useMemo(() => versioned ? buildFinancialViewModel(currentBill) : null, [versioned, currentBill]);
   return (
     <main className={`workspace-main mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8 lg:py-6${useNeoSingleBill ? ' single-bill-main' : ''}${isTimelineViewer ? ' group-bills-neo' : ''}`}>
       {versionedView?.kind === 'v2' || versionedView?.kind === 'invalid' ? (

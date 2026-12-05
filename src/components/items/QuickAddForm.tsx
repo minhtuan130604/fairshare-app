@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useState, type FormEvent } from 'react';
 import { Plus, ScanLine } from 'lucide-react';
 import { useBillStore } from '../../store/useBillStore';
@@ -20,7 +21,10 @@ export function QuickAddForm({
   sheet = false,
   onClose,
 }: QuickAddFormProps) {
-  const { currentBill, addItem } = useBillStore();
+  const { currentBill, addItem } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    addItem: state.addItem,
+  })));
   const { user } = useAuthStore();
   const { locale } = useLocale();
   const [showSheet, setShowSheet] = useState(true);

@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { ShoppingBag, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Modal } from '../ui/Modal';
@@ -11,7 +12,10 @@ import './ItemList.css';
 
 export function ItemList({ workspace = false, workspaceMembers }: { workspace?: boolean; workspaceMembers?: Member[] } = {}) {
   const { user } = useAuthStore();
-  const { currentBill, clearAllItems } = useBillStore();
+  const { currentBill, clearAllItems } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    clearAllItems: state.clearAllItems,
+  })));
   const { locale } = useLocale();
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 

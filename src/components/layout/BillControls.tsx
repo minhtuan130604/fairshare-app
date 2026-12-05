@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { RotateCcw } from 'lucide-react';
 import { useBillStore } from '../../store/useBillStore';
 import { useLocale, t } from '../../hooks/useLocale';
@@ -5,8 +6,11 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { isBillReadOnly } from '../../types/bill';
 
 export function BillControls({ compact = false }: { compact?: boolean } = {}) {
-  const store = useBillStore();
-  const { currentBill, resetCurrentBill, switchWorkspaceMode } = store;
+  const { currentBill, resetCurrentBill, switchWorkspaceMode } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    resetCurrentBill: state.resetCurrentBill,
+    switchWorkspaceMode: state.switchWorkspaceMode,
+  })));
   const { locale } = useLocale();
   const { user } = useAuthStore();
 

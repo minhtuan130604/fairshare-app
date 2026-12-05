@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 
 import { lazy, Suspense, useState } from 'react';
 import { HistoryPage } from './pages/HistoryPage';
@@ -58,7 +59,17 @@ function AppContent() {
     initializeNewBill,
     createFreshBill,
     updateBillTitle,
-  } = useBillStore();
+  } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    persistenceHydration: state.persistenceHydration,
+    theme: state.theme,
+    isSyncing: state.isSyncing,
+    importBillFromURL: state.importBillFromURL,
+    loadBillFromHistory: state.loadBillFromHistory,
+    initializeNewBill: state.initializeNewBill,
+    createFreshBill: state.createFreshBill,
+    updateBillTitle: state.updateBillTitle,
+  })));
 
   const { user, isTransitioning } = useAuthStore();
   const userId = user?.id;

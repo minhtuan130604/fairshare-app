@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 
 import { useEffect, useMemo, useState } from 'react';
 import { useBillStore } from '../../store/useBillStore';
@@ -34,7 +35,7 @@ export function SingleBillWorkspace({
   onRoulette,
   onProfile,
 }: SingleBillWorkspaceProps) {
-  const store = useBillStore();
+  const store = useBillStore(useShallow(state => ({ currentBill: state.currentBill, updateBillTitle: state.updateBillTitle, updateTax: state.updateTax, updateTip: state.updateTip, updateBillCategory: state.updateBillCategory, createFreshBill: state.createFreshBill })));
   const { currentBill } = store;
   const { user } = useAuthStore();
   const profile = useProfileStore(state => state.profile);

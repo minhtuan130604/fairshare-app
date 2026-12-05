@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { PipEmptyArtwork } from '../components/mascot/PipEmptyArtwork';
 import { useMemo, useState } from 'react';
 import {
@@ -49,8 +50,19 @@ function dateStamp(bill: BillSession) {
 }
 
 export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps) {
-  const store = useBillStore();
-  const { history, sharedBills, loadBillFromHistory, deleteBillFromHistory, deleteSharedBill, initializeNewBill, syncHistory, fetchUserBills, historyFetchState, isSyncing, syncError } = store;
+  const { history, sharedBills, loadBillFromHistory, deleteBillFromHistory, deleteSharedBill, initializeNewBill, syncHistory, fetchUserBills, historyFetchState, isSyncing, syncError } = useBillStore(useShallow(state => ({
+    history: state.history,
+    sharedBills: state.sharedBills,
+    loadBillFromHistory: state.loadBillFromHistory,
+    deleteBillFromHistory: state.deleteBillFromHistory,
+    deleteSharedBill: state.deleteSharedBill,
+    initializeNewBill: state.initializeNewBill,
+    syncHistory: state.syncHistory,
+    fetchUserBills: state.fetchUserBills,
+    historyFetchState: state.historyFetchState,
+    isSyncing: state.isSyncing,
+    syncError: state.syncError,
+  })));
   const { user } = useAuthStore();
   const { locale } = useLocale();
   const copy = LABELS[locale];

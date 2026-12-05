@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -26,7 +27,13 @@ interface ItemCardProps { itemId: string; workspaceIndex?: number; workspaceMemb
 
 export function ItemCard({ itemId, workspaceIndex, workspaceMembers }: ItemCardProps) {
   const { user } = useAuthStore();
-  const { currentBill, removeItem, updateItem, toggleMemberOnItem, assignAllMembersToItem } = useBillStore();
+  const { currentBill, removeItem, updateItem, toggleMemberOnItem, assignAllMembersToItem } = useBillStore(useShallow(state => ({
+    currentBill: state.currentBill,
+    removeItem: state.removeItem,
+    updateItem: state.updateItem,
+    toggleMemberOnItem: state.toggleMemberOnItem,
+    assignAllMembersToItem: state.assignAllMembersToItem,
+  })));
   const { locale } = useLocale();
   const panelId = useId();
   const workspace = workspaceIndex !== undefined;

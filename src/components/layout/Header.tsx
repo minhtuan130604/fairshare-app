@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow';
 import { PipEmptyArtwork } from '../mascot/PipEmptyArtwork';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { 
@@ -67,7 +68,13 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
 
   const { user } = useAuthStore();
   const { profile } = useProfileStore();
-  const { theme, toggleTheme, currentBill, history, loadBillFromHistory } = useBillStore();
+  const { theme, toggleTheme, currentBill, history, loadBillFromHistory } = useBillStore(useShallow(state => ({
+    theme: state.theme,
+    toggleTheme: state.toggleTheme,
+    currentBill: state.currentBill,
+    history: state.history,
+    loadBillFromHistory: state.loadBillFromHistory,
+  })));
   const { locale } = useLocale();
 
   const getLocalizedNotificationText = (notification: {
