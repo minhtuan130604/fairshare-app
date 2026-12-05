@@ -9,6 +9,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
+    "check:ci": "node --test scripts/financial-release-guard.test.mjs && vitest run && npm run build -- --manifest && node scripts/report-bundle.mjs",
     "test:watch": "vitest"
   },
   "dependencies": {

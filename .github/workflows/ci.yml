@@ -1,0 +1,41 @@
+name: FairShare CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fairshare-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      # No production credentials or network-backed application tests.
+      VITE_SUPABASE_URL: ''
+      VITE_SUPABASE_ANON_KEY: ''
+      VITE_SUPABASE_PUBLISHABLE_KEY: ''
+      VITE_FINANCIAL_SAVE_V2: 'false'
+      VITE_FINANCIAL_EDIT_V2: 'false'
+      VITE_FINANCIAL_AUTOSAVE_V2: 'false'
+      VITE_FINANCIAL_PAYMENT_V2_PREVIEW: 'false'
+      VITE_FINANCIAL_PAYMENT_V2_ACTIONS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Verify release guards, application and production build
+        run: npm run check:ci
