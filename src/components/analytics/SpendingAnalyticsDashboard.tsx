@@ -16,6 +16,8 @@ import { useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { useLocale } from '../../hooks/useLocale';
+import { isVersionedBill } from '../../utils/billFinancialLifecycle';
+import { FINANCIAL_REPORT_NOTICE } from '../../utils/financialConsumerNotice';
 import { calculateBillTotals, calculateMemberBreakdowns } from '../../utils/calculations';
 import { formatCurrency } from '../../utils/formatters';
 import type { BillSession } from '../../types/bill';
@@ -296,8 +298,10 @@ export function SpendingAnalyticsDashboard() {
     return '';
   }, [filterMode, selectedDate, weekRange, locale, i18n.allTimeLabel]);
 
+  const hasVersionedHistory = (history || []).some(isVersionedBill);
   const filteredBills: BillSession[] = useMemo(() => {
     return (history || []).filter((bill: BillSession) => {
+      if (isVersionedBill(bill)) return false;
       const hasItems = Array.isArray(bill.items) && bill.items.length > 0;
       const hasExpenses = Array.isArray(bill.expenses) && bill.expenses.length > 0;
       const billTotal = calculateBillTotals(bill).total;
@@ -607,6 +611,7 @@ export function SpendingAnalyticsDashboard() {
         <button type="button" className="analytics-v3__back" onClick={() => setShowCategoryDetail(false)} aria-label={reportsCopy.back}><ChevronLeft size={19}/></button>
         <h2>{reportsCopy.categoriesDetail}</h2>
       </header>
+      {hasVersionedHistory && <p role="status">{FINANCIAL_REPORT_NOTICE[locale]}</p>}
       <p className="analytics-v3__detail-subtitle">{timeLabel} · {hasPeriodData ? displayedCurrency : reportsCopy.noData}</p>
       <div className="analytics-v3__panel analytics-v3__detail-total">
         <span className="analytics-v3__eyebrow muted">{reportsCopy.share}</span>
@@ -635,6 +640,7 @@ export function SpendingAnalyticsDashboard() {
         </div>
       </header>
 
+      {hasVersionedHistory && <p role="status">{FINANCIAL_REPORT_NOTICE[locale]}</p>}
       <div className="analytics-v3__controls" role="group" aria-label={reportsCopy.more}>
         {(['week', 'month', 'year'] as const).map(mode => (
           <button type="button" key={mode} aria-pressed={filterMode === mode}

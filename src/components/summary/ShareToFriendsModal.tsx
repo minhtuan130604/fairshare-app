@@ -43,8 +43,14 @@ const getMessage = (
   messages: { vi: string; en: string; ru: string; zh: string },
 ) => messages[locale as keyof typeof messages] ?? messages.vi;
 
+import { isVersionedBill } from '../../utils/billFinancialLifecycle';
+import { FINANCIAL_CONSUMER_NOTICE } from '../../utils/financialConsumerNotice';
+
 export function ShareToFriendsModal(props: ShareToFriendsModalProps) {
   const owner = useAuthStore(state => state.user?.id);
+  const bill = useBillStore(state => state.currentBill);
+  const { locale } = useLocale();
+  if (isVersionedBill(bill)) return props.isOpen ? <div role="alert" className="p-4">{FINANCIAL_CONSUMER_NOTICE[locale]} <button type="button" onClick={props.onClose}>{locale === 'vi' ? 'Đóng' : locale === 'ru' ? 'Закрыть' : locale === 'zh' ? '关闭' : 'Close'}</button></div> : null;
   return <ShareFriendsSession key={JSON.stringify([owner, props.billId, props.isOpen])} {...props} />;
 }
 

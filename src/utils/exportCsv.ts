@@ -1,4 +1,6 @@
 import { calculateBillTotals, calculateMemberBreakdowns, calculateSettlements } from './calculations';
+import { resolveFinancialBill } from './financialAdapter';
+import { minorUnitsToDecimal } from './financialMoney';
 import { findUnknownAssignmentIds } from './sharePreviewAudit';
 import type { BillSession, Member } from '../types/bill';
 
@@ -82,6 +84,29 @@ function memberNames(ids: string[] | undefined, members: Member[], unknownLabel:
 export function exportBillToCsv(bill: BillSession, locale: string): void {
   const currentLocale: SupportedLocale = (['vi', 'ru', 'en', 'zh'].includes(locale) ? locale : 'vi') as SupportedLocale;
   const dict = EXCEL_I18N[currentLocale];
+  const financial = resolveFinancialBill(bill);
+  if (financial.kind !== 'legacy') {
+    if (financial.kind !== 'v2' || financial.result.status !== 'complete' ||
+        !financial.result.totals || !financial.result.memberBreakdowns || !financial.result.settlements) {
+      throw new Error('FINANCIAL_EXPORT_INCOMPLETE');
+    }
+    const result = financial.result;
+    const money = (value: bigint) => `<td class="exact-money">${escapeHtml(minorUnitsToDecimal(value, result.currency))}</td>`;
+    const catalog = [...bill.members, ...(bill.timelineMembers || [])];
+    const name = (id: string) => catalog.find(member => member.id === id)?.name || id;
+    const row = (label: string, value: bigint) => `<tr>${textCell(label)}${money(value)}</tr>`;
+    const totals = result.totals!;
+    const members = result.memberBreakdowns!.map(m => `<tr>${textCell(name(m.memberId))}${money(m.owed)}${money(m.paid)}${money(m.netBalance)}</tr>`).join('');
+    const transfers = result.settlements!.map(s => `<tr>${textCell(name(s.fromMemberId))}${textCell(name(s.toMemberId))}${money(s.amount)}</tr>`).join('');
+    // V2 export is an exact summary, not a reconstruction of rounded per-line values.
+    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><style>td,th{padding:8px;border:1px solid #dce4f2}.exact-money{mso-number-format:'\\@';text-align:right}.text-cell{mso-number-format:'\\@'}</style></head><body>
+      <h1>${escapeHtml(bill.title || dict.billTitle)}</h1><p>${escapeHtml(result.calculationVersion)} · ${result.currency}</p>
+      <table>${row(dict.subtotal, totals.subtotal)}${row(dict.tip, totals.service)}${row(dict.tax, totals.tax)}${row(dict.grandTotal, totals.total)}</table>
+      <h2>${escapeHtml(dict.membersSummary)}</h2><table><tr>${headerCell(dict.participants)}${headerCell(dict.shouldPay)}${headerCell(dict.paidUpfront)}${headerCell(dict.net)}</tr>${members}</table>
+      <h2>${escapeHtml(dict.settlements)}</h2><table><tr>${headerCell(dict.sender)}${headerCell(dict.receiver)}${headerCell(dict.amount)}</tr>${transfers}</table></body></html>`;
+    downloadExcel(html, bill.title);
+    return;
+  }
   const localeMap: Record<SupportedLocale, string> = {
     vi: 'vi-VN',
     ru: 'ru-RU',
@@ -190,11 +215,15 @@ export function exportBillToCsv(bill: BillSession, locale: string): void {
 </body>
 </html>`;
 
+  downloadExcel(template, bill.title);
+}
+
+function downloadExcel(template: string, title: string): void {
   const excelBlob = new Blob(['\uFEFF' + template], { type: 'application/vnd.ms-excel;charset=utf-8;' });
   const downloadUrl = URL.createObjectURL(excelBlob);
   const link = document.createElement('a');
   link.href = downloadUrl;
-  link.download = `${(bill.title || 'bill').replace(/\s+/g, '_')}_fairshare.xls`;
+  link.download = `${(title || 'bill').replace(/\s+/g, '_')}_fairshare.xls`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

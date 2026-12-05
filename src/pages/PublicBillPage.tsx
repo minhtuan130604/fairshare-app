@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { QrCode } from 'lucide-react';
 import { ArrowRight, Check, Copy, CreditCard, Home, X, Download } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { isVersionedBill } from '../utils/billFinancialLifecycle';
 import { calculateBillTotals, calculateMemberBreakdowns, calculateSettlements } from '../utils/calculations';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import type { BillSession, Member } from '../types/bill';
@@ -78,7 +79,7 @@ export function PublicBillPage({ billId, token }: PublicBillPageProps) {
           setStatus('missing');
           return;
         }
-        if (row.data.currency !== 'VND' && row.data.currency !== 'RUB') {
+        if (isVersionedBill(row.data) || (row.data.currency !== 'VND' && row.data.currency !== 'RUB')) {
           setStatus('error');
           return;
         }

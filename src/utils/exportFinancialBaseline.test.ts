@@ -33,3 +33,25 @@ describe('D3.2A generated XLS financial baseline', () => {
     expect(html).toContain('>1.50</td>');
   });
 });
+
+describe('P6.5 exact V2 export', () => {
+  const v2 = (): BillSession => ({
+    id: 'v2-export', title: 'Exact', date: '2026-12-05', currency: 'RUB', mode: 'SINGLE',
+    calculationVersion: 'fairshare-financial-v2.0.0', taxBase: 'SUBTOTAL', splitMode: 'ITEMIZED',
+    paidByMemberId: 'a', tipPercent: 0, taxPercent: 0,
+    members: [{ id: 'a', name: 'Owner', avatarColor: '' }, { id: 'b', name: 'Payer', avatarColor: '' }],
+    items: [{ id: 'i', name: 'Test', price: 1.25, quantity: 1, assignedMemberIds: ['b'] }],
+  });
+  it('exports exact V2 totals and settlement without legacy recalculation', async () => {
+    const html = await exportHtml(v2());
+    expect(html).toContain('fairshare-financial-v2.0.0');
+    expect(html).toContain('>1.25</td>');
+    expect(html).toContain('>Payer</td><td class="text-cell">Owner</td><td class="exact-money">1.25</td>');
+  });
+  it('rejects incomplete or unknown versions before download', () => {
+    const bill = v2();
+    bill.items[0].assignedMemberIds = [];
+    expect(() => exportBillToCsv(bill, 'en')).toThrow('FINANCIAL_EXPORT_INCOMPLETE');
+    expect(() => exportBillToCsv({ ...v2(), calculationVersion: 'future' }, 'en')).toThrow('FINANCIAL_EXPORT_INCOMPLETE');
+  });
+});

@@ -2,6 +2,9 @@
 
 
 import { Download, Check, QrCode, Smartphone, Share2, Link2, Image, FileSpreadsheet, ShieldCheck, AlertCircle, Copy, ExternalLink, Trash2 } from 'lucide-react';
+import { isVersionedBill } from '../../utils/billFinancialLifecycle';
+import { resolveFinancialBill } from '../../utils/financialAdapter';
+import { FINANCIAL_CONSUMER_NOTICE } from '../../utils/financialConsumerNotice';
 import { exportBillToCsv } from '../../utils/exportCsv';
 import { billSaveRevision, captureBillSession, isBillSessionCurrent, useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -96,6 +99,19 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   const receiptRef = useRef<HTMLDivElement>(null);
 
   if (!currentBill) return null;
+  if (isVersionedBill(currentBill)) {
+    const financial = resolveFinancialBill(currentBill);
+    const canExport = financial.kind === 'v2' && financial.result.status === 'complete';
+    return <Modal isOpen={isOpen} onClose={onClose} title={shareCopy.title} maxWidth="max-w-5xl">
+      <div className="space-y-3 p-4">
+        <p role="status">{FINANCIAL_CONSUMER_NOTICE[locale]}</p>
+        <button type="button" disabled={!canExport} onClick={() => {
+          try { exportBillToCsv(currentBill, locale); } catch { setExportNotice(shareCopy.exportError); }
+        }} className="rounded-xl bg-accent px-4 py-3 text-white disabled:opacity-50">{shareCopy.sheet}</button>
+        {exportNotice && <p role="alert">{exportNotice}</p>}
+      </div>
+    </Modal>;
+  }
 
   const currency = (currentBill.currency as string) || 'VND';
   const isVnd = currency === 'VND';
