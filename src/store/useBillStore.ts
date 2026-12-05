@@ -1,5 +1,8 @@
+import { readPendingGroups, setGroupsPending, getSessionSyncTime, setSessionSyncTime } from './billSyncStorage';
+import { isValidHistoryBill, normalizeHistoryBills, withBillInHistory, createBillSummary, stripBase64Images, sanitizeBillForLocalStorage, sanitizeGroups } from './billSnapshot';
+import { type BillPersistenceOwner, persistenceOwnerMatches, billBelongsToPersistenceOwner, filterPersistedBills, recoverySnapshotKey, readRecoveryRecords, financialRecoverySnapshot, preserveUnownedPersistence, retryPendingRecovery, readActivePersistence, recoveryEnvelopeMatches, persistedHasRejectedBills, makeDurablePersistenceValue, writeDurablePersistence, emptyPersistedBillState, createBillLocalStorage } from './billLocalPersistence';
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
 import { isBillReadOnly, type BillSession, type BillExpense, type BillMode, type Member, type ExpenseItem, type CurrencyCode, type MemberGroup, type BillCategory } from '../types/bill';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from './useAuthStore';
@@ -12,7 +15,6 @@ import { isValidUUID } from '../utils/isValidUUID';
 import { copyMemberForNewSnapshot } from '../utils/paymentSnapshots';
 import { readDefaultCurrency } from '../utils/currencyPreference';
 import { rememberLocalBillWrite } from '../utils/realtimeBillSnapshot';
-import { calculateBillTotals } from '../utils/calculations';
 import { isVersionedBill, financialSaveRevision } from '../utils/billFinancialLifecycle';
 import { assertStrictFinancialTransport } from '../utils/financialTransport';
 
@@ -33,9 +35,7 @@ export type BillSaveState = Omit<BillSaveResult, 'status'> & {
 export type HistoryFetchState = 'idle' | 'loading' | 'success' | 'error';
 export const billSaveRevision = financialSaveRevision;
 
-export type BillPersistenceOwner =
-  | { kind: 'account'; id: string }
-  | { kind: 'guest' };
+export type { BillPersistenceOwner } from './billLocalPersistence';
 
 export type BillPersistenceHydration = 'pending' | 'ready' | 'quarantined';
 
@@ -232,258 +232,8 @@ function receivedFinancialDocument(row: { data: Record<string, unknown>; title?:
   };
 }
 
-const isValidHistoryBill = (bill: BillSession): boolean => {
-  if (isVersionedBill(bill)) return Boolean(bill.id);
-  const normalizedTitle = bill.title?.trim().toLowerCase();
-  const hasTitle = Boolean(normalizedTitle && normalizedTitle !== 'hóa đơn' && normalizedTitle !== 'hoa don');
-  const hasValidTotal = createBillSummary(bill).total > 0;
-  // Preserve manually created members, zero-priced items and empty Timeline legs.
-  // An untouched initial bill with only its owner is still not pushed to cloud.
-  const hasManualContent = Boolean(bill.items?.length || bill.expenses?.length || (bill.members?.length || 0) > 1);
-  return Boolean(bill.id && (hasTitle || hasValidTotal || hasManualContent));
-};
-
-const normalizeHistoryBills = (bills: BillSession[]): BillSession[] => {
-  const unique = bills.filter((bill, index, self) => Boolean(bill?.id) && index === self.findIndex((candidate) => candidate?.id === bill.id));
-  return unique.filter(isValidHistoryBill);
-};
-
-const withBillInHistory = (state: Pick<BillState, 'history'>, bill: BillSession): BillSession[] => {
-  if (!Array.isArray(state.history)) return [];
-  return normalizeHistoryBills([bill, ...state.history.filter((savedBill) => savedBill.id !== bill.id)]);
-};
-
-
-const BASE64_DATA_URL_RE = /^data:image\/[^;]+;base64,/i;
-
-function createBillSummary(bill: BillSession) {
-  const clean = stripBase64Images(bill);
-  const mode = clean.mode || (clean.expenses?.length ? 'TIMELINE' : 'SINGLE');
-  const total = calculateBillTotals(clean).total;
-  const members = mode === 'TIMELINE' ? clean.timelineMembers || clean.members || [] : clean.members || [];
-  return {
-    title: clean.title || 'Hóa đơn',
-    currency: clean.currency || 'VND',
-    total,
-    memberCount: members.length,
-  };
-}
-
-
-function stripBase64Images<T>(value: T): T {
-  if (typeof value === 'string') return (BASE64_DATA_URL_RE.test(value) ? '' : value) as T;
-  if (Array.isArray(value)) return value.map((item) => stripBase64Images(item)) as T;
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, stripBase64Images(item)]),
-    ) as T;
-  }
-  return value;
-}
-
-function sanitizeBillForLocalStorage(bill: BillSession | null): BillSession | null {
-  // Chỉ lọc ở persistence/UI cục bộ; không dùng kết quả này để ghi lên DB.
-  return bill ? stripBase64Images(bill) : null;
-}
-
-const sanitizeGroups = (groups: MemberGroup[]): MemberGroup[] =>
-  groups.map((group) => ({
-    ...group,
-    members: (group.members || []).map((member) => ({ ...member })),
-  }));
-
-const persistenceOwnerMatches = (owner: unknown, userId?: string): owner is BillPersistenceOwner =>
-  Boolean(owner && typeof owner === 'object' && (
-    userId
-      ? (owner as BillPersistenceOwner).kind === 'account' && (owner as { id?: string }).id === userId
-      : (owner as BillPersistenceOwner).kind === 'guest'
-  ));
-
-const billBelongsToPersistenceOwner = (bill: unknown, userId?: string): bill is BillSession => {
-  if (!bill || typeof bill !== 'object' || Array.isArray(bill)) return false;
-  const candidate = bill as BillSession;
-  if (typeof candidate.id !== 'string' || !candidate.id ||
-      !Array.isArray(candidate.members) || !Array.isArray(candidate.items) ||
-      (candidate.expenses !== undefined && !Array.isArray(candidate.expenses))) return false;
-  // A received bill remains valid only as an explicitly read-only shared record.
-  if (candidate.isSharedBill) return false;
-  if (userId) return !candidate.user_id || candidate.user_id === userId;
-  return !candidate.user_id;
-};
-
-const filterPersistedBills = (bills: unknown, userId?: string): BillSession[] =>
-  Array.isArray(bills)
-    ? normalizeHistoryBills(bills.filter((bill): bill is BillSession => billBelongsToPersistenceOwner(bill, userId)))
-    : [];
-
-// Keep failed recovery records until their own durable writes are verified.
-// A failure in one transition must not become a permanent global lock.
-const pendingRecoveryRecords = new Map<string, {
-  key: string;
-  record: Record<string, unknown>;
-}>();
-
-const recoverySnapshotKey = (snapshot: unknown): string => JSON.stringify(snapshot);
-
-function readRecoveryRecords(key: string): Record<string, unknown>[] | null {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return [];
-    const parsed: unknown = JSON.parse(raw);
-    const records = Array.isArray(parsed) ? parsed : [parsed];
-    if (records.some(item =>
-      !item || typeof item !== 'object' || Array.isArray(item)
-    )) return null;
-    return records as Record<string, unknown>[];
-  } catch {
-    return null;
-  }
-}
-
-function financialRecoverySnapshot(persisted: Record<string, unknown>): Record<string, unknown> {
-  return {
-    currentBill: persisted.currentBill ?? null,
-    workspaceDrafts: persisted.workspaceDrafts ?? {},
-    history: persisted.history ?? [],
-    savedGroups: persisted.savedGroups ?? [],
-    persistenceOwner: persisted.persistenceOwner ?? null,
-  };
-}
-
-function appendRecoveryRecord(key: string, record: Record<string, unknown>): boolean {
-  const serializedRecord = recoverySnapshotKey(record);
-  const identity = key + ':' + serializedRecord;
-  const snapshot = JSON.parse(serializedRecord) as Record<string, unknown>;
-  try {
-    const previous = readRecoveryRecords(key);
-    if (previous === null) throw new Error('Recovery storage cannot be read safely');
-    const next = previous.some(item => recoverySnapshotKey(item) === serializedRecord)
-      ? previous : [...previous, snapshot];
-    const serialized = JSON.stringify(next);
-    if (localStorage.getItem(key) !== serialized) localStorage.setItem(key, serialized);
-    if (localStorage.getItem(key) !== serialized) throw new Error('Recovery write was not verified');
-    pendingRecoveryRecords.delete(identity);
-    return true;
-  } catch {
-    pendingRecoveryRecords.set(identity, { key, record: snapshot });
-    return false;
-  }
-}
-
-function preserveUnownedPersistence(persisted: Record<string, unknown>): boolean {
-  const owner = persisted.persistenceOwner as BillPersistenceOwner | undefined;
-  const accountId = owner?.kind === 'account' && typeof owner.id === 'string' && owner.id
-    ? owner.id : undefined;
-  const key = 'fairshare_bill_recovery:' + (accountId || 'legacy');
-  const recovery = financialRecoverySnapshot(persisted);
-  if (Array.isArray(persisted.dirtyBills) && persisted.dirtyBills.length > 0) {
-    recovery.dirtyBills = persisted.dirtyBills;
-  }
-  return appendRecoveryRecord(key, recovery);
-}
-
-function retryPendingRecovery(): boolean {
-  for (const { key, record } of [...pendingRecoveryRecords.values()]) {
-    appendRecoveryRecord(key, record);
-  }
-  return pendingRecoveryRecords.size === 0;
-}
-
-function readActivePersistence(): { snapshot: Record<string, unknown> | null; failed: boolean } {
-  try {
-    const raw = localStorage.getItem('fairshare-storage');
-    if (raw === null) return { snapshot: null, failed: false };
-    const parsed = JSON.parse(raw);
-    if (!parsed?.state || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) {
-      return { snapshot: null, failed: true };
-    }
-    return { snapshot: parsed.state, failed: false };
-  } catch {
-    return { snapshot: null, failed: true };
-  }
-}
-
-function recoveryEnvelopeMatches(record: unknown, userId?: string): record is Record<string, unknown> {
-  if (!record || typeof record !== 'object' || Array.isArray(record)) return false;
-  const envelope = record as Record<string, unknown>;
-  if (!persistenceOwnerMatches(envelope.persistenceOwner, userId)) return false;
-  return (envelope.currentBill === null || typeof envelope.currentBill === 'object') &&
-    Boolean(envelope.workspaceDrafts && typeof envelope.workspaceDrafts === 'object' && !Array.isArray(envelope.workspaceDrafts)) &&
-    Array.isArray(envelope.history) && Array.isArray(envelope.savedGroups) &&
-    envelope.savedGroups.every(group => group && typeof group === 'object' &&
-      !Array.isArray(group) && Array.isArray((group as MemberGroup).members));
-}
-
-function persistedHasRejectedBills(persisted: Record<string, unknown>, userId?: string): boolean {
-  const drafts = persisted.workspaceDrafts && typeof persisted.workspaceDrafts === 'object'
-    ? Object.values(persisted.workspaceDrafts as Record<string, unknown>) : [];
-  const bills = [persisted.currentBill, ...drafts, ...(Array.isArray(persisted.history) ? persisted.history : [])];
-  return bills.some(bill => bill != null && !billBelongsToPersistenceOwner(bill, userId));
-}
-
-function makeDurablePersistenceValue(
-  owner: BillPersistenceOwner,
-  snapshot: { currentBill: BillSession | null; workspaceDrafts: Partial<Record<BillMode, BillSession>>; history: BillSession[]; savedGroups: MemberGroup[] },
-  theme: unknown,
-): string {
-  return JSON.stringify({
-    state: {
-      persistenceOwner: owner,
-      currentBill: sanitizeBillForLocalStorage(snapshot.currentBill),
-      workspaceDrafts: Object.fromEntries(Object.entries(snapshot.workspaceDrafts).map(([mode, draft]) => [mode, sanitizeBillForLocalStorage(draft || null)])),
-      currency: snapshot.currentBill?.currency ?? 'VND',
-      history: snapshot.history.slice(0, 5).map(bill => sanitizeBillForLocalStorage(bill)),
-      savedGroups: stripBase64Images(snapshot.savedGroups),
-      theme: theme === 'light' || theme === 'dark' ? theme : 'dark',
-    },
-    version: 0,
-  });
-}
-
-function writeDurablePersistence(value: string): boolean {
-  try {
-    localStorage.setItem('fairshare-storage', value);
-    return localStorage.getItem('fairshare-storage') === value;
-  } catch {
-    return false;
-  }
-}
-
 let allowPersistenceWrites = false;
-
-const emptyPersistedBillState: {
-  currentBill: BillSession | null;
-  workspaceDrafts: Partial<Record<BillMode, BillSession>>;
-  history: BillSession[];
-  savedGroups: MemberGroup[];
-} = {
-  currentBill: null,
-  workspaceDrafts: {},
-  history: [],
-  savedGroups: [],
-};
-
-
-
-const safeLocalStorage = createJSONStorage(() => {
-  return {
-    getItem: (name: string) => localStorage.getItem(name),
-    removeItem: (name: string) => localStorage.removeItem(name),
-    setItem: (name: string, value: string) => {
-      if (!allowPersistenceWrites) return;
-      try {
-        localStorage.setItem(name, value);
-      } catch (error) {
-        const isQuotaError =
-          error instanceof DOMException &&
-          (error.name === 'QuotaExceededError' || error.code === 22);
-        if (isQuotaError) {
-          console.warn('LocalStorage đầy quota; giữ nguyên snapshot tài chính hiện có.');
-        }
-      }
-    },
-  };
-});
+const safeLocalStorage = createBillLocalStorage(() => allowPersistenceWrites);
 
 const saveQueue = new SaveQueue();
 let saveRequestId = 0;
@@ -635,43 +385,11 @@ const GROUPS_FETCH_COOLDOWN_MS = 30 * 1000;
 const FETCH_BILLS_COOLDOWN_MS = 30 * 1000;
 const BILLS_SYNC_TIME_KEY = 'fairshare_last_bills_fetch_time';
 const GROUPS_SYNC_TIME_KEY = 'fairshare_last_groups_fetch_time';
-const GROUPS_PENDING_KEY_PREFIX = 'fairshare_groups_pending:';
 let groupsWriteQueue: Promise<void> = Promise.resolve();
-const readPendingGroups = (userId: string): MemberGroup[] | null => {
-  try {
-    const raw = localStorage.getItem(GROUPS_PENDING_KEY_PREFIX + userId);
-    if (raw === null) return null;
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? sanitizeGroups(parsed as MemberGroup[]) : null;
-  } catch { return null; }
-};
-const setGroupsPending = (userId: string, snapshot: MemberGroup[] | null) => {
-  try {
-    if (snapshot !== null) localStorage.setItem(GROUPS_PENDING_KEY_PREFIX + userId, JSON.stringify(stripBase64Images(snapshot)));
-    else localStorage.removeItem(GROUPS_PENDING_KEY_PREFIX + userId);
-  } catch { /* Storage might be unavailable; in-memory group state is retained. */ }
-};
 let lastFetchGroupsTime = 0;
 let isFetchingGroupsInProgress = false;
 let lastFetchBillsTime = 0;
 let isFetchingBills = false;
-
-const getSessionSyncTime = (key: string, userId: string): number => {
-  try {
-    return Number(sessionStorage.getItem(`${key}:${userId}`) || 0);
-  } catch {
-    return 0;
-  }
-};
-
-const setSessionSyncTime = (key: string, userId: string): void => {
-  try {
-    sessionStorage.setItem(`${key}:${userId}`, String(Date.now()));
-  } catch {
-    // sessionStorage có thể bị chặn trong private browsing.
-  }
-};
-
 
 export const useBillStore = create<BillState>()(
   persist(
