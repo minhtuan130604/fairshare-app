@@ -5,8 +5,8 @@ export const FINANCIAL_CONSUMER_NOTICE = {
   zh: 'V2 分享和账单图片暂不可用。完整账单可以导出精确汇总。',
 } as const;
 export const FINANCIAL_REPORT_NOTICE = {
-  vi: 'Báo cáo chưa bao gồm hóa đơn V2; số liệu dưới đây chỉ tính hóa đơn legacy.',
-  en: 'V2 bills are not yet included; the report below covers legacy bills only.',
-  ru: 'Счета V2 пока не включены. Отчёт содержит только счета прежней версии.',
-  zh: '报表暂不包含 V2 账单，仅统计旧版账单。',
+  vi: 'Báo cáo tiền bao gồm V2 hợp lệ và xác định được phần của bạn. V2 chưa xác định được phần tiền hoặc chưa hoàn chỉnh sẽ bị bỏ qua. Thống kê bạn bè chỉ gồm hóa đơn legacy.',
+  en: 'Financial reports include complete V2 bills with an identifiable personal share. Other V2 bills are omitted. Social insights cover legacy bills only.',
+  ru: 'Финансовый отчёт включает полные счета V2 с определённой личной долей. Остальные счета V2 исключены. Статистика встреч учитывает только прежние счета.',
+  zh: '财务报表包含完整且可确定个人份额的 V2 账单，其他 V2 账单不计入。好友统计仅包含旧版账单。',
 } as const;

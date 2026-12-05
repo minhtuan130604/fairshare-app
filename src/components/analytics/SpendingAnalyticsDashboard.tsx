@@ -17,6 +17,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { useLocale } from '../../hooks/useLocale';
 import { isVersionedBill } from '../../utils/billFinancialLifecycle';
+import { versionedReportMetrics } from '../../utils/financialReportMetrics';
 import { FINANCIAL_REPORT_NOTICE } from '../../utils/financialConsumerNotice';
 import { calculateBillTotals, calculateMemberBreakdowns } from '../../utils/calculations';
 import { formatCurrency } from '../../utils/formatters';
@@ -298,13 +299,22 @@ export function SpendingAnalyticsDashboard() {
     return '';
   }, [filterMode, selectedDate, weekRange, locale, i18n.allTimeLabel]);
 
+  const versionedMetrics = useMemo(() => {
+    const rows = new Map<BillSession, NonNullable<ReturnType<typeof versionedReportMetrics>>>();
+    for (const bill of (history || []) as BillSession[]) {
+      if (!isVersionedBill(bill)) continue;
+      const metrics = versionedReportMetrics(bill, user?.id);
+      if (metrics) rows.set(bill, metrics);
+    }
+    return rows;
+  }, [history, user?.id]);
   const hasVersionedHistory = (history || []).some(isVersionedBill);
   const filteredBills: BillSession[] = useMemo(() => {
     return (history || []).filter((bill: BillSession) => {
-      if (isVersionedBill(bill)) return false;
+      if (isVersionedBill(bill) && !versionedMetrics.has(bill)) return false;
       const hasItems = Array.isArray(bill.items) && bill.items.length > 0;
       const hasExpenses = Array.isArray(bill.expenses) && bill.expenses.length > 0;
-      const billTotal = calculateBillTotals(bill).total;
+      const billTotal = versionedMetrics.get(bill)?.total ?? calculateBillTotals(bill).total;
       if (!hasItems && !hasExpenses && billTotal <= 0) return false;
 
       const billDate = new Date(bill.date);
@@ -318,7 +328,15 @@ export function SpendingAnalyticsDashboard() {
       }
       return billDate.getFullYear() === selectedDate.getFullYear();
     });
-  }, [history, filterMode, selectedDate, weekRange]);
+  }, [history, filterMode, selectedDate, weekRange, versionedMetrics]);
+
+  const legacyShare = (bill: BillSession, total: number) => {
+    const breakdown = calculateMemberBreakdowns(bill).find(b => {
+      const member = bill.members.find(m => m.id === b.memberId);
+      return member ? isMe(member) : false;
+    });
+    return breakdown ? breakdown.totalOwed : total / (bill.members.length || 1);
+  };
 
   const stats = useMemo(() => {
     const spent: Record<DashboardCurrency, number> = { VND: 0, RUB: 0 };
@@ -328,21 +346,11 @@ export function SpendingAnalyticsDashboard() {
     let customColorIndex = 0;
 
     filteredBills.forEach((bill) => {
-      const isRussianBill =
-        bill.currency === 'RUB' ||
-        /[а-яА-ЯёЁ]/.test(bill.title || (bill as any).name || '') ||
-        bill.items?.some((item: any) => /[а-яА-ЯёЁ]/.test(item.name || ''));
-      const currency: DashboardCurrency = isRussianBill ? 'RUB' : 'VND';
-      const billTotal = calculateBillTotals(bill).total;
+      const exact = versionedMetrics.get(bill);
+      const currency: DashboardCurrency = exact?.currency ?? (bill.currency === 'RUB' ? 'RUB' : 'VND');
+      const billTotal = exact?.total ?? calculateBillTotals(bill).total;
       group[currency] += billTotal;
-
-      const breakdowns = calculateMemberBreakdowns(bill);
-      const myBreakdown = breakdowns.find((b) => {
-        const member = bill.members.find((m) => m.id === b.memberId);
-        return member ? isMe(member) : false;
-      });
-
-      const myShare = myBreakdown ? myBreakdown.totalOwed : (billTotal / (bill.members.length || 1));
+      const myShare = exact ? exact.share : legacyShare(bill, billTotal);
       spent[currency] += myShare;
       categoryTotals[currency] += myShare;
 
@@ -388,7 +396,7 @@ export function SpendingAnalyticsDashboard() {
       .sort((a, b) => b.amount - a.amount);
 
     return { spent, group, categories };
-  }, [filteredBills, locale, myNamesList, myId]);
+  }, [filteredBills, locale, myNamesList, myId, versionedMetrics]);
 
   // Phân tích CẠ CỨNG: Tự động gom nhóm theo ID, Avatar URL hoặc STK/SĐT để xử lý triệt để việc đổi tên cho MỌI tài khoản
   const socialMetrics = useMemo(() => {
@@ -415,7 +423,7 @@ export function SpendingAnalyticsDashboard() {
     });
 
     // Sắp xếp hóa đơn từ cũ đến mới để tên ở hóa đơn mới hơn tự động ghi đè tên cũ
-    const sortedBills = [...filteredBills].sort(
+    const sortedBills = filteredBills.filter(bill => !isVersionedBill(bill)).sort(
       (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
     );
 
@@ -579,23 +587,15 @@ export function SpendingAnalyticsDashboard() {
       : Array.from({ length: 12 }, (_, i) => `${i + 1}`);
     const values = labels.map(() => 0);
     filteredBills.forEach(bill => {
-      const russian = bill.currency === 'RUB' ||
-        /[а-яА-ЯёЁ]/.test(bill.title || (bill as any).name || '') ||
-        bill.items?.some((item: any) => /[а-яА-ЯёЁ]/.test(item.name || ''));
-      const currency: DashboardCurrency = russian ? 'RUB' : 'VND';
+      const exact = versionedMetrics.get(bill);
+      const currency: DashboardCurrency = exact?.currency ?? (bill.currency === 'RUB' ? 'RUB' : 'VND');
       if (currency !== displayedCurrency) return;
       const date = new Date(bill.date);
       if (!Number.isFinite(date.getTime())) return;
       const bucket = filterMode === 'week' ? (date.getDay() + 6) % 7
         : filterMode === 'month' ? Math.min(3, Math.floor((date.getDate() - 1) / 7))
         : date.getMonth();
-      const breakdowns = calculateMemberBreakdowns(bill);
-      const myBreakdown = breakdowns.find(b => {
-        const member = bill.members.find(m => m.id === b.memberId);
-        return member ? isMe(member) : false;
-      });
-      const billTotal = calculateBillTotals(bill).total;
-      const share = myBreakdown ? myBreakdown.totalOwed : billTotal / (bill.members.length || 1);
+      const share = exact ? exact.share : legacyShare(bill, calculateBillTotals(bill).total);
       if (Number.isFinite(share)) values[bucket] += share;
     });
     const max = Math.max(...values, 0);
@@ -603,7 +603,7 @@ export function SpendingAnalyticsDashboard() {
     const y = (value: number) => max > 0 ? 65 - (value / max) * 49 : 55;
     const points = values.map((value, index) => ({ x: x(index), y: y(value), value, label: labels[index] }));
     return { points, polyline: points.map(p => `${p.x},${p.y}`).join(' '), max };
-  }, [filterMode, locale, filteredBills, displayedCurrency, myId, myNamesList]);
+  }, [filterMode, locale, filteredBills, displayedCurrency, myId, myNamesList, versionedMetrics]);
 
   if (showCategoryDetail) return (
     <section className="analytics-v3 analytics-v3__detail-page animate-fadeIn" aria-label={reportsCopy.categoriesDetail}>
