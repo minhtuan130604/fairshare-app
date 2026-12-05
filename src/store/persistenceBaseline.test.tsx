@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { baselineBill } from '../test/fixtures/financialBaseline';
+import { resolveFinancialBill } from '../utils/financialAdapter';
 import { deferred, type CloudReply } from '../test/fixtures/persistence';
 
 const cloud = vi.hoisted(() => ({ configured: true, upsert: vi.fn(), bills: vi.fn(), history: vi.fn(), profile: vi.fn(), shares: vi.fn(), shareWrite: vi.fn(), shareRemove: vi.fn(), callbacks: [] as (() => void | Promise<void>)[] }));
@@ -1067,3 +1068,79 @@ describe('P4 atomic sharing', () => {
    expect((await realSave(value)).status).toBe('error');
    expect(cloud.upsert).not.toHaveBeenCalled();
  });
+
+
+describe('P6.5 received versioned financial projections', () => {
+  const shareId = '30000000-0000-4000-8000-000000000003';
+  const billId = 'received-v2';
+  const senderId = '20000000-0000-4000-8000-000000000002';
+  const item = { id: 'item', name: 'Test', price: '0.02', quantity: '1', assignedMemberIds: ['a', 'b'] };
+  const raw = (mode: 'SINGLE' | 'TIMELINE' = 'SINGLE') => ({
+    calculationVersion: 'fairshare-financial-v2.0.0', currency: 'RUB', mode,
+    splitMode: 'ITEMIZED', taxBase: 'SUBTOTAL_PLUS_SERVICE',
+    members: [{ id: 'a', name: 'Owner', userId: senderId }, { id: 'b', name: 'Receiver', userId: owner.id }],
+    ...(mode === 'SINGLE' ? { items: [item], paidByMemberId: 'a', tipPercent: '0', taxPercent: '0', expenses: [] } : {
+      items: [], expenses: [{ id: 'e', payerId: 'a', participantIds: ['a', 'b'],
+        taxBase: 'SUBTOTAL', tipPercent: '0', taxPercent: '0', items: [item] }],
+    }),
+  });
+  const response = (data: Record<string, unknown>) => ({ id: shareId, sender: { display_name: 'Owner' },
+    bill: { id: billId, user_id: senderId, title: 'Shared receipt', created_at: '2026-11-11T09:00:00Z', data,
+      transfer_confirmations: { stale: { payerConfirmed: true, receiverConfirmed: true } }, settled_transfers: ['stale'] } });
+  const expectExact = (bill: unknown) => {
+    const financial = resolveFinancialBill(bill);
+    expect(financial.kind).toBe('v2');
+    if (financial.kind !== 'v2') throw new Error('Expected V2 result');
+    expect(financial.result.status).toBe('complete');
+    expect(financial.result.totals?.total).toBe(2n);
+    expect(financial.result.settlements).toEqual([{ fromMemberId: 'b', toMemberId: 'a', amount: 1n }]);
+  };
+  it.each(['SINGLE', 'TIMELINE'] as const)('preserves %s exact amounts in History and secure detail reads', async mode => {
+    const received = response(raw(mode));
+    cloud.history.mockResolvedValueOnce(historyReply([], [received]));
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
+    const listed = useBillStore.getState().sharedBills[0];
+    expect(listed).toMatchObject({ id: billId, user_id: senderId, isSharedBill: true, shareId, mode,
+      title: 'Shared receipt', date: received.bill.created_at, transfer_confirmations: {}, settled_transfers: [] });
+    expectExact(listed);
+    cloud.shares.mockResolvedValueOnce({ data: received, error: null });
+    await useBillStore.getState().loadBillFromHistory(shareId);
+    const loaded = useBillStore.getState().currentBill;
+    expect(loaded).toMatchObject({ id: billId, user_id: senderId, isSharedBill: true, shareId, mode,
+      title: 'Shared receipt', date: received.bill.created_at, transfer_confirmations: {}, settled_transfers: [] });
+    expectExact(loaded);
+    useBillStore.getState().updateTax(15);
+    expect(useBillStore.getState().currentBill).toEqual(loaded);
+    expect((await useBillStore.getState().saveBillToCloud()).status).toBe('skipped');
+    expect(await useBillStore.getState().shareBillWithFriends(billId, [senderId])).toBe(false);
+    expect(cloud.upsert).not.toHaveBeenCalled();
+    expect(cloud.shareWrite).not.toHaveBeenCalled();
+  });
+  it.each([
+    { ...raw(), calculationVersion: 'future' },
+    { ...raw(), calculationVersion: null },
+    { ...raw(), items: [{ ...item, price: 0.02 }] },
+  ])('withholds invalid received transport without legacy fallback', async data => {
+    const received = response(data);
+    cloud.history.mockResolvedValueOnce(historyReply([], [received]));
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
+    expect(resolveFinancialBill(useBillStore.getState().sharedBills[0]).kind).toBe('invalid');
+    cloud.shares.mockResolvedValueOnce({ data: received, error: null });
+    await useBillStore.getState().loadBillFromHistory(shareId);
+    expect(resolveFinancialBill(useBillStore.getState().currentBill).kind).toBe('invalid');
+    expect(useBillStore.getState().currentBill?.calculationVersion).toBe(data.calculationVersion);
+    expect(cloud.upsert).not.toHaveBeenCalled();
+  });
+  it('clears received V2 access on revocation', async () => {
+    const received = response(raw());
+    cloud.history.mockResolvedValueOnce(historyReply([], [received]));
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
+    cloud.shares.mockResolvedValueOnce({ data: received, error: null });
+    await useBillStore.getState().loadBillFromHistory(billId);
+    expectExact(useBillStore.getState().currentBill);
+    cloud.shares.mockResolvedValueOnce({ data: null, error: null });
+    await useBillStore.getState().loadBillFromHistory(billId);
+    expect(useBillStore.getState().currentBill).toBeNull();
+    expect(useBillStore.getState().sharedBills).toEqual([]);
+  });
+});

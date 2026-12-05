@@ -12,6 +12,7 @@ import { readDefaultCurrency } from '../utils/currencyPreference';
 import { rememberLocalBillWrite } from '../utils/realtimeBillSnapshot';
 import { calculateBillTotals } from '../utils/calculations';
 import { isVersionedBill, financialSaveRevision } from '../utils/billFinancialLifecycle';
+import { assertStrictFinancialTransport } from '../utils/financialTransport';
 
 import { useProfileStore } from './useProfileStore';
 import { findTimelineAssignmentIssues, repairTimelineAssignments as applyTimelineRepair } from '../utils/timelineAssignmentRepair';
@@ -200,6 +201,27 @@ const createEmptyBill = (mode: BillMode = 'SINGLE'): BillSession => ({
   timelineMembers: [],
   user_id: useAuthStore.getState().user?.id,
 });
+
+// Received V2 projections must preserve exact decimal strings. An invalid or
+// unsupported version remains visibly versioned, never a legacy zero balance.
+function receivedFinancialDocument(row: { data: Record<string, unknown>; title?: unknown; created_at?: unknown }): Record<string, unknown> {
+  const raw = row.data;
+  if (!isVersionedBill(raw)) return raw;
+  let document = raw;
+  try {
+    assertStrictFinancialTransport(raw);
+  } catch {
+    document = {
+      calculationVersion: typeof raw.calculationVersion === 'string' ? raw.calculationVersion : null,
+      members: [], items: [], expenses: [],
+    };
+  }
+  return {
+    ...document,
+    title: typeof raw.title === 'string' && raw.title.trim() ? raw.title : typeof row.title === 'string' ? row.title : '',
+    date: typeof raw.date === 'string' && raw.date ? raw.date : typeof row.created_at === 'string' ? row.created_at : '',
+  };
+}
 
 const isValidHistoryBill = (bill: BillSession): boolean => {
   if (isVersionedBill(bill)) return Boolean(bill.id);
@@ -1759,7 +1781,9 @@ export const useBillStore = create<BillState>()(
             shareId = received.id;
           }
           if (!valid() || !data) return;
-          const raw = (data as any).data || data;
+          const raw = data.user_id !== user.id
+            ? receivedFinancialDocument(data)
+            : (data as any).data || data;
           const loadedBill: BillSession = {
             ...(raw as BillSession),
             ...(isVersionedBill(raw) ? {} : {
@@ -1888,7 +1912,7 @@ export const useBillStore = create<BillState>()(
           const sharedBillsList = (sharedData || [])
             .filter((item: any) => typeof item?.id === 'string' && typeof item.bill?.user_id === 'string' && item.bill.user_id !== user.id && typeof item.bill.id === 'string' && Array.isArray(item.bill.data?.members) && Array.isArray(item.bill.data?.items))
             .map((item: any) => ({
-              ...normalizeBillRow(item.bill),
+              ...normalizeBillRow({ ...item.bill, data: receivedFinancialDocument(item.bill) }),
               user_id: item.bill.user_id,
               shareId: item.id,
               sharedBy: item.sender?.display_name || 'Bạn bè',

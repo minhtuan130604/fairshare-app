@@ -49,7 +49,8 @@ import { parsePublicBillRoute } from './lib/publicBillLinks';
 
 import type { ActivePage } from './components/layout/Header';
 
-import { isBillReadOnly } from './types/bill';
+import { isBillReadOnly, type BillSession } from './types/bill';
+import { exportBillToCsv } from './utils/exportCsv';
 import { isVersionedBill } from './utils/billFinancialLifecycle';
 import { buildFinancialViewModel } from './utils/financialViewModel';
 import { VersionedBillPreview } from './components/singleBill/VersionedBillPreview';
@@ -82,6 +83,24 @@ function subscribeWorkspaceSize(listener: () => void) {
   }
   window.addEventListener('resize', listener);
   return () => window.removeEventListener('resize', listener);
+}
+
+function VersionedExportButton({ bill, locale }: { bill: BillSession; locale: keyof typeof WORKSPACE_COPY }) {
+  const [failed, setFailed] = useState(false);
+  const copy = {
+    vi: { action: 'Xuất Excel', error: 'Không thể xuất hóa đơn. Vui lòng thử lại.' },
+    en: { action: 'Export Excel', error: 'Unable to export the bill. Please retry.' },
+    ru: { action: 'Экспорт Excel', error: 'Не удалось экспортировать счёт. Повторите попытку.' },
+    zh: { action: '导出 Excel', error: '无法导出账单，请重试。' },
+  }[locale];
+  return <>
+    <button type="button" className="btn btn-secondary mt-4 mr-2" onClick={() => {
+      if (useBillStore.getState().currentBill !== bill) return;
+      try { exportBillToCsv(bill, locale); setFailed(false); }
+      catch { setFailed(true); }
+    }}>{copy.action}</button>
+    {failed && <p role="alert" className="mt-2 text-sm text-rose-500">{copy.error}</p>}
+  </>;
 }
 
 function AppContent() {
@@ -473,6 +492,9 @@ function AppContent() {
             {versionedView?.kind === 'v2' || versionedView?.kind === 'invalid' ? (
               <>
                 <VersionedBillPreview bill={currentBill} view={versionedView} locale={locale} />
+                {versionedView.kind === 'v2' && versionedView.result.status === 'complete' && (
+                  <VersionedExportButton key={`${userId}:${currentBill.id}`} bill={currentBill} locale={locale} />
+                )}
                 <button type="button" className="btn btn-secondary mt-4" onClick={handleNewBill}>{workspaceCopy.newBill}</button>
               </>
             ) : useNeoSingleBill ? <>
