@@ -6,6 +6,7 @@ import { useAuthStore } from './useAuthStore';
 import { SaveQueue, bounded } from './saveQueue';
 import { createFinancialSaveClient, type FinancialSaveRequest, type FinancialSaveOutcome } from '../lib/financialSaveClient';
 import { enqueueFinancialSave } from './financialSaveQueue';
+import { financialSaveRecovery, parseVersionedSaveBaseline, type FinancialRecoveryEntry, type VersionedSaveBaseline } from '../lib/financialSaveRecovery';
 import { isValidUUID } from '../utils/isValidUUID';
 import { copyMemberForNewSnapshot } from '../utils/paymentSnapshots';
 import { readDefaultCurrency } from '../utils/currencyPreference';
@@ -108,6 +109,10 @@ interface BillState {
   fetchUserBills: (force?: boolean) => Promise<boolean>;
   saveBillToCloud: (bill?: BillSession) => Promise<BillSaveResult>;
   saveVersionedBill: (request: FinancialSaveRequest) => Promise<FinancialSaveOutcome>;
+  readVersionedSaveBaseline: (billId: string) => Promise<VersionedSaveBaseline | null>;
+  readVersionedSaveRecovery: (billId: string) => FinancialRecoveryEntry | null;
+  retryVersionedBillSave: (billId: string) => Promise<FinancialSaveOutcome | null>;
+  clearVersionedSaveRecovery: (billId: string, requestId: string) => Promise<boolean>;
   flushPendingSaves: () => Promise<BillSaveResult[]>;
   syncHistory: () => Promise<boolean>;
   deleteBillFromCloud: (billId: string) => Promise<void>;
@@ -487,6 +492,13 @@ let remoteUpdate = false;
 const dirtyBills = new Map<string, BillSession>();
 // Independent opt-in. The legacy autosave and mutation guards remain in place.
 const versionedSaveEnabled = import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true';
+// A corrupted/unreadable recovery record is also a reason not to replace a
+// local versioned snapshot with a remote projection.
+function hasVersionedRecovery(owner: string, bill: BillSession): boolean {
+  if (!versionedSaveEnabled || !isVersionedBill(bill) || bill.isSharedBill || bill.user_id !== owner) return false;
+  try { return financialSaveRecovery.read(owner, bill.id) !== null; }
+  catch { return true; }
+}
 const versionedSaveClient = createFinancialSaveClient({
   enabled: versionedSaveEnabled,
   sessionEpoch: () => saveSession,
@@ -553,7 +565,7 @@ export function applyInactiveOwnedBillRealtime(event: unknown, ownerId: string):
   if (dirtyBills.has(key) || saveQueue.busy(key)) return false;
   const prior = state.history.find(bill => bill.id === billId);
   if (!prior || prior.isSharedBill ||
-      (prior.user_id && prior.user_id !== ownerId)) return false;
+      (prior.user_id && prior.user_id !== ownerId) || hasVersionedRecovery(ownerId, prior)) return false;
   if (useAuthStore.getState().user?.id !== ownerId) return false;
 
   const refreshed: BillSession = {
@@ -1723,7 +1735,8 @@ export const useBillStore = create<BillState>()(
           || sharedBills.find((b) => b.id === billId || b.shareId === billId);
         // History rows from fairshare_list_history_light are financial projections.
         // Never open or save a projection as if it were the complete bill.
-        if (bill && !bill.isSharedBill && (!bill.user_id || bill.user_id === owner) && !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
+        if (bill && !bill.isSharedBill && (!bill.user_id || bill.user_id === owner) && !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection &&
+            (!versionedSaveEnabled || !isVersionedBill(bill) || Boolean(owner && hasVersionedRecovery(owner, bill)))) {
           const userId = useAuthStore.getState().user?.id;
           const ownerId = bill.user_id || (history.some((item) => item.id === bill.id) ? userId : undefined);
           const isOwnedBill = Boolean(userId && ownerId === userId);
@@ -1926,6 +1939,12 @@ export const useBillStore = create<BillState>()(
             return false;
           }
           const protectedBills = [...dirtyBills.entries()].filter(([key]) => key.startsWith(user.id + ':')).map(([, bill]) => bill);
+          const local = get();
+          for (const bill of [local.currentBill, ...local.history]) {
+            if (bill && hasVersionedRecovery(user.id, bill) &&
+                !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection &&
+                !protectedBills.some(protectedBill => protectedBill.id === bill.id)) protectedBills.push(bill);
+          }
           const conflict = protectedBills.length > 0;
           const protectedIds = new Set(protectedBills.map(bill => bill.id));
           const safeHistory = [...protectedBills, ...myBills.filter(bill => !protectedIds.has(bill.id))];
@@ -1981,8 +2000,45 @@ export const useBillStore = create<BillState>()(
         }
       },
 
-      // Explicit immutable request: caller supplies the observed server CAS token
-      // and retains the same request for recovery. No implicit rebase or autosave.
+      // Read the exact current server document/token pair. A historical replay
+      // acknowledgement is NOT a fresh token. No implicit merge with local drafts.
+      readVersionedSaveBaseline: async (billId) => {
+        const owner = useAuthStore.getState().user?.id;
+        const session = saveSession;
+        const valid = () => Boolean(owner && sessionValid(session, owner) &&
+          get().persistenceHydration === 'ready' && persistenceOwnerMatches(get().persistenceOwner, owner));
+        if (!versionedSaveEnabled || !supabase || !owner || !valid()) return null;
+        const { data, error } = await bounded(supabase.from('bills')
+          .select('id,user_id,title,data,save_revision_token').eq('id', billId).eq('user_id', owner).maybeSingle());
+        if (!valid()) return null;
+        if (error) throw error;
+        return data ? parseVersionedSaveBaseline(data, owner, billId) : null;
+      },
+
+      readVersionedSaveRecovery: (billId) => {
+        const owner = useAuthStore.getState().user?.id;
+        if (!versionedSaveEnabled || !owner || get().persistenceHydration !== 'ready' ||
+            !persistenceOwnerMatches(get().persistenceOwner, owner)) return null;
+        return financialSaveRecovery.read(owner, billId);
+      },
+
+      retryVersionedBillSave: async (billId) => {
+        const entry = get().readVersionedSaveRecovery(billId);
+        return entry ? get().saveVersionedBill(entry.request) : null;
+      },
+
+      // Local terminal cleanup is explicit. Never discard unknown writes.
+      clearVersionedSaveRecovery: async (billId, requestId) => {
+        const owner = useAuthStore.getState().user?.id;
+        const session = saveSession;
+        const valid = () => Boolean(owner && sessionValid(session, owner) &&
+          get().persistenceHydration === 'ready' && persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
+        if (!versionedSaveEnabled || !owner || !valid()) return false;
+        return financialSaveRecovery.clear(owner, billId, requestId, valid);
+      },
+
+      // Write-ahead recovery stores the exact request before dispatch. No implicit
+      // rebase, automatic retry or legacy autosave for versioned bills.
       saveVersionedBill: async (request) => {
         const owner = useAuthStore.getState().user?.id;
         const session = saveSession;
@@ -1991,7 +2047,11 @@ export const useBillStore = create<BillState>()(
           persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
         if (!versionedSaveEnabled || !supabase) return { status: 'rejected', request };
         if (!valid()) return { status: 'cancelled', request };
-        return enqueueFinancialSave(saveQueue, versionedSaveClient, request, valid);
+        const result = await financialSaveRecovery.save(request, valid,
+          captured => enqueueFinancialSave(saveQueue, versionedSaveClient, captured, valid));
+        if (!valid()) return { status: 'cancelled', request };
+        if (result.status === 'saved') billAcknowledgementRevision++;
+        return result;
       },
 
       saveBillToCloud: async (billToSave?: BillSession): Promise<BillSaveResult> => {

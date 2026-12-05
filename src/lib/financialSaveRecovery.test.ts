@@ -1,0 +1,87 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createFinancialSaveClient, createFinancialSaveRequest, type FinancialSaveOutcome, type FinancialSaveRequest } from './financialSaveClient';
+import { createFinancialSaveRecovery, parseVersionedSaveBaseline } from './financialSaveRecovery';
+
+const owner = '10000000-0000-4000-8000-000000000001';
+const token = '10000000-0000-4000-8000-000000000002';
+const requestId = '10000000-0000-4000-8000-000000000003';
+const document = { id:'bill', title:'Test', user_id:owner, calculationVersion:'fairshare-financial-v2.0.0', mode:'SINGLE', currency:'RUB', splitMode:'ITEMIZED', taxBase:'SUBTOTAL', paidByMemberId:'a', taxPercent:'0', tipPercent:'0', members:[{id:'a',name:'A',userId:owner},{id:'b',name:'B'}], items:[{id:'i',name:'Item',price:'1.25',quantity:'1',assignedMemberIds:['b']}] };
+const row = { id:document.id, user_id:owner, title:document.title, data:document, save_revision_token:token };
+const request = createFinancialSaveRequest(owner, document, token, requestId);
+const newer = createFinancialSaveRequest(owner, {...document,title:'New'}, token, token);
+const valid = () => true;
+const unknown = async (r: FinancialSaveRequest): Promise<FinancialSaveOutcome> => ({status:'unknown',request:r});
+function setup() {
+  const map = new Map<string,string>();
+  const storage = { getItem:(key:string)=>map.get(key)??null, setItem:(key:string,value:string)=>{map.set(key,value);}, removeItem:(key:string)=>{map.delete(key);} };
+  const held = new Set<string>();
+  const lock = async <T>(key:string, task:()=>Promise<T>):Promise<T|undefined> => {
+    if (held.has(key)) return undefined;
+    held.add(key);try{return await task();}finally{held.delete(key);}
+  };
+  const make = () => createFinancialSaveRecovery(storage,lock);
+  return {map,storage,make,outbox:make()};
+}
+function savedClient() {
+  const ack = { billId:'bill',ownerId:owner,requestId,calculationVersion:document.calculationVersion,saveRevisionToken:token,revisionToken:token,revisionNumber:'1',data:document,summary:{title:'Test',currency:'RUB',total:1.25,memberCount:2} };
+  return createFinancialSaveClient({enabled:true,accountId:async()=>owner,sessionEpoch:()=>0,write:async()=>({data:ack,error:null})});
+}
+describe('authoritative save baseline',()=>{
+  it('captures an exact immutable document and its distinct CAS token',()=>{
+    const result=parseVersionedSaveBaseline(row,owner,'bill');
+    expect(result.saveRevisionToken).toBe(token);expect(result.snapshot.payload).toEqual(document);expect(Object.isFrozen(result.snapshot.payload.items)).toBe(true);
+  });
+  it('rejects mismatched owner, bill, title and missing token',()=>{
+    for(const bad of [{...row,user_id:token},{...row,id:'other'},{...row,title:'Other'},{...row,save_revision_token:null}]) expect(()=>parseVersionedSaveBaseline(bad,owner,'bill')).toThrow();
+  });
+  it('rejects legacy and unsafe decimal payloads',()=>{
+    expect(()=>parseVersionedSaveBaseline({...row,data:{...document,calculationVersion:undefined}},owner,'bill')).toThrow();
+    expect(()=>parseVersionedSaveBaseline({...row,data:{...document,items:[{...document.items[0],price:1.25}]}},owner,'bill')).toThrow();
+  });
+});
+describe('durable versioned save recovery',()=>{
+  it('writes and verifies exact request before dispatch',async()=>{
+    const {outbox}=setup();const dispatch=vi.fn(async(r:FinancialSaveRequest)=>{expect(outbox.read(owner,'bill')?.request).toEqual(r);return unknown(r);});
+    expect((await outbox.save(request,valid,dispatch)).status).toBe('unknown');expect(dispatch).toHaveBeenCalledOnce();expect(outbox.read(owner,'bill')?.status).toBe('pending');
+  });
+  it('recovers across instances and refuses a different request until reconciliation',async()=>{
+    const {outbox,make}=setup();await outbox.save(request,valid,unknown);const recovered=make();const dispatch=vi.fn(savedClient().save);
+    expect((await recovered.save(newer,valid,dispatch)).status).toBe('busy');expect(dispatch).not.toHaveBeenCalled();
+    expect((await recovered.save(recovered.read(owner,'bill')!.request,valid,dispatch)).status).toBe('saved');expect(dispatch).toHaveBeenCalledWith(request);
+    expect(recovered.read(owner,'bill')?.status).toBe('saved');expect(await recovered.clear(owner,'bill',requestId,valid)).toBe(true);expect(recovered.read(owner,'bill')).toBeNull();
+  });
+  it('does not send if storage write fails or cannot be verified',async()=>{
+    for(const write of [()=>{throw new Error('quota');},()=>{}]) {const {outbox,storage}=setup();storage.setItem=write;const dispatch=vi.fn(unknown);expect((await outbox.save(request,valid,dispatch)).status).toBe('unknown');expect(dispatch).not.toHaveBeenCalled();}
+  });
+  it('fails closed on corrupted or cross-account records',async()=>{
+    const {outbox,map}=setup();await outbox.save(request,valid,unknown);const key=[...map.keys()][0];map.set(key,'{broken');const dispatch=vi.fn(unknown);
+    expect((await outbox.save(request,valid,dispatch)).status).toBe('unknown');expect(dispatch).not.toHaveBeenCalled();expect(outbox.read(token,'bill')).toBeNull();
+    map.set(key,JSON.stringify({status:'pending',request:{...request,ownerId:token}}));expect(()=>outbox.read(owner,'bill')).toThrow();
+  });
+  it('keeps pending requests after cancellation and refuses to clear them',async()=>{
+    const {outbox}=setup();let current=true;
+    expect((await outbox.save(request,()=>current,async r=>{current=false;return unknown(r);})).status).toBe('cancelled');
+    expect(outbox.read(owner,'bill')?.status).toBe('pending');expect(await outbox.clear(owner,'bill',requestId,valid)).toBe(false);
+  });
+  it('preserves conflicts for explicit review and never rebases',async()=>{
+    const {outbox}=setup();const dispatch=vi.fn(async(r:FinancialSaveRequest):Promise<FinancialSaveOutcome>=>({status:'conflict',request:r}));
+    expect((await outbox.save(request,valid,dispatch)).status).toBe('conflict');expect((await outbox.save(request,valid,dispatch)).status).toBe('conflict');expect(dispatch).toHaveBeenCalledOnce();
+    expect(await outbox.clear(owner,'bill',token,valid)).toBe(false);expect(await outbox.clear(owner,'bill',requestId,valid)).toBe(true);
+  });
+  it('serializes competing tabs and refuses the second dispatch',async()=>{
+    const {outbox,make}=setup();let finish!:()=>void;const gate=new Promise<void>(resolve=>{finish=resolve;});const dispatch=vi.fn(async(r:FinancialSaveRequest)=>{await gate;return unknown(r);});
+    const first=outbox.save(request,valid,dispatch);expect((await make().save(newer,valid,dispatch)).status).toBe('busy');finish();await first;expect(dispatch).toHaveBeenCalledOnce();
+  });
+  it('retains the request when terminal-state persistence fails',async()=>{
+    const {outbox,storage}=setup();const original=storage.setItem;let writes=0;storage.setItem=(key,value)=>{if(++writes>1)throw new Error('quota');original(key,value);};
+    expect((await outbox.save(request,valid,savedClient().save)).status).toBe('unknown');expect(outbox.read(owner,'bill')?.status).toBe('pending');
+  });
+  it('rejects writes without a cross-tab lock',async()=>{
+    const {storage,map}=setup();const outbox=createFinancialSaveRecovery(storage,async()=>undefined);const dispatch=vi.fn(unknown);
+    expect((await outbox.save(request,valid,dispatch)).status).toBe('busy');expect(dispatch).not.toHaveBeenCalled();expect(map.size).toBe(0);
+  });
+  it('never downgrades a recorded successful commit after replay is rejected',async()=>{
+    const {outbox}=setup();await outbox.save(request,valid,savedClient().save);
+    const result=await outbox.save(request,valid,async r=>({status:'rejected',request:r}));expect(result.status).toBe('rejected');expect(outbox.read(owner,'bill')?.status).toBe('saved');
+  });
+});
