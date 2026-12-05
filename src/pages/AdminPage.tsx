@@ -1,8 +1,9 @@
 
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { captureIdentitySession } from '../lib/accountIdentity';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useAdminAuth } from '../hooks/useAdminAuth';
-import { bounded } from '../store/saveQueue';
+import { useAdminOperation } from '../hooks/useAdminOperation';
+import { readAdminOverview } from '../lib/adminOverviewService';
+import type { AdminStats, AdminUserRow, SupportMessage } from '../lib/adminModels';
 import {
   Users,
   BarChart3,
@@ -32,43 +33,6 @@ import { useLocale, t } from '../hooks/useLocale';
 type AdminTab = 'users' | 'analytics' | 'inbox';
 type MessageTypeFilter = 'all' | 'support' | 'bug' | 'feedback';
 type MessageStatusFilter = 'all' | 'pending' | 'resolved';
-
-interface AdminStats {
-  totalUsers: number;
-  totalBills: number;
-  totalShares: number;
-  totalAmountVnd: number;
-  totalAmountRub: number;
-  pendingMessages: number;
-}
-
-interface AdminUserRow {
-  id: string;
-  email: string;
-  display_name: string;
-  role: string;
-  is_admin: boolean;
-  created_at: string;
-  last_sign_in_at: string | null;
-  bill_count: number;
-  bills_count: number;
-  shared_count: number;
-  has_qr: boolean;
-}
-
-interface SupportMessage {
-  id: string;
-  user_id: string | null;
-  user_email: string;
-  user_name: string;
-  type: 'support' | 'feedback' | 'bug';
-  message: string;
-  rating: number | null;
-  status: 'pending' | 'resolved';
-  admin_reply: string | null;
-  replied_at: string | null;
-  created_at: string;
-}
 
 export function AdminPage() {
   const { user, signOut } = useAuthStore();
@@ -100,27 +64,7 @@ function AuthorizedAdminPage() {
 
   // Tab 1: Quản lý Users
   const [userSearch, setUserSearch] = useState('');
-  const [actionError, setActionError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const operationRef = useRef(false);
-  const liveRef = useRef(false);
-  const lifecycleRef = useRef(0);
-  useLayoutEffect(() => {
-    liveRef.current = true;
-    return () => { liveRef.current = false; lifecycleRef.current++; operationRef.current = false; };
-  }, []);
-  const begin = () => {
-    const session = captureIdentitySession();
-    if (operationRef.current || !liveRef.current || !user || session.owner !== user.id || useAuthStore.getState().isTransitioning) return null;
-    const lifecycle = lifecycleRef.current;
-    operationRef.current = true;
-    setBusy(true);
-    setActionError('');
-    return () => liveRef.current && lifecycleRef.current === lifecycle && session.current() && !useAuthStore.getState().isTransitioning;
-  };
-  const finish = (current: () => boolean) => {
-    if (current()) { operationRef.current = false; setBusy(false); }
-  };
+  const { actionError, setActionError, busy, begin, finish } = useAdminOperation(user?.id);
 
   // Tab 3: Hộp thư hỗ trợ
   const [statusFilter, setStatusFilter] = useState<MessageStatusFilter>('all');
@@ -139,8 +83,6 @@ function AuthorizedAdminPage() {
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
   const [broadcastMessage, setBroadcastMessage] = useState('');
 
-  const normalizeOverviewStats = (raw: Record<string, unknown>): AdminStats => ({ totalUsers: Number(raw.total_users ?? 0), totalBills: Number(raw.total_bills ?? raw.totalBills ?? 0), totalShares: Number(raw.total_shares ?? 0), totalAmountVnd: Number(raw.total_amount_vnd ?? raw.total_volume_vnd ?? raw.totalAmountVnd ?? 0), totalAmountRub: Number(raw.total_amount_rub ?? raw.total_volume_rub ?? raw.totalAmountRub ?? 0), pendingMessages: Number(raw.pending_messages ?? stats.pendingMessages ?? 0) });
-  const normalizeUserRow = (raw: Record<string, unknown>): AdminUserRow => ({ id: String(raw.id ?? ''), email: String(raw.email ?? ''), display_name: String(raw.display_name ?? raw.name ?? raw.email ?? ''), role: String(raw.role ?? 'unknown'), is_admin: raw.is_admin !== false, created_at: String(raw.created_at ?? new Date().toISOString()), last_sign_in_at: raw.last_sign_in_at ? String(raw.last_sign_in_at) : null, bill_count: Number(raw.bills_count ?? 0), bills_count: Number(raw.bills_count ?? 0), shared_count: Number(raw.shared_count ?? 0), has_qr: Boolean(raw.has_qr) });
   const formatMoney = (value: number, currency: 'VND' | 'RUB') => new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : locale === 'ru' ? 'ru-RU' : locale === 'zh' ? 'zh-CN' : 'en-US', { maximumFractionDigits: 0 }).format(value) + ` ${currency}`;
   const updateBroadcastField = (field: 'title' | 'description', value: string) => {
     setBroadcastTranslations((current) => ({
@@ -185,26 +127,12 @@ function AuthorizedAdminPage() {
     if (!current) return;
     setLoading(true);
     try {
-      const { data: allowed, error: authError } = await bounded(supabase.rpc('is_app_admin'));
-      if (!current()) return;
-      if (authError || allowed !== true) throw new Error('Admin authorization required');
-      const { data: rpcStats, error: statsErr } = await bounded(supabase.rpc('get_admin_overview_stats'));
-      if (!current()) return;
-      const { data: rpcUsers, error: usersErr } = await bounded(supabase.rpc('get_admin_users_list_v2'));
-      if (!current()) return;
-      if (usersErr || !Array.isArray(rpcUsers)) throw new Error('Admin users unavailable');
-      const { data: messagesData, error: messagesError } = await bounded(supabase
-        .from('support_messages').select('*').order('created_at', { ascending: false }));
-      if (!current()) return;
-      if (messagesError || !Array.isArray(messagesData)) throw new Error('Support messages unavailable');
-      const { data: stillAllowed, error: recheckError } = await bounded(supabase.rpc('is_app_admin'));
-      if (!current()) return;
-      if (recheckError || stillAllowed !== true) throw new Error('Admin authorization required');
-      setUsersList((rpcUsers as Array<Record<string, unknown>>).map(normalizeUserRow));
-      setMessages(messagesData as SupportMessage[]);
-      const rawStats = Array.isArray(rpcStats) ? rpcStats[0] : rpcStats;
-      setStats({ ...normalizeOverviewStats((rawStats ?? {}) as Record<string, unknown>), pendingMessages: messagesData.filter(row => row.status === 'pending').length });
-      if (statsErr || !rawStats) setActionError(t('saveError', locale));
+      const overview = await readAdminOverview(supabase, current, stats.pendingMessages);
+      if (!current() || !overview) return;
+      setUsersList(overview.users);
+      setMessages(overview.messages);
+      setStats(overview.stats);
+      if (overview.statsUnavailable) setActionError(t('saveError', locale));
     } catch {
       if (current()) {
         setUsersList([]);
