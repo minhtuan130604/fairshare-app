@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useAdminAuth } from '../hooks/useAdminAuth';
 import { useAdminOperation } from '../hooks/useAdminOperation';
+import { useAdminAudit } from '../hooks/useAdminAudit';
 import { readAdminOverview } from '../lib/adminOverviewService';
 import type { AdminStats, AdminUserRow, SupportMessage } from '../lib/adminModels';
 import {
@@ -25,12 +26,15 @@ import {
   Share2,
   Megaphone,
   BadgeCheck,
+  Server,
+  ShieldAlert,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
 import { useLocale, t } from '../hooks/useLocale';
 
-type AdminTab = 'users' | 'analytics' | 'inbox';
+type AdminTab = 'users' | 'analytics' | 'inbox' | 'audit' | 'health';
+type AuditActionFilter = 'all' | 'broadcast_sent' | 'support_replied' | 'user_deleted';
 type MessageTypeFilter = 'all' | 'support' | 'bug' | 'feedback';
 type MessageStatusFilter = 'all' | 'pending' | 'resolved';
 
@@ -61,6 +65,9 @@ function AuthorizedAdminPage() {
   });
   const [usersList, setUsersList] = useState<AdminUserRow[]>([]);
   const [messages, setMessages] = useState<SupportMessage[]>([]);
+  const [lastAdminDataRefresh, setLastAdminDataRefresh] = useState<number | null>(null);
+  const [adminDataLatencyMs, setAdminDataLatencyMs] = useState<number | null>(null);
+  const [adminReadStatus, setAdminReadStatus] = useState<'not_checked' | 'checking' | 'success' | 'partial_failure' | 'failed'>('not_checked');
 
   // Tab 1: Quản lý Users
   const [userSearch, setUserSearch] = useState('');
@@ -76,6 +83,32 @@ function AuthorizedAdminPage() {
     zh: { search: '搜索邮箱或姓名...', role: '角色', activity: '登录', sort: '排序', all: '全部', admin: '管理员 / 受保护', member: '用户', recent: '最近7天', never: '从未登录', newest: '最新', oldest: '最早', name: '姓名排序', bills: '账单最多', previous: '上一页', next: '下一页', size: '行数', empty: '没有匹配的账号', clear: '清除筛选', scope: '已加载账号列表' },
   })[locale];
   const { actionError, setActionError, busy, begin, finish } = useAdminOperation(user?.id);
+  const { events: auditEvents, error: auditError, loading: auditLoading, lastSuccessfulRefresh, latencyMs, refresh: refreshAudit } = useAdminAudit(true, user?.id);
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditAction, setAuditAction] = useState<AuditActionFilter>('all');
+
+  const auditLabels = ({
+    vi: { title: 'Nhật ký quản trị', search: 'Tìm actor hoặc target ID', action: 'Loại sự kiện', all: 'Tất cả', refresh: 'Làm mới', scope: 'Tìm kiếm và bộ lọc chỉ áp dụng cho các sự kiện gần đây đã tải', empty: 'Không có sự kiện phù hợp', loading: 'Đang tải nhật ký...', migration: 'RPC audit chưa có trên môi trường này.', permission: 'Bạn không có quyền đọc nhật ký audit.', network: 'Không thể kết nối tới audit RPC.', unknown: 'Không thể tải nhật ký audit.', actor: 'Actor', target: 'Target', recipients: 'Người nhận', unknownAction: 'Sự kiện không xác định' },
+    en: { title: 'Admin audit logs', search: 'Search actor or target ID', action: 'Event type', all: 'All', refresh: 'Refresh', scope: 'Search and filters apply only to the loaded recent events', empty: 'No matching events', loading: 'Loading audit logs...', migration: 'The audit RPC is not available in this environment.', permission: 'You do not have permission to read audit logs.', network: 'The audit RPC could not be reached.', unknown: 'Audit logs could not be loaded.', actor: 'Actor', target: 'Target', recipients: 'Recipients', unknownAction: 'Unknown event' },
+    ru: { title: 'Журнал администратора', search: 'Поиск по actor или target ID', action: 'Тип события', all: 'Все', refresh: 'Обновить', scope: 'Поиск и фильтры применяются только к загруженным последним событиям', empty: 'Подходящих событий нет', loading: 'Загрузка журнала...', migration: 'Audit RPC недоступен в этой среде.', permission: 'Нет доступа к журналу audit.', network: 'Не удалось подключиться к audit RPC.', unknown: 'Не удалось загрузить журнал audit.', actor: 'Actor', target: 'Target', recipients: 'Получатели', unknownAction: 'Неизвестное событие' },
+    zh: { title: '管理员审计日志', search: '搜索 actor 或 target ID', action: '事件类型', all: '全部', refresh: '刷新', scope: '搜索和筛选仅适用于已加载的近期事件', empty: '没有匹配事件', loading: '正在加载审计日志...', migration: '当前环境尚未提供 audit RPC。', permission: '没有读取审计日志的权限。', network: '无法连接 audit RPC。', unknown: '无法加载审计日志。', actor: 'Actor', target: 'Target', recipients: '接收人数', unknownAction: '未知事件' },
+  })[locale];
+  const healthLabels = ({
+    vi: { authorization: 'Quyền admin', authorized: 'Đã xác thực', adminRequest: 'Yêu cầu dữ liệu admin', auditRpc: 'Audit RPC', statusNotChecked: 'Chưa kiểm tra', statusChecking: 'Đang kiểm tra', statusSuccess: 'Thành công', statusPartial: 'Lỗi một phần', statusFailed: 'Thất bại', available: 'Có sẵn', unavailable: 'Không khả dụng', failed: 'Thất bại', latency: 'Thời lượng request ứng dụng', lastAdmin: 'Lần làm mới admin thành công', lastAudit: 'Lần làm mới audit thành công', auditNotChecked: 'Audit chưa được kiểm tra.' },
+    en: { authorization: 'Admin authorization', authorized: 'Authorized', adminRequest: 'Admin data request', auditRpc: 'Audit RPC', statusNotChecked: 'Not checked', statusChecking: 'Checking', statusSuccess: 'Successful', statusPartial: 'Partial failure', statusFailed: 'Failed', available: 'Available', unavailable: 'Unavailable', failed: 'Failed', latency: 'Application request duration', lastAdmin: 'Last successful admin refresh', lastAudit: 'Last successful audit refresh', auditNotChecked: 'Audit has not been checked.' },
+    ru: { authorization: 'Права администратора', authorized: 'Авторизован', adminRequest: 'Запрос данных администратора', auditRpc: 'Audit RPC', statusNotChecked: 'Не проверялось', statusChecking: 'Проверка', statusSuccess: 'Успешно', statusPartial: 'Частичная ошибка', statusFailed: 'Ошибка', available: 'Доступен', unavailable: 'Недоступен', failed: 'Ошибка', latency: 'Длительность запроса приложения', lastAdmin: 'Последнее успешное обновление данных администратора', lastAudit: 'Последнее успешное обновление audit', auditNotChecked: 'Audit ещё не проверялся.' },
+    zh: { authorization: '管理员权限', authorized: '已授权', adminRequest: '管理员数据请求', auditRpc: 'Audit RPC', statusNotChecked: '尚未检查', statusChecking: '检查中', statusSuccess: '成功', statusPartial: '部分失败', statusFailed: '失败', available: '可用', unavailable: '不可用', failed: '失败', latency: '应用请求耗时', lastAdmin: '最近一次成功刷新管理员数据', lastAudit: '最近一次成功审计刷新', auditNotChecked: '尚未检查审计。' },
+  })[locale];
+  const auditActionLabel = (action: string) => ({
+    vi: { broadcast_sent: 'Đã gửi broadcast', support_replied: 'Đã trả lời hỗ trợ', user_deleted: 'Đã xóa người dùng' },
+    en: { broadcast_sent: 'Broadcast sent', support_replied: 'Support replied', user_deleted: 'User deleted' },
+    ru: { broadcast_sent: 'Рассылка отправлена', support_replied: 'Ответ поддержки', user_deleted: 'Пользователь удалён' },
+    zh: { broadcast_sent: '已发送公告', support_replied: '已回复支持请求', user_deleted: '已删除用户' },
+  }[locale][action as 'broadcast_sent' | 'support_replied' | 'user_deleted'] ?? auditLabels.unknownAction);
+  const filteredAuditEvents = useMemo(() => {
+    const query = auditSearch.trim().toLowerCase();
+    return auditEvents.filter((event) => (auditAction === 'all' || event.action === auditAction) && (!query || `${event.actor_id ?? ''} ${event.target_id ?? ''}`.toLowerCase().includes(query))).sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
+  }, [auditEvents, auditAction, auditSearch]);
 
   // Tab 3: Hộp thư hỗ trợ
   const [statusFilter, setStatusFilter] = useState<MessageStatusFilter>('all');
@@ -146,18 +179,23 @@ function AuthorizedAdminPage() {
     const current = begin();
     if (!current) return;
     setLoading(true);
+    setAdminReadStatus('checking');
+    const started = performance.now();
     try {
       const overview = await readAdminOverview(supabase, current, stats.pendingMessages);
       if (!current() || !overview) return;
       setUsersList(overview.users);
       setMessages(overview.messages);
       setStats(overview.stats);
-      if (overview.statsUnavailable) setActionError(t('saveError', locale));
+      setAdminDataLatencyMs(Math.round(performance.now() - started));
+      setAdminReadStatus(overview.statsUnavailable ? 'partial_failure' : 'success');
+      if (!overview.statsUnavailable) setLastAdminDataRefresh(Date.now());
     } catch {
       if (current()) {
         setUsersList([]);
         setMessages([]);
         setStats({ totalUsers: 0, totalBills: 0, totalShares: 0, totalAmountVnd: 0, totalAmountRub: 0, pendingMessages: 0 });
+        setAdminReadStatus('failed');
         setActionError(t('saveError', locale));
       }
     } finally {
@@ -385,6 +423,16 @@ function AuthorizedAdminPage() {
             >
               <BarChart3 className="h-4 w-4" />
               <span>2. Analytics & Sử dụng</span>
+            </button>
+
+            <button type="button" onClick={() => setActiveTab('audit')} className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${activeTab === 'audit' ? 'bg-emerald-500 text-neutral-950 shadow' : 'text-ink-2 hover:text-ink-1'}`}>
+              <ShieldAlert className="h-4 w-4" />
+              <span>{auditLabels.title}</span>
+            </button>
+
+            <button type="button" onClick={() => setActiveTab('health')} className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${activeTab === 'health' ? 'bg-emerald-500 text-neutral-950 shadow' : 'text-ink-2 hover:text-ink-1'}`}>
+              <Server className="h-4 w-4" />
+              <span>{({ vi: 'Sức khỏe hệ thống', en: 'System health', ru: 'Состояние системы', zh: '系统状态' })[locale]}</span>
             </button>
 
             <button
@@ -692,6 +740,26 @@ function AuthorizedAdminPage() {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {activeTab === 'audit' && (
+          <div className="rounded-3xl border border-line bg-surface p-6 shadow-xl space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-line pb-4">
+              <div><h2 className="text-base font-bold text-ink-1">{auditLabels.title}</h2><p className="text-xs text-ink-3">{auditLabels.scope}</p></div>
+              <button type="button" onClick={() => void refreshAudit()} disabled={auditLoading} className="btn btn-secondary text-xs inline-flex items-center gap-1.5"><RefreshCw className={`h-3.5 w-3.5 ${auditLoading ? 'animate-spin' : ''}`} />{auditLabels.refresh}</button>
+            </div>
+            <div className="flex flex-wrap gap-2"><input className="field flex-1 min-w-52 text-xs" aria-label={auditLabels.search} placeholder={auditLabels.search} value={auditSearch} onChange={(e) => setAuditSearch(e.target.value)} /><select className="field text-xs" aria-label={auditLabels.action} value={auditAction} onChange={(e) => setAuditAction(e.target.value as AuditActionFilter)}><option value="all">{auditLabels.all}</option><option value="broadcast_sent">{auditActionLabel('broadcast_sent')}</option><option value="support_replied">{auditActionLabel('support_replied')}</option><option value="user_deleted">{auditActionLabel('user_deleted')}</option></select></div>
+            {auditError && <p role="alert" className="text-xs text-rose-400">{auditError.kind === 'missing_migration' ? auditLabels.migration : auditError.kind === 'permission' ? auditLabels.permission : auditError.kind === 'network' ? auditLabels.network : auditLabels.unknown}</p>}
+            {auditLoading ? <div className="py-12 text-center text-xs text-ink-3">{auditLabels.loading}</div> : auditError ? null : filteredAuditEvents.length === 0 ? <div className="py-12 text-center text-xs text-ink-3">{auditLabels.empty}</div> : <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-[10px] uppercase text-ink-3"><th className="py-3 px-2">{auditLabels.action}</th><th className="py-3 px-2">{({ vi: 'Thời gian', en: 'Timestamp', ru: 'Время', zh: '时间' })[locale]}</th><th className="py-3 px-2">{auditLabels.actor}</th><th className="py-3 px-2">{auditLabels.target}</th><th className="py-3 px-2">{auditLabels.recipients}</th></tr></thead><tbody className="divide-y divide-line/40">{filteredAuditEvents.map((event) => <tr key={event.id}><td className="py-3 px-2 font-semibold text-ink-1">{auditActionLabel(event.action)}</td><td className="py-3 px-2 text-ink-2 font-mono">{formatDateTime(event.occurred_at)}</td><td className="py-3 px-2 text-ink-2 font-mono">{event.actor_id ?? '—'}</td><td className="py-3 px-2 text-ink-2 font-mono">{event.target_id ?? '—'}</td><td className="py-3 px-2 text-ink-2">{event.recipient_count ?? '—'}</td></tr>)}</tbody></table></div>}
+          </div>
+        )}
+
+        {activeTab === 'health' && (
+          <div className="rounded-3xl border border-line bg-surface p-6 shadow-xl space-y-5">
+            <div className="flex items-center justify-between border-b border-line pb-4"><div><h2 className="text-base font-bold text-ink-1">{({ vi: 'Sức khỏe hệ thống', en: 'System health', ru: 'Состояние системы', zh: '系统状态' })[locale]}</h2><p className="text-xs text-ink-3">{({ vi: 'Các chỉ số phản ánh những request ứng dụng đã thực hiện.', en: 'Metrics reflect application requests made by this dashboard.', ru: 'Показатели отражают запросы, выполненные этой панелью.', zh: '指标反映此面板已执行的应用请求。' })[locale]}</p></div><button type="button" onClick={() => { void fetchAllAdminData(); void refreshAudit(); }} disabled={loading || auditLoading} className="btn btn-secondary text-xs inline-flex items-center gap-1.5"><RefreshCw className="h-3.5 w-3.5" />{auditLabels.refresh}</button></div>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><div className="rounded-2xl bg-surface-2 p-4"><p className="text-xs text-ink-3">{healthLabels.authorization}</p><p className="mt-2 font-semibold text-emerald-400">{healthLabels.authorized}</p></div><div className="rounded-2xl bg-surface-2 p-4"><p className="text-xs text-ink-3">{healthLabels.adminRequest}</p><p className={`mt-2 font-semibold ${adminReadStatus === 'failed' ? 'text-rose-400' : adminReadStatus === 'success' ? 'text-emerald-400' : adminReadStatus === 'partial_failure' ? 'text-amber-400' : 'text-ink-3'}`}>{({ not_checked: healthLabels.statusNotChecked, checking: healthLabels.statusChecking, success: healthLabels.statusSuccess, partial_failure: healthLabels.statusPartial, failed: healthLabels.statusFailed })[adminReadStatus]}</p><p className="text-[11px] text-ink-3">{adminDataLatencyMs == null ? '—' : `${healthLabels.latency}: ${adminDataLatencyMs} ms`}</p></div><div className="rounded-2xl bg-surface-2 p-4"><p className="text-xs text-ink-3">{healthLabels.auditRpc}</p><p className={`mt-2 font-semibold ${auditError ? 'text-rose-400' : lastSuccessfulRefresh ? 'text-emerald-400' : auditLoading ? 'text-amber-400' : 'text-ink-3'}`}>{auditError ? (auditError.kind === 'missing_migration' ? healthLabels.unavailable : healthLabels.failed) : auditLoading ? healthLabels.statusChecking : lastSuccessfulRefresh ? healthLabels.available : healthLabels.statusNotChecked}</p><p className="text-[11px] text-ink-3">{latencyMs == null ? '—' : `${healthLabels.latency}: ${latencyMs} ms`}</p></div><div className="rounded-2xl bg-surface-2 p-4"><p className="text-xs text-ink-3">{({ vi: 'Tin hỗ trợ đã tải', en: 'Support tickets loaded', ru: 'Загруженные обращения', zh: '已加载支持请求' })[locale]}</p><p className="mt-2 font-semibold text-ink-1">{messages.length}</p></div></div>
+            <p className="text-xs text-ink-3">{lastAdminDataRefresh ? `${healthLabels.lastAdmin}: ${new Date(lastAdminDataRefresh).toLocaleString()}` : healthLabels.statusNotChecked} · {lastSuccessfulRefresh ? `${healthLabels.lastAudit}: ${new Date(lastSuccessfulRefresh).toLocaleString()}` : healthLabels.auditNotChecked}</p>
           </div>
         )}
 

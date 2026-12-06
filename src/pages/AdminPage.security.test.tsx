@@ -63,6 +63,7 @@ beforeEach(() => {
     if (name === 'get_admin_overview_stats') return ok({ total_users: rows.length });
     if (name === 'get_admin_users_list_v2') return ok(rows);
     if (name === 'admin_delete_user') return ok(null);
+    if (name === 'fairshare_admin_audit_recent') return ok([]);
     throw new Error(`Unexpected RPC: ${name}`);
   });
   const mutation = { eq: mocks.eq, is: mocks.is, select: mocks.select, maybeSingle: mocks.maybeSingle };
