@@ -1,7 +1,8 @@
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AdminAccountDetails, roleForRow } from '../components/admin/AdminAccountDetails';
 import { createAdminExpansionService, type Role } from '../lib/adminExpansionService';
+import { AdminBroadcastComposer } from '../components/admin/AdminBroadcastComposer';
 import { AdminSupportQueue } from '../components/admin/AdminSupportQueue';
 import { AdminActivityPanel } from '../components/admin/AdminActivityPanel';
 import { FairShareBrandMark } from '../components/ui/FairShareBrandMark';
@@ -16,7 +17,6 @@ import {
   BarChart3,
   MessageSquare,
   RefreshCw,
-  Send,
   LogOut,
   Trash2,
   Search,
@@ -107,61 +107,10 @@ function AuthorizedAdminPage() {
     return auditEvents.filter((event) => (auditAction === 'all' || event.action === auditAction) && (!query || `${event.actor_id ?? ''} ${event.target_id ?? ''}`.toLowerCase().includes(query))).sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
   }, [auditEvents, auditAction, auditSearch]);
 
-  const inboxLabels = ({
-    vi: { search: 'Tìm yêu cầu hỗ trợ', newest: 'Mới nhất', oldest: 'Cũ nhất', audience: 'Thông báo được gửi đến tất cả tài khoản. Kiểm tra nội dung trước khi gửi.', recipients: 'Số người nhận' },
-    en: { search: 'Search support tickets', newest: 'Newest', oldest: 'Oldest', audience: 'This announcement goes to all accounts. Review before sending.', recipients: 'Recipients' },
-    ru: { search: 'Поиск обращений', newest: 'Сначала новые', oldest: 'Сначала старые', audience: 'Объявление получат все аккаунты. Проверьте текст перед отправкой.', recipients: 'Получателей' },
-    zh: { search: '搜索支持请求', newest: '最新', oldest: '最早', audience: '公告将发送给所有账号。发送前请检查内容。', recipients: '接收人数' },
-  })[locale];
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
-  const [broadcastLocale, setBroadcastLocale] = useState<'vi' | 'en' | 'ru' | 'zh'>('vi');
-  const [broadcastTranslations, setBroadcastTranslations] = useState<Record<'vi' | 'en' | 'ru' | 'zh', { title: string; description: string }>>({
-    vi: { title: '', description: '' },
-    en: { title: '', description: '' },
-    ru: { title: '', description: '' },
-    zh: { title: '', description: '' },
-  });
-  const [sendingBroadcast, setSendingBroadcast] = useState(false);
   const [broadcastMessage, setBroadcastMessage] = useState('');
 
   const formatMoney = (value: number, currency: 'VND' | 'RUB') => new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : locale === 'ru' ? 'ru-RU' : locale === 'zh' ? 'zh-CN' : 'en-US', { maximumFractionDigits: 0 }).format(value) + ` ${currency}`;
-  const updateBroadcastField = (field: 'title' | 'description', value: string) => {
-    setBroadcastTranslations((current) => ({
-      ...current,
-      [broadcastLocale]: { ...current[broadcastLocale], [field]: value },
-    }));
-  };
-
-  const handleSendBroadcast = async (event: FormEvent) => {
-    event.preventDefault();
-    const defaultTranslation = broadcastTranslations.vi;
-    if (!supabase || !defaultTranslation.title.trim() || !defaultTranslation.description.trim()) return;
-    const current = begin();
-    if (!current) return;
-    setSendingBroadcast(true);
-    try {
-      const i18n = Object.fromEntries(
-        (['vi', 'en', 'ru', 'zh'] as const).map((language) => [language, {
-          title: broadcastTranslations[language].title.trim() || defaultTranslation.title.trim(),
-          description: broadcastTranslations[language].description.trim() || defaultTranslation.description.trim(),
-        }]),
-      );
-      const { data, error } = await supabase.rpc('fairshare_admin_broadcast', { p_i18n: i18n });
-      if (!current()) return;
-      if (error) throw error;
-      if (typeof data !== 'number' || !Number.isInteger(data) || data < 1) throw new Error(t('adminNoRecipients', locale));
-      setBroadcastMessage(`${t('adminBroadcastSuccess', locale)} · ${inboxLabels.recipients}: ${data}`);
-      setBroadcastTranslations({ vi: { title: '', description: '' }, en: { title: '', description: '' }, ru: { title: '', description: '' }, zh: { title: '', description: '' } });
-      setBroadcastLocale('vi');
-      setIsBroadcastOpen(false);
-    } catch {
-      if (current()) setBroadcastMessage(t('adminBroadcastError', locale));
-    } finally {
-      if (current()) setSendingBroadcast(false);
-      finish(current);
-    }
-  };
-
   const fetchAllAdminData = async () => {
     if (!supabase) return;
     const current = begin();
@@ -445,30 +394,7 @@ function AuthorizedAdminPage() {
         )}
 
         {activeTab === 'inbox' && user && <AdminSupportQueue locale={locale} owner={user.id} refresh={metricsRefresh} onMutation={() => { void fetchAllAdminData(); void refreshAudit(); }} />}
-      {isBroadcastOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
-          <form onSubmit={handleSendBroadcast} className="w-full max-w-md rounded-3xl border border-line bg-surface p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-ink-1">{t('adminBroadcast', locale)}</h2>
-              <button type="button" onClick={() => setIsBroadcastOpen(false)} className="text-ink-3 hover:text-ink-1 text-xl cursor-pointer" aria-label={t('close', locale)}>x</button>
-            </div>
-            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Ngôn ngữ thông báo">
-              {(['vi', 'en', 'ru', 'zh'] as const).map((language) => (
-                <button key={language} type="button" role="tab" aria-selected={broadcastLocale === language} onClick={() => setBroadcastLocale(language)} className={`rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${broadcastLocale === language ? 'bg-emerald-500 text-neutral-950' : 'bg-surface-2 text-ink-2'}`}>
-                  {{ vi: 'Tiếng Việt', en: 'English', ru: 'Русский', zh: '中文' }[language]}
-                </button>
-              ))}
-            </div>
-            <label className="block text-xs text-ink-3">{t('adminBroadcastTitle', locale)}{broadcastLocale === 'vi' && ' · Mặc định'}<input maxLength={200} required={broadcastLocale === 'vi'} value={broadcastTranslations[broadcastLocale].title} onChange={(e) => updateBroadcastField('title', e.target.value)} className="field mt-1 w-full text-sm" /></label>
-            <label className="block text-xs text-ink-3">{t('adminBroadcastDescription', locale)}{broadcastLocale === 'vi' && ' · Mặc định'}<textarea maxLength={4000} required={broadcastLocale === 'vi'} rows={5} value={broadcastTranslations[broadcastLocale].description} onChange={(e) => updateBroadcastField('description', e.target.value)} className="field mt-1 w-full text-sm resize-none" /></label>
-            <p className="text-xs text-ink-2">{inboxLabels.audience}</p>
-            <p className="text-xs text-ink-3">Các bản dịch để trống sẽ dùng nội dung tiếng Việt mặc định.</p>
-            <button type="submit" disabled={busy || sendingBroadcast} className="btn btn-primary w-full flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
-              {sendingBroadcast ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}{t('adminBroadcastSend', locale)}
-            </button>
-          </form>
-        </div>
-      )}
+      {isBroadcastOpen && <AdminBroadcastComposer locale={locale} users={usersList} busy={busy} begin={begin} finish={finish} onClose={()=>setIsBroadcastOpen(false)} onSent={count=>{setBroadcastMessage(`${t('adminBroadcastSuccess',locale)} · ${auditLabels.recipients}: ${count}`);setIsBroadcastOpen(false);void refreshAudit();}} />}
       {broadcastMessage && <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border border-emerald-500/30 bg-surface p-3 text-xs text-emerald-400 shadow-xl">{broadcastMessage}</div>}
       </main>
     </div>

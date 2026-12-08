@@ -50,6 +50,7 @@ const prepareBroadcast = async () => {
   await mount(); await click('adminBroadcast');
   await enter(host.querySelector<HTMLInputElement>('[role="dialog"] input')!, 'Fixture title');
   await enter(host.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!, 'Fixture body');
+  await click('Preview');
   return host.querySelector<HTMLFormElement>('[role="dialog"] form')!;
 };
 
@@ -196,9 +197,36 @@ describe('P5.5C AdminPage security', () => {
       form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
-    expect(calls('fairshare_admin_broadcast')).toHaveLength(1);
+    expect(calls('fairshare_admin_broadcast_v2')).toHaveLength(1);
     await act(async () => pending.resolve(ok(2)));
     expect(host.textContent).toContain('adminBroadcastSuccess');
+  });
+  it('previews all locales and retries the exact same broadcast after an uncertain result', async () => {
+    const form = await prepareBroadcast();
+    expect(calls('fairshare_admin_broadcast_v2')).toHaveLength(0);
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Using fallback');
+    mocks.rpc.mockResolvedValueOnce({data:null,error:{code:'NETWORK'}});
+    await act(async()=>form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+    const first = calls('fairshare_admin_broadcast_v2')[0];
+    expect(first?.[1]).toMatchObject({p_source_locale:'en',p_fallback_locale:'en',p_scope:'all',p_recipient_ids:null,p_display_type:'standard',p_i18n:{en:{title:'Fixture title',description:'Fixture body'}}});
+    expect(button('Retry same request')).toBeDefined();
+    expect(host.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="close"]')?.disabled).toBe(true);
+    mocks.rpc.mockResolvedValueOnce(ok(2));
+    await click('Retry same request');
+    expect(calls('fairshare_admin_broadcast_v2')).toEqual([first,first]);
+  });
+  it('never sends an empty selected audience as an all-account broadcast', async () => {
+    await mount(); await click('adminBroadcast');
+    await enter(host.querySelector<HTMLInputElement>('[role="dialog"] input')!, 'Fixture title');
+    await enter(host.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!, 'Fixture body');
+    const select=Array.from(host.querySelectorAll<HTMLSelectElement>('[role="dialog"] select')).find(s=>Array.from(s.options).some(o=>o.value==='selected'))!;
+    await act(async()=>{select.value='selected';select.dispatchEvent(new Event('change',{bubbles:true}));});
+    expect(button('Preview').disabled).toBe(true);
+    expect(calls('fairshare_admin_broadcast_v2')).toHaveLength(0);
+    const checkbox=host.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+    await act(async()=>checkbox.click()); await click('Preview');
+    mocks.rpc.mockResolvedValueOnce(ok(1)); await click('Confirm send');
+    expect(calls('fairshare_admin_broadcast_v2')[0]?.[1]).toMatchObject({p_scope:'selected',p_recipient_ids:['actor']});
   });
   it('discards an old users response after switching to an ordinary account', async () => {
     const pending = deferred<ReturnType<typeof ok>>();
