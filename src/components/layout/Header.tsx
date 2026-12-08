@@ -68,6 +68,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const notificationBell = useRef<HTMLButtonElement>(null);
+  const notificationPanel = useRef<HTMLDivElement>(null);
   const notificationRef = useRef<HTMLDivElement>(null);
 
   const { user } = useAuthStore();
@@ -262,14 +264,21 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
     return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, []);
 
+  useEffect(() => {
+    if (isNotificationsOpen) notificationPanel.current?.focus();
+  }, [isNotificationsOpen]);
+
+  const relativeFormatter = useMemo(() => new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'short' }), [locale]);
   if (!currentBill) return null;
 
   const relativeTime = (date: string) => {
-    const seconds = Math.max(0, Math.floor((Date.now() - new Date(date).getTime()) / 1000));
-    if (seconds < 60) return `${seconds}s`;
-    if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-    if (seconds < 86400) return `${Math.floor(seconds / 86400)}d`;
-    return `${Math.floor(seconds / 86400)}d`;
+    const timestamp = Date.parse(date);
+    if (!Number.isFinite(timestamp)) return null;
+    const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+    if (seconds < 60) return relativeFormatter.format(-seconds, 'second');
+    if (seconds < 3600) return relativeFormatter.format(-Math.floor(seconds / 60), 'minute');
+    if (seconds < 86400) return relativeFormatter.format(-Math.floor(seconds / 3600), 'hour');
+    return relativeFormatter.format(-Math.floor(seconds / 86400), 'day');
   };
 
   const isDark = theme === 'dark';
@@ -440,7 +449,12 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
             </button>
 
             {/* Notification Center */}
-            <div ref={notificationRef} className="app-header__menu-anchor">
+            <div ref={notificationRef} className="app-header__menu-anchor" onKeyDown={event => {
+              if (event.key !== 'Escape' || !isNotificationsOpen) return;
+              event.stopPropagation();
+              setIsNotificationsOpen(false);
+              notificationBell.current?.focus();
+            }}>
               <button
                 type="button"
                 onClick={() => {
@@ -452,6 +466,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                 className="icon-btn relative border border-line"
                 aria-label={t('notifications', locale)}
                 title={t('notifications', locale)}
+                ref={notificationBell}
+                aria-controls={isNotificationsOpen ? "fs-notification-center" : undefined}
                 aria-expanded={isNotificationsOpen}
               >
                 <Bell className="h-4 w-4" />
@@ -464,10 +480,10 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
               </button>
 
               {isNotificationsOpen && (
-                <div className="app-header__dropdown flex flex-col p-3">
+                <div ref={notificationPanel} id="fs-notification-center" role="region" aria-labelledby="fs-notification-center-title" tabIndex={-1} className="app-header__dropdown flex flex-col p-3">
                   <div className="flex items-center justify-between border-b border-line pb-3">
                     <div className="flex items-center gap-2">
-                      <h2 className="text-sm font-semibold">{t('notifications', locale)}</h2>
+                      <h2 id="fs-notification-center-title" className="text-sm font-semibold">{t('notifications', locale)}</h2>
                       {unreadCount > 0 && (
                         <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-400">
                           {unreadCount}
@@ -588,7 +604,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                                 <FileText className="h-4 w-4" />
                               )}
                             </span>
-                            <span className="min-w-0 flex-1">
+                            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                               <h4 className="block text-xs font-semibold">
                                 {localizedText.title || 'Thông báo'}
                               </h4>

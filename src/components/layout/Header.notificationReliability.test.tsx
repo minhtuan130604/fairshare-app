@@ -288,3 +288,15 @@ it('keeps friend and shared bill navigation unchanged', async () => {
     expect(item).toBeTruthy(); await act(async () => item!.click()); expect(navigate).toHaveBeenLastCalledWith(target);
   }
 });
+
+
+it('focuses the notification center on open and restores focus to the bell on Escape', async () => {
+  await act(async () => { root!.render(<Header activePage="home" onNavigate={vi.fn()} />); await flush(); });
+  const bell = host!.querySelector<HTMLButtonElement>('[aria-label="notifications"]')!;
+  await act(async () => bell.click());
+  const center = host!.querySelector('#fs-notification-center')!;
+  expect(document.activeElement).toBe(center);
+  await act(async () => center.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(host!.querySelector('#fs-notification-center')).toBeNull();
+  expect(document.activeElement).toBe(bell);
+});
