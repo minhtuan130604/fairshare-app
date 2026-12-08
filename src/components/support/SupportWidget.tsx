@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback, type FormEvent } from 'react';
+import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react';
 import { MessageSquareText, X, Star, Send, RefreshCw, MessageCircle, ChevronDown, ChevronUp, ArrowLeft, Bug } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
+import { captureIdentitySession } from '../../lib/accountIdentity';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { useLocale, t } from '../../hooks/useLocale';
@@ -14,7 +15,7 @@ interface SupportHistoryItem {
   id: string;
   type: MessageType;
   message: string;
-  admin_reply?: string;
+  admin_reply: string | null;
   created_at: string;
 }
 
@@ -35,7 +36,10 @@ export function SupportWidget({ isOpenExternal, onCloseExternal }: SupportWidget
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedMessage, setSubmittedMessage] = useState('');
-  const [history, setHistory] = useState<SupportHistoryItem[]>([]);
+  const userId = user?.id;
+  const [history, setHistory] = useState<{ owner: string; type: MessageType; items: SupportHistoryItem[] } | null>(null);
+  const historyRequest = useRef(0);
+  const [historyRevision, setHistoryRevision] = useState(0);
 
   // Đồng bộ trạng thái mở từ props bên ngoài (nếu có)
   useEffect(() => {
@@ -56,29 +60,30 @@ export function SupportWidget({ isOpenExternal, onCloseExternal }: SupportWidget
     if (onCloseExternal) onCloseExternal();
   };
 
-  // Tải lịch sử tin nhắn & phản hồi gần nhất của user
   const loadHistory = useCallback(async () => {
-    if (!user || !supabase) return;
-
+    const client = supabase;
+    const session = captureIdentitySession();
+    if (!userId || !client || session.owner !== userId) return;
+    const request = ++historyRequest.current;
     try {
-      const { data } = await supabase
+      const { data, error } = await client
         .from('support_messages')
         .select('id, type, message, admin_reply, created_at')
-        .eq('user_id', user.id)
+        .eq('user_id', userId)
+        .eq('type', type)
         .order('created_at', { ascending: false })
         .limit(5);
-
-      if (data) setHistory(data as SupportHistoryItem[]);
+      if (!error && data && session.current() && request === historyRequest.current) {
+        setHistory({ owner: userId, type, items: data as SupportHistoryItem[] });
+      }
     } catch (err) {
-      console.error('Lỗi tải lịch sử hỗ trợ:', err);
+      console.error('Unable to load support history:', err);
     }
-  }, [user]);
+  }, [type, userId]);
 
   useEffect(() => {
-    if (isOpen) {
-      void loadHistory();
-    }
-  }, [isOpen, loadHistory]);
+    if (isOpen) void loadHistory();
+  }, [isOpen, loadHistory, historyRevision]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -102,7 +107,7 @@ export function SupportWidget({ isOpenExternal, onCloseExternal }: SupportWidget
 
       setMessage('');
       setSubmittedMessage(t('feedbackSuccess', locale) || 'Message sent successfully!');
-      void loadHistory();
+      setHistoryRevision(revision => revision + 1);
       setTimeout(() => setSubmittedMessage(''), 4500);
     } catch {
       setSubmittedMessage(t('saveError', locale) || 'Failed to send message.');
@@ -117,6 +122,14 @@ export function SupportWidget({ isOpenExternal, onCloseExternal }: SupportWidget
     ru: {eyebrow:'FAIRSHARE / МЫ РЯДОМ',title:'Помощь и поддержка',sub:'Найдите ответ или отправьте сообщение.',help:'Помощь',rate:'Оценить приложение',hand:'Нужна помощь? Пип рядом!',handSub:'Быстрые ответы и помощь по приложению.',quick:'Частые вопросы',quickSub:'Нажмите на вопрос, чтобы увидеть ответ',feedback:'ВАШ ОТЗЫВ ВАЖЕН',how:'Как вам FairShare?',feedbackSub:'Ваш отзыв помогает улучшить FairShare.',rating:'ОЦЕНИТЕ ПРИЛОЖЕНИЕ',more:'ДОПОЛНИТЕЛЬНЫЙ ОТЗЫВ',bug:'Сообщить об ошибке',send:'Отправить отзыв',msg:'Задать вопрос',questions:[['Как работает сканирование чека?','Сделайте чёткое фото. FairShare распознает позиции и цены, а вы проверите их перед добавлением.'],['Что делать, если сканирование не удалось?','Попробуйте другое фото или добавьте позиции вручную.'],['Как делятся расходы?','Назначьте участников для каждой позиции или разделите её поровну.'],['Как подтвердить перевод?','Отправитель отмечает перевод, а получатель проверяет банк и подтверждает получение.'],['Можно ли изменить полученный счёт?','Доступ зависит от прав; полученные счета могут быть только для просмотра.']]},
     zh: {eyebrow:'FAIRSHARE / 随时为您提供帮助',title:'帮助与支持',sub:'查找答案或给我们留言。',help:'获取帮助',rate:'评价应用',hand:'需要帮忙？Pip 在这里！',handSub:'快速解答，随时为您提供支持。',quick:'常见问题',quickSub:'点击问题展开答案',feedback:'您的反馈很重要',how:'FairShare 使用体验如何？',feedbackSub:'您的意见帮助 FairShare 变得更好。',rating:'评价体验',more:'更多反馈（选填）',bug:'报告问题',send:'提交反馈',msg:'发送问题',questions:[['如何扫描收据？','拍摄或上传清晰照片，检查 AI 识别的商品和价格后再添加。'],['扫描失败怎么办？','换一张照片、重试或手动输入。'],['费用如何分摊？','为商品分配成员，也可以平均分摊。'],['如何确认付款？','付款人报告转账，收款人核对银行后确认。'],['能编辑别人分享的账单吗？','取决于权限，收到的账单可能仅可查看。']]},
   }[locale] ?? undefined;
+  const historyCopy = {
+    vi: { title: 'Lịch sử yêu cầu', reply: 'Phản hồi từ bộ phận hỗ trợ', waiting: 'Chưa có phản hồi' },
+    en: { title: 'Request history', reply: 'Support reply', waiting: 'No reply yet' },
+    ru: { title: 'История обращений', reply: 'Ответ поддержки', waiting: 'Ответа пока нет' },
+    zh: { title: '请求记录', reply: '支持回复', waiting: '暂无回复' },
+  }[locale];
+  const visibleHistory = history?.owner === userId && history?.type === type ? history?.items ?? [] : [];
+  const historyDate = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' });
   const faq = SUPPORT_FAQ[locale as keyof typeof SUPPORT_FAQ] ?? SUPPORT_FAQ.vi;
   const ui = copy ?? {
     eyebrow:'FAIRSHARE',title:'Help & Support',sub:'Find answers',help:'Get help',rate:'Rate the app',hand:'Pip is here!',handSub:'We can help',quick:'Quick answers',quickSub:'Tap to expand',feedback:'YOUR FEEDBACK MATTERS',how:'How is FairShare?',feedbackSub:'Tell us what you think',rating:'RATE YOUR EXPERIENCE',more:'TELL US MORE',bug:'Report a bug',send:'Send',msg:'Send a question',questions:[] as string[][]
@@ -158,7 +171,27 @@ export function SupportWidget({ isOpenExternal, onCloseExternal }: SupportWidget
                 <button className="fs-support-cta" type="submit" disabled={isSubmitting || (type==='feedback' ? rating===0 : !message.trim())}>{isSubmitting?<RefreshCw size={17} className="animate-spin"/>:<Send size={17}/>} {type === 'support' ? ui.msg : ui.send}</button>
               </form>}
               {submittedMessage&&<p className="fs-support-notice" role="status">{submittedMessage}</p>}
-              {history.filter(item=>item.admin_reply).map(item=><div key={item.id} className="fs-support-response"><MessageCircle size={16}/><span>{item.admin_reply}</span></div>)}
+              {visibleHistory.length > 0 && (
+                <section className="fs-support-history" aria-labelledby="fs-support-history-title">
+                  <h3 id="fs-support-history-title">{historyCopy.title}</h3>
+                  <ul>
+                    {visibleHistory.map(item => (
+                      <li key={item.id} className="fs-support-history__item">
+                        {Number.isFinite(Date.parse(item.created_at)) && (
+                          <time dateTime={item.created_at}>{historyDate.format(new Date(item.created_at))}</time>
+                        )}
+                        <p>{item.message}</p>
+                        {item.admin_reply ? (
+                          <div className="fs-support-history__reply">
+                            <h4>{historyCopy.reply}</h4>
+                            <p>{item.admin_reply}</p>
+                          </div>
+                        ) : <p className="fs-support-history__waiting">{historyCopy.waiting}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
             </div>
           </section>
         </div>

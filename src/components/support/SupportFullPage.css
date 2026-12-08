@@ -47,3 +47,55 @@
  .fs-support-heading-row{gap:12px;align-items:center}
  .fs-support-heading h2{font-size:clamp(23px,6.1vw,28px);line-height:1.16;letter-spacing:-.025em}
 }
+
+.fs-support-history {
+  display: grid;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.fs-support-history h3 {
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.fs-support-history ul {
+  display: grid;
+  gap: 10px;
+}
+
+.fs-support-history__item {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.fs-support-history__item time,
+.fs-support-history__waiting {
+  color: var(--ink-3);
+  font-size: 0.75rem;
+}
+
+.fs-support-history__item p {
+  white-space: pre-wrap;
+}
+
+.fs-support-history__reply {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+
+.fs-support-history__reply h4 {
+  color: var(--accent);
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
