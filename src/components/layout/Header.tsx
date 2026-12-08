@@ -55,10 +55,10 @@ interface PaymentNotification {
 }
 
 const notificationActions: Record<'vi' | 'en' | 'ru' | 'zh', Record<NotificationType, string>> = {
-  vi: { bill_shared: 'Xem hóa đơn', friend_request: 'Xem lời mời kết bạn', support_reply: 'Xem lịch sử hỗ trợ', system_announcement: 'Đọc thông báo', transfer_reported: 'Xem hóa đơn' },
-  en: { bill_shared: 'View bill', friend_request: 'Review friend request', support_reply: 'View support history', system_announcement: 'Read announcement', transfer_reported: 'View bill' },
-  ru: { bill_shared: 'Открыть счёт', friend_request: 'Посмотреть запрос в друзья', support_reply: 'История поддержки', system_announcement: 'Читать объявление', transfer_reported: 'Открыть счёт' },
-  zh: { bill_shared: '查看账单', friend_request: '查看好友请求', support_reply: '查看支持记录', system_announcement: '阅读公告', transfer_reported: '查看账单' },
+  vi: { bill_shared: 'Xem hóa đơn', friend_request: 'Xem lời mời kết bạn', support_reply: 'Xem phản hồi', system_announcement: 'Đọc thông báo', transfer_reported: 'Xem hóa đơn' },
+  en: { bill_shared: 'View bill', friend_request: 'Review friend request', support_reply: 'View reply', system_announcement: 'Read announcement', transfer_reported: 'View bill' },
+  ru: { bill_shared: 'Открыть счёт', friend_request: 'Посмотреть запрос в друзья', support_reply: 'Посмотреть ответ', system_announcement: 'Читать объявление', transfer_reported: 'Открыть счёт' },
+  zh: { bill_shared: '查看账单', friend_request: '查看好友请求', support_reply: '查看回复', system_announcement: '阅读公告', transfer_reported: '查看账单' },
 };
 
 function normalizeString(str: string): string {
@@ -99,7 +99,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
       i18n?: Partial<Record<'vi' | 'en' | 'ru' | 'zh', { title?: string; description?: string }>>;
     };
   }) => {
-    if (notification.type === 'system_announcement') return notificationPresentation(notification as AppNotification, locale);
+    if (notification.type === 'system_announcement' || notification.type === 'support_reply') return notificationPresentation(notification as AppNotification, locale);
     const translation = notification.data?.i18n?.[locale];
     const transferReportedTitles = {
       vi: 'Báo chuyển tiền',
@@ -113,12 +113,9 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
       en: 'Bill Shared',
       zh: '账单分享',
     } as const;
-    const knownTypeTitles: Record<string, string> = {
-      bill_shared: billSharedTitles[locale],
-      system_announcement: t('notificationTitle', locale),
-      support_reply: t('notificationTitle', locale),
-      friend_request: t('notificationTitle', locale),
-    };
+    const friendRequestTitles = {
+      vi: 'Lời mời kết bạn', en: 'Friend request', ru: 'Запрос в друзья', zh: '好友请求',
+    } as const;
     const notifType = notification.type || '';
     const isBillShared =
       notifType === 'bill_shared' || notification.title === 'billSharedTitle';
@@ -132,10 +129,10 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
           : translation?.title ||
             (isTransferReported
               ? transferReportedTitles[locale]
-              : knownTypeTitles[notifType] ||
-                (notification.title && notification.title !== notifType
+              : notifType === 'friend_request' ? friendRequestTitles[locale]
+                : (notification.title && notification.title !== notifType
                   ? notification.title
-                  : t('notificationTitle', locale))),
+                  : t('notifications', locale))),
       description: translation?.description || notification.description,
     };
   };
@@ -590,13 +587,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                               markAsRead(notification.id);
                               setIsNotificationsOpen(false);
 
-                              if (notifType === 'system_announcement' && user) {
+                              if (user && (notifType === 'system_announcement' || notifType === 'support_reply')) {
                                 setNotificationDetail({ userId: user.id, id: notification.id });
-                                return;
-                              }
-
-                              if (notifType === 'support_reply') {
-                                window.dispatchEvent(new CustomEvent('open-support-widget'));
                                 return;
                               }
 

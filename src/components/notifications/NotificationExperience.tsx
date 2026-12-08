@@ -95,14 +95,14 @@ function NotificationDetail({ notification: n, onClose }: { notification: AppNot
   };
   return <dialog ref={ref} className="fs-notification-dialog" aria-labelledby="fs-notification-title" onCancel={e => { e.preventDefault(); onClose(); }}>
     <article className="fs-notification-article">
-      <div className="fs-notification-meta"><span>FAIRSHARE · {p.display === 'critical' ? copy.critical : p.display === 'important' ? copy.important : copy.announcement}</span><button type="button" className="icon-btn" onClick={onClose} aria-label={copy.close}><X size={20} /></button></div>
+      <div className="fs-notification-meta"><span>FAIRSHARE · {n.type === 'support_reply' ? copy.title : p.display === 'critical' ? copy.critical : p.display === 'important' ? copy.important : copy.announcement}</span><button type="button" className="icon-btn" onClick={onClose} aria-label={copy.close}><X size={20} /></button></div>
       {Number.isFinite(Date.parse(n.createdAt)) && <time dateTime={n.createdAt} className="text-xs text-ink-2">{new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(n.createdAt))}</time>}
       <h2 id="fs-notification-title">{p.title}</h2>
-      <div className="fs-notification-art"><img src={p.artwork} alt="" width={180} height={180} /></div>
+      {p.artwork && <div className="fs-notification-art"><img src={p.artwork} alt="" width={180} height={180} /></div>}
       <p className="fs-notification-body">{p.description}</p>
       {p.requiresAcknowledgment && <p className="text-sm text-ink-2">{copy.note}</p>}
       {error && <p role="alert" className="text-sm text-danger">{copy.error}</p>}
-      {p.requiresAcknowledgment ? <button type="button" className="btn btn-primary" disabled={pending || !!n.acknowledgedAt} onClick={() => void confirm()}>{n.acknowledgedAt ? copy.acknowledged : pending ? copy.pending : copy.ack}</button> : <button type="button" className="btn btn-primary" onClick={() => { markRead(n.id); onClose(); }}>{copy.read}</button>}
+      {p.requiresAcknowledgment ? <button type="button" className="btn btn-primary" disabled={pending || !!n.acknowledgedAt} onClick={() => void confirm()}>{n.acknowledgedAt ? copy.acknowledged : pending ? copy.pending : copy.ack}</button> : n.type !== 'support_reply' && <button type="button" className="btn btn-primary" onClick={() => { markRead(n.id); onClose(); }}>{copy.read}</button>}
       <button type="button" className="btn fs-notification-back" onClick={onClose}>{copy.back}</button>
     </article>
   </dialog>;

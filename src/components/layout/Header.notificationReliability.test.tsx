@@ -278,13 +278,39 @@ it('opens system announcements as readable content instead of navigating to work
   expect(navigate).not.toHaveBeenCalled();
 });
 
+it('opens the selected support reply with a localized title and returns to the notification list', async () => {
+  const navigate = vi.fn();
+  await act(async () => { root!.render(<Header activePage="home" onNavigate={navigate} />); await flush(); });
+  testState.notificationQueue.push(Promise.resolve({ data: [
+    { ...notificationRow('support-a'), type: 'support_reply', title: 'notificationTitle', description: 'First support answer' },
+    { ...notificationRow('support-b'), type: 'support_reply', title: 'notificationTitle', description: 'Second support answer' },
+  ], error: null }));
+  await act(async () => { (host!.querySelector('[aria-label="notifications"]') as HTMLButtonElement).click(); await flush(); });
+
+  const cards = [...host!.querySelectorAll<HTMLButtonElement>('.app-header__notification-card')];
+  expect(cards).toHaveLength(2);
+  expect(cards[0].textContent).toContain('Support replied to your message');
+  expect(cards[0].textContent).not.toContain('notificationTitle');
+  await act(async () => cards.find(card => card.textContent?.includes('Second support answer'))!.click());
+  const dialog = host!.querySelector('dialog[open]')!;
+  expect(dialog.querySelector('h2')?.textContent).toBe('Support replied to your message');
+  expect(dialog.textContent).toContain('Second support answer');
+  expect(dialog.textContent).not.toContain('First support answer');
+  expect(navigate).not.toHaveBeenCalled();
+
+  const back = [...dialog.querySelectorAll('button')].find(button => button.textContent === 'Back to notifications')!;
+  await act(async () => back.click());
+  expect(host!.querySelector('dialog[open]')).toBeNull();
+  expect(document.activeElement).toBe(host!.querySelector('#fs-notification-center'));
+});
+
 it('keeps friend and shared bill navigation unchanged', async () => {
   const navigate = vi.fn();
   await act(async () => { root!.render(<Header activePage="home" onNavigate={navigate} />); await flush(); });
   for (const [type, target] of [['friend_request', 'groups'], ['bill_shared', 'workspace']] as const) {
     testState.notificationQueue.push(Promise.resolve({ data: [{ ...notificationRow(type), type, data: { billId: 'bill-1' } }], error: null }));
     await act(async () => { (host!.querySelector('[aria-label="notifications"]') as HTMLButtonElement).click(); await flush(); });
-    const item = [...host!.querySelectorAll('button')].find(b => b.textContent?.includes(type));
+    const item = host!.querySelector<HTMLButtonElement>('.app-header__notification-card');
     expect(item).toBeTruthy(); await act(async () => item!.click()); expect(navigate).toHaveBeenLastCalledWith(target);
   }
 });

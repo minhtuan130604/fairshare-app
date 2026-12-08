@@ -232,7 +232,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       // 3. Phản hồi hỗ trợ từ Admin
       const { data: supportRows, error: supportError } = await bounded(supabase
         .from('support_messages')
-        .select('id, message, admin_reply, replied_at, created_at')
+        .select('id, admin_reply, replied_at, created_at')
         .eq('user_id', user.id)
         .not('admin_reply', 'is', null)
         .order('replied_at', { ascending: false })
@@ -308,9 +308,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
           id: notificationId,
           type: 'support_reply',
           title: 'Phản hồi từ Quản trị viên',
-          description: row.admin_reply
-            ? `Admin đã trả lời: "${row.admin_reply}"`
-            : 'Admin đã phản hồi tin nhắn hỗ trợ của bạn.',
+          description: row.admin_reply ?? '',
           createdAt: row.replied_at || row.created_at || new Date().toISOString(),
           isRead: readIds.has(notificationId),
           data: { messageId: row.id },

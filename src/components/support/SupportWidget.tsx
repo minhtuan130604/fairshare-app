@@ -44,13 +44,6 @@ export function SupportWidget({ isOpenExternal, onCloseExternal }: SupportWidget
     }
   }, [isOpenExternal]);
 
-  // Lắng nghe sự kiện click từ chuông thông báo Header để tự mở widget
-  useEffect(() => {
-    const handleOpenFromEvent = () => setIsOpen(true);
-    window.addEventListener('open-support-widget', handleOpenFromEvent);
-    return () => window.removeEventListener('open-support-widget', handleOpenFromEvent);
-  }, []);
-
   useEffect(() => {
     if (!isOpen) return;
     const onEscape = (event: KeyboardEvent) => {if(event.key === 'Escape') {setIsOpen(false);onCloseExternal?.();}};
