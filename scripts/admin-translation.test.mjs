@@ -1,0 +1,24 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createTranslationHandler, validateRequest, validateDrafts } from '../supabase/functions/admin-translate-notification/handler.ts';
+import { makeTranslator } from '../supabase/functions/admin-translate-notification/provider.ts';
+const source = {sourceLocale:'vi',targetLocales:['en'],source:{title:'Thông báo',description:'Bảo trì lúc 10:00'}};
+const drafts = {en:{title:'Notice',description:'Maintenance at 10:00'}};
+const uid='25900000-0000-4000-8000-000000000001';
+function req(body=source,token='jwt',method='POST',contentType='application/json') {
+ return new Request('https://local.invalid/translate',{method,headers:{...(token?{authorization:`Bearer ${token}`} : {}),'content-type':contentType},...(method==='POST'?{body:JSON.stringify(body)}:{})});
+}
+const deps = {authenticate:async()=>uid,reserve:async()=> 'allowed',translate:async()=>drafts};
+test('valid draft and no caching',async()=>{const r=await createTranslationHandler(deps)(req());assert.equal(r.status,200);assert.deepEqual(await r.json(),{drafts});assert.equal(r.headers.get('cache-control'),'no-store');});
+for(const [name,overrides,request,status] of [
+ ['no token',{},req(source,''),401],['invalid token',{authenticate:async()=>null},req(),401],['auth outage',{authenticate:async()=>{throw Error('secret')}},req(),503],
+ ['ordinary user',{reserve:async()=> 'forbidden'},req(),403],['quota',{reserve:async()=> 'rate_limited'},req(),429],['bad quota response',{reserve:async()=>true},req(),503],['quota outage',{reserve:async()=>{throw Error('secret')}},req(),503],
+ ['duplicate locale',{},req({...source,targetLocales:['en','en']}),400],['same locale',{},req({...source,targetLocales:['vi']}),400],['unsupported locale',{},req({...source,targetLocales:['fr']}),400],['extra property',{},req({...source,send:true}),400],['empty title',{},req({...source,source:{title:' ',description:'a'}}),400],['long title',{},req({...source,source:{title:'a'.repeat(201),description:'a'}}),400],['oversized body',{},req({...source,source:{title:'a',description:'a'.repeat(40000)}}),413],['wrong content type',{},req(source,'jwt','POST','text/plain'),415],['GET',{},req(source,'jwt','GET'),405],
+]) test(name,async()=>{let calls=0;const r=await createTranslationHandler({...deps,...overrides,translate:async()=>{calls++;return drafts}})(request);assert.equal(r.status,status);assert.equal(calls,0);assert.ok(!(await r.text()).includes('secret'));});
+test('preflight does not authenticate',async()=>{const r=await createTranslationHandler({authenticate:async()=>{throw Error()},reserve:async()=>{throw Error()},translate:async()=>{throw Error()}})(req(source,'','OPTIONS'));assert.equal(r.status,204);});
+test('unicode and invalid PostgreSQL characters',()=>{assert.ok(validateRequest({...source,source:{title:'😀'.repeat(200),description:'a'}}));assert.equal(validateRequest({...source,source:{title:'\ud800',description:'a'}}),null);assert.equal(validateRequest({...source,source:{title:'a\0',description:'a'}}),null);});
+test('all three targets and strict output',()=>{const targets=['en','ru','zh'];assert.ok(validateDrafts({en:drafts.en,ru:drafts.en,zh:drafts.en},targets));assert.equal(validateDrafts(drafts,targets),null);assert.equal(validateDrafts({...drafts,vi:drafts.en},['en']),null);assert.equal(validateDrafts({en:{...drafts.en,extra:true}},['en']),null);});
+test('invalid provider output never returned',async()=>{const r=await createTranslationHandler({...deps,translate:async()=>({en:{title:'',description:'bad'}})})(req());assert.equal(r.status,422);});
+const envelope=(content=JSON.stringify(drafts),finish_reason='stop')=>({choices:[{finish_reason,message:{content}}]});
+test('Groq request fixed endpoint and isolated source',async()=>{const translate=makeTranslator('secret','configured-model',async(url,init)=>{assert.equal(url,'https://api.groq.com/openai/v1/chat/completions');assert.equal(init.redirect,'error');const b=JSON.parse(init.body);assert.equal(b.model,'configured-model');assert.equal(b.messages[0].role,'system');assert.deepEqual(JSON.parse(b.messages[1].content),source);return Response.json(envelope());});assert.deepEqual(await translate(source),drafts);});
+for(const [name,fetcher,expected] of [['rate limit',async()=>new Response('',{status:429}),429],['provider outage',async()=>new Response('',{status:500}),503],['truncation',async()=>Response.json(envelope('{}','length')),422],['invalid json',async()=>Response.json(envelope('not json')),422],['large response',async()=>new Response('x'.repeat(300000)),422],['network error',async()=>{throw Error('secret')},503]]) test(name,async()=>{const r=await createTranslationHandler({...deps,translate:makeTranslator('secret','model',fetcher)})(req());assert.equal(r.status,expected);assert.ok(!(await r.text()).includes('secret'));});
