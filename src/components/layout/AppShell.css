@@ -620,3 +620,44 @@
   .app-shell .support-widget .support-launcher { display: none; }
   .app-shell .support-widget .support-panel { right: 16px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); width: min(24rem, calc(100vw - 32px)); max-height: calc(100dvh - 100px - env(safe-area-inset-bottom, 0px)); overflow-y: auto; overscroll-behavior: contain; }
 }
+
+.app-header__dropdown .app-header__notifications-back {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  .app-header__dropdown.app-header__notifications {
+    inset: 0 0 calc(67px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    max-height: none;
+    padding: max(24px, env(safe-area-inset-top, 0px)) 24px 12px;
+    border: 0;
+    border-radius: 0;
+    background: var(--canvas);
+    box-shadow: none;
+  }
+
+  .app-header__notifications #fs-notification-center-title {
+    font-size: 1.5rem;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+
+  .app-header__dropdown .app-header__notifications-back {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    flex: none;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+
+  .app-header__notifications-feed {
+    flex: 1;
+    max-height: none;
+    overscroll-behavior: contain;
+    padding-right: 0;
+  }
+}

@@ -480,9 +480,20 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
               </button>
 
               {isNotificationsOpen && (
-                <div ref={notificationPanel} id="fs-notification-center" role="region" aria-labelledby="fs-notification-center-title" tabIndex={-1} className="app-header__dropdown flex flex-col p-3">
+                <div ref={notificationPanel} id="fs-notification-center" role="region" aria-labelledby="fs-notification-center-title" tabIndex={-1} className="app-header__dropdown app-header__notifications flex flex-col p-3">
                   <div className="flex items-center justify-between border-b border-line pb-3">
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="app-header__notifications-back"
+                        aria-label={t('close', locale)}
+                        onClick={() => {
+                          setIsNotificationsOpen(false);
+                          notificationBell.current?.focus();
+                        }}
+                      >
+                        <ArrowLeft size={18} aria-hidden="true" />
+                      </button>
                       <h2 id="fs-notification-center-title" className="text-sm font-semibold">{t('notifications', locale)}</h2>
                       {unreadCount > 0 && (
                         <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-400">
@@ -501,7 +512,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                     )}
                   </div>
                   
-                  <div className="max-h-84 space-y-1.5 overflow-y-auto pr-1 pt-2">
+                  <div className="app-header__notifications-feed max-h-84 space-y-1.5 overflow-y-auto pr-1 pt-2">
                     {/* Danh sách thông báo Báo chuyển tiền cần xác nhận (Từ pendingPaymentNotifications) */}
                     {pendingPaymentNotifications.map((item) => (
                       <button
