@@ -634,6 +634,7 @@
   .app-shell .support-widget .support-panel { right: 16px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); width: min(24rem, calc(100vw - 32px)); max-height: calc(100dvh - 100px - env(safe-area-inset-bottom, 0px)); overflow-y: auto; overscroll-behavior: contain; }
 }
 
+.app-header__notification-date-heading,
 .app-header__notification-action,
 .app-header__notifications-context,
 .app-header__dropdown .app-header__notifications-back {
@@ -678,6 +679,15 @@
     border-radius: 16px;
     background: var(--accent-soft);
     overflow-wrap: anywhere;
+  }
+
+  .app-header__notification-date-heading {
+    display: block;
+    padding: 8px 0 2px;
+    color: var(--ink-2);
+    font-size: 0.6875rem;
+    font-weight: 700;
+    text-transform: uppercase;
   }
 
   .app-header__notification-card {

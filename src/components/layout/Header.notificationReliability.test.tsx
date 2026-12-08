@@ -326,3 +326,20 @@ it('focuses the notification center on open and restores focus to the bell on Es
   expect(host!.querySelector('#fs-notification-center')).toBeNull();
   expect(document.activeElement).toBe(bell);
 });
+
+
+it('labels today and earlier notifications by the local calendar day', async () => {
+  vi.setSystemTime(new Date(2026, 11, 9, 0, 5));
+  await act(async () => { root!.render(<Header activePage="home" onNavigate={vi.fn()} />); await flush(); });
+  testState.notificationQueue.push(Promise.resolve({ data: [
+    { ...notificationRow('today'), created_at: new Date(2026, 11, 9, 0, 1).toISOString() },
+    { ...notificationRow('yesterday'), created_at: new Date(2026, 11, 8, 23, 59).toISOString() },
+    { ...notificationRow('older'), created_at: new Date(2026, 11, 7, 23, 59).toISOString() },
+  ], error: null }));
+  await act(async () => { host!.querySelector<HTMLButtonElement>('[aria-label="notifications"]')!.click(); await flush(); });
+
+  const headings = [...host!.querySelectorAll('.app-header__notification-date-heading')];
+  expect(headings.map(heading => heading.textContent)).toEqual(['Today · Dec 9', 'Previously']);
+  expect(headings[0].nextElementSibling?.textContent).toContain('today');
+  expect(headings[1].nextElementSibling?.textContent).toContain('yesterday');
+});

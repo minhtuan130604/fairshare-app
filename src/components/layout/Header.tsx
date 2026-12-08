@@ -3,7 +3,7 @@ import { notificationPresentation } from '../../lib/notificationPresentation';
 import type { AppNotification, NotificationType } from '../../store/useNotificationStore';
 import { useShallow } from 'zustand/react/shallow';
 import { PipEmptyArtwork } from '../mascot/PipEmptyArtwork';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { 
   Moon, 
   Sun, 
@@ -60,6 +60,13 @@ const notificationActions: Record<'vi' | 'en' | 'ru' | 'zh', Record<Notification
   ru: { bill_shared: 'Открыть счёт', friend_request: 'Посмотреть запрос в друзья', support_reply: 'Посмотреть ответ', system_announcement: 'Читать объявление', transfer_reported: 'Открыть счёт' },
   zh: { bill_shared: '查看账单', friend_request: '查看好友请求', support_reply: '查看回复', system_announcement: '阅读公告', transfer_reported: '查看账单' },
 };
+
+const notificationDates = {
+  vi: { today: 'Hôm nay', previous: 'Trước đó' },
+  en: { today: 'Today', previous: 'Previously' },
+  ru: { today: 'Сегодня', previous: 'Ранее' },
+  zh: { today: '今天', previous: '较早' },
+} as const;
 
 function normalizeString(str: string): string {
   return (str || '')
@@ -140,6 +147,11 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
   const notificationRows = useNotificationStore((state) => state.notifications);
   const notificationOwner = useNotificationStore((state) => state.ownerId);
   const notifications = notificationOwner === user?.id ? notificationRows : [];
+  const today = new Date();
+  const todayKey = today.toDateString();
+  const dateLabels = notificationDates[locale];
+  const todayLabel = `${dateLabels.today} · ${new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }).format(today)}`;
+  const isToday = (notification: AppNotification) => new Date(notification.createdAt).toDateString() === todayKey;
   useEffect(() => { setNotificationDetail(null); setIsNotificationsOpen(false); }, [user?.id]);
   const fetchNotifications = useNotificationStore((state) => state.fetchNotifications);
   const scheduleNotificationRefresh = useNotificationStore((state) => state.scheduleNotificationRefresh);
@@ -575,83 +587,91 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                         <p className="mt-2 text-xs">{t('noNotifications', locale)}</p>
                       </div>
                     ) : (
-                      notifications.map((notification) => {
+                      notifications.map((notification, index) => {
                         const notifType = notification.type as string;
 
                         const localizedText = getLocalizedNotificationText(notification);
+                        const currentIsToday = isToday(notification);
+                        const showDateHeading = index === 0 || currentIsToday !== isToday(notifications[index - 1]);
                         return (
-                          <button
-                            key={notification.id}
-                            type="button"
-                            onClick={() => {
-                              markAsRead(notification.id);
-                              setIsNotificationsOpen(false);
+                          <Fragment key={notification.id}>
+                            {showDateHeading && (
+                              <h3 className="app-header__notification-date-heading">
+                                {currentIsToday ? todayLabel : dateLabels.previous}
+                              </h3>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                markAsRead(notification.id);
+                                setIsNotificationsOpen(false);
 
-                              if (user && (notifType === 'system_announcement' || notifType === 'support_reply')) {
-                                setNotificationDetail({ userId: user.id, id: notification.id });
-                                return;
-                              }
+                                if (user && (notifType === 'system_announcement' || notifType === 'support_reply')) {
+                                  setNotificationDetail({ userId: user.id, id: notification.id });
+                                  return;
+                                }
 
-                              const targetBillId = notification.data?.billId || notification.data?.shareId || (notification as any).bill_id;
-                              if (targetBillId) {
-                                loadBillFromHistory(targetBillId);
-                              }
+                                const targetBillId = notification.data?.billId || notification.data?.shareId || (notification as any).bill_id;
+                                if (targetBillId) {
+                                  loadBillFromHistory(targetBillId);
+                                }
 
-                              onNavigate(notifType === 'friend_request' ? 'groups' : 'workspace');
-                            }}
-                            data-unread={!notification.isRead}
-                            className={`app-header__notification-card flex w-full items-start gap-3 rounded-xl p-3 text-left transition cursor-pointer ${
-                              notification.isRead
-                                ? 'bg-surface-2 text-ink-2 hover:bg-surface'
-                                : 'bg-accent-soft text-ink hover:bg-surface-2'
-                            }`}
-                          >
-                            <span
-                              className={`app-header__notification-icon mt-0.5 rounded-lg p-2 shrink-0 ${
-                                notifType === 'system_announcement'
-                                  ? 'bg-surface-2 text-accent'
-                                  : notifType === 'support_reply'
-                                  ? 'bg-confirmed-background text-success'
-                                  : notifType === 'friend_request'
-                                  ? 'bg-reported-background text-accent'
-                                  : notifType === 'transfer_reported'
-                                  ? 'bg-pending-background text-pending-text'
-                                  : 'bg-accent-soft text-accent'
+                                onNavigate(notifType === 'friend_request' ? 'groups' : 'workspace');
+                              }}
+                              data-unread={!notification.isRead}
+                              className={`app-header__notification-card flex w-full items-start gap-3 rounded-xl p-3 text-left transition cursor-pointer ${
+                                notification.isRead
+                                  ? 'bg-surface-2 text-ink-2 hover:bg-surface'
+                                  : 'bg-accent-soft text-ink hover:bg-surface-2'
                               }`}
                             >
-                              {notifType === 'system_announcement' ? (
-                                <Megaphone className="h-4 w-4" />
-                              ) : notifType === 'support_reply' ? (
-                                <MessageSquareText className="h-4 w-4" />
-                              ) : notifType === 'friend_request' ? (
-                                <UserRound className="h-4 w-4" />
-                              ) : notifType === 'transfer_reported' ? (
-                                <DollarSign className="h-4 w-4" />
-                              ) : (
-                                <FileText className="h-4 w-4" />
-                              )}
-                            </span>
-                            <span className="app-header__notification-content min-w-0 flex-1 [overflow-wrap:anywhere]">
-                              <span className="app-header__notification-title block text-xs font-semibold">
-                                {localizedText.title || t('notifications', locale)}
+                              <span
+                                className={`app-header__notification-icon mt-0.5 rounded-lg p-2 shrink-0 ${
+                                  notifType === 'system_announcement'
+                                    ? 'bg-surface-2 text-accent'
+                                    : notifType === 'support_reply'
+                                    ? 'bg-confirmed-background text-success'
+                                    : notifType === 'friend_request'
+                                    ? 'bg-reported-background text-accent'
+                                    : notifType === 'transfer_reported'
+                                    ? 'bg-pending-background text-pending-text'
+                                    : 'bg-accent-soft text-accent'
+                                }`}
+                              >
+                                {notifType === 'system_announcement' ? (
+                                  <Megaphone className="h-4 w-4" />
+                                ) : notifType === 'support_reply' ? (
+                                  <MessageSquareText className="h-4 w-4" />
+                                ) : notifType === 'friend_request' ? (
+                                  <UserRound className="h-4 w-4" />
+                                ) : notifType === 'transfer_reported' ? (
+                                  <DollarSign className="h-4 w-4" />
+                                ) : (
+                                  <FileText className="h-4 w-4" />
+                                )}
                               </span>
-                              <span className="app-header__notification-description mt-1 block text-xs leading-5 text-ink-2">
-                                {localizedText.description}
-                              </span>
-                              <span className="app-header__notification-time mt-1 block text-[10px] text-ink-3 font-mono">
-                                {relativeTime(notification.createdAt)}
-                              </span>
-                              {notificationActions[locale][notification.type] && (
-                                <span className="app-header__notification-action">
-                                  {notificationActions[locale][notification.type]}
-                                  <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                              <span className="app-header__notification-content min-w-0 flex-1 [overflow-wrap:anywhere]">
+                                <span className="app-header__notification-title block text-xs font-semibold">
+                                  {localizedText.title || t('notifications', locale)}
                                 </span>
+                                <span className="app-header__notification-description mt-1 block text-xs leading-5 text-ink-2">
+                                  {localizedText.description}
+                                </span>
+                                <span className="app-header__notification-time mt-1 block text-[10px] text-ink-3 font-mono">
+                                  {relativeTime(notification.createdAt)}
+                                </span>
+                                {notificationActions[locale][notification.type] && (
+                                  <span className="app-header__notification-action">
+                                    {notificationActions[locale][notification.type]}
+                                    <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                  </span>
+                                )}
+                              </span>
+                              {!notification.isRead && (
+                                <span className="app-header__notification-dot mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />
                               )}
-                            </span>
-                            {!notification.isRead && (
-                              <span className="app-header__notification-dot mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />
-                            )}
-                          </button>
+                            </button>
+                          </Fragment>
                         );
                       })
                     )}
