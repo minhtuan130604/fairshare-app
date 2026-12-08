@@ -291,6 +291,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
   const isTimelineBill = currentBill.mode === 'TIMELINE';
   const copy = {
     vi: { 
+      sharedActivity: 'Hoạt động chia sẻ',
+      sharedActivityDetail: 'Hóa đơn được chia sẻ, lời mời kết bạn, phản hồi hỗ trợ và thông báo.',
       workspace: 'Workspace', 
       history: 'Lịch sử', 
       groups: 'Bạn bè', 
@@ -304,6 +306,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
       tapToOpenBill: '👉 Nhấn để mở hóa đơn và xác nhận',
     },
     en: { 
+      sharedActivity: 'Your shared activity',
+      sharedActivityDetail: 'Shared bills, friend requests, support replies and announcements.',
       workspace: 'Workspace', 
       history: 'History', 
       groups: 'Groups', 
@@ -317,6 +321,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
       tapToOpenBill: '👉 Tap to open bill and confirm',
     },
     ru: { 
+      sharedActivity: 'Совместная активность',
+      sharedActivityDetail: 'Общие счета, запросы в друзья, ответы поддержки и объявления.',
       workspace: 'Рабочее пространство', 
       history: 'История', 
       groups: 'Группы', 
@@ -330,6 +336,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
       tapToOpenBill: '👉 Нажмите, чтобы открыть счёт и подтвердить',
     },
     zh: { 
+      sharedActivity: '共享活动',
+      sharedActivityDetail: '共享账单、好友请求、支持回复和公告。',
       workspace: '工作区', 
       history: '历史记录', 
       groups: '群组', 
@@ -512,6 +520,13 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                     )}
                   </div>
                   
+                  <div className="app-header__notifications-context">
+                    <Bell size={22} className="shrink-0 text-accent" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold">{copy.sharedActivity}</p>
+                      <p className="text-xs text-ink-3">{copy.sharedActivityDetail}</p>
+                    </div>
+                  </div>
                   <div className="app-header__notifications-feed max-h-84 space-y-1.5 overflow-y-auto pr-1 pt-2">
                     {/* Danh sách thông báo Báo chuyển tiền cần xác nhận (Từ pendingPaymentNotifications) */}
                     {pendingPaymentNotifications.map((item) => (
@@ -584,7 +599,8 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
 
                               onNavigate(notifType === 'friend_request' ? 'groups' : 'workspace');
                             }}
-                            className={`flex w-full items-start gap-3 rounded-xl p-3 text-left transition cursor-pointer ${
+                            data-unread={!notification.isRead}
+                            className={`app-header__notification-card flex w-full items-start gap-3 rounded-xl p-3 text-left transition cursor-pointer ${
                               notification.isRead
                                 ? 'bg-surface-2 text-ink-2 hover:bg-surface'
                                 : 'bg-accent-soft text-ink hover:bg-surface-2'
