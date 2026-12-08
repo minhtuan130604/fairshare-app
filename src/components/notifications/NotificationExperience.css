@@ -6,6 +6,30 @@
 .fs-notice--important, .fs-notice--critical { background: var(--fs-pending-background, #fff7e6); border-color: var(--fs-pending-text, #f3d28c); }
 .fs-notice--toast { position: fixed; top: 86px; right: 24px; width: min(390px, calc(100vw - 48px)); margin: 0; z-index: 45; box-shadow: 0 12px 30px #0002; }
 .fs-notification-dialog { width: min(850px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); padding: 0; margin: auto; border: 1px solid var(--line, #dfe6ef); border-radius: 18px; background: var(--surface, white); color: var(--ink, #14223b); overflow: auto; }
+.fs-notification-dialog--reply { width: min(560px, calc(100vw - 32px)); }
+.fs-notification-heading { display: grid; gap: 6px; min-width: 0; }
+.fs-notification-timestamp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--ink-2);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+.fs-notification-timestamp__separator {
+  width: 3px;
+  height: 3px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+.fs-notification-dialog--reply .fs-notification-article { gap: 12px; }
+.fs-notification-dialog--reply .fs-notification-meta { min-height: 44px; margin-block: -6px -4px; }
+.fs-notification-dialog--reply .fs-notification-body {
+  padding: 12px 0;
+  border-block: 1px solid var(--line);
+}
 .fs-notification-dialog::backdrop { background: #0008; }
 .fs-notification-article { display: flex; flex-direction: column; gap: 14px; padding: 20px; overflow-wrap: anywhere; }
 .fs-notification-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--accent, #155eef); font-size: 11px; }

@@ -93,11 +93,21 @@ function NotificationDetail({ notification: n, onClose }: { notification: AppNot
     catch { if (mounted.current) setError(true); }
     finally { busy.current = false; if (mounted.current) setPending(false); }
   };
-  return <dialog ref={ref} className="fs-notification-dialog" aria-labelledby="fs-notification-title" onCancel={e => { e.preventDefault(); onClose(); }}>
+  const sentAt = new Date(n.createdAt);
+  const hasSentAt = Number.isFinite(sentAt.getTime());
+  return <dialog ref={ref} className={n.type === 'support_reply' ? 'fs-notification-dialog fs-notification-dialog--reply' : 'fs-notification-dialog'} aria-labelledby="fs-notification-title" onCancel={e => { e.preventDefault(); onClose(); }}>
     <article className="fs-notification-article">
       <div className="fs-notification-meta"><span>FAIRSHARE · {n.type === 'support_reply' ? copy.title : p.display === 'critical' ? copy.critical : p.display === 'important' ? copy.important : copy.announcement}</span><button type="button" className="icon-btn" onClick={onClose} aria-label={copy.close}><X size={20} /></button></div>
-      {Number.isFinite(Date.parse(n.createdAt)) && <time dateTime={n.createdAt} className="text-xs text-ink-2">{new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(n.createdAt))}</time>}
-      <h2 id="fs-notification-title">{p.title}</h2>
+      <header className="fs-notification-heading">
+        <h2 id="fs-notification-title">{p.title}</h2>
+        {hasSentAt && (
+          <time dateTime={n.createdAt} className="fs-notification-timestamp">
+            <span>{new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(sentAt)}</span>
+            <span className="fs-notification-timestamp__separator" aria-hidden="true" />
+            <span>{new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(sentAt)}</span>
+          </time>
+        )}
+      </header>
       {p.artwork && <div className="fs-notification-art"><img src={p.artwork} alt="" width={180} height={180} /></div>}
       <p className="fs-notification-body">{p.description}</p>
       {p.requiresAcknowledgment && <p className="text-sm text-ink-2">{copy.note}</p>}

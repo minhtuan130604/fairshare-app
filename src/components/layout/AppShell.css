@@ -684,9 +684,6 @@
     position: relative;
     border: 1px solid var(--line);
     background: var(--surface);
-  }
-
-  .app-header__notification-card {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     column-gap: 10px;
@@ -746,6 +743,7 @@
     flex: 1;
     max-height: none;
     overscroll-behavior: contain;
-    padding-right: 0;
+    scrollbar-width: thin;
+    padding-inline-end: 4px;
   }
 }
