@@ -1,5 +1,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { AdminAccountDetails, roleForRow } from '../components/admin/AdminAccountDetails';
+import { createAdminExpansionService, type Role } from '../lib/adminExpansionService';
 import { AdminActivityPanel } from '../components/admin/AdminActivityPanel';
 import { FairShareBrandMark } from '../components/ui/FairShareBrandMark';
 import { useAdminAuth } from '../hooks/useAdminAuth';
@@ -20,7 +22,6 @@ import {
   AlertTriangle,
   LogOut,
   Trash2,
-  UserPlus,
   Search,
   Calendar,
   Megaphone,
@@ -33,7 +34,7 @@ import { useAuthStore } from '../store/useAuthStore';
 import { useLocale, t } from '../hooks/useLocale';
 
 type AdminTab = 'overview' | 'users' | 'analytics' | 'inbox' | 'audit' | 'health';
-type AuditActionFilter = 'all' | 'broadcast_sent' | 'support_replied' | 'user_deleted';
+type AuditActionFilter = 'all' | 'broadcast_sent' | 'support_replied' | 'user_deleted' | 'admin_granted' | 'admin_revoked' | 'support_triaged';
 type MessageTypeFilter = 'all' | 'support' | 'bug' | 'feedback';
 type MessageStatusFilter = 'all' | 'pending' | 'resolved';
 
@@ -70,6 +71,8 @@ function AuthorizedAdminPage() {
   const [adminReadStatus, setAdminReadStatus] = useState<'not_checked' | 'checking' | 'success' | 'partial_failure' | 'failed'>('not_checked');
 
   // Tab 1: Quản lý Users
+  const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
+  const [roleRefreshRequired, setRoleRefreshRequired] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [userRole, setUserRole] = useState('all');
   const [userActivity, setUserActivity] = useState('all');
@@ -100,11 +103,11 @@ function AuthorizedAdminPage() {
     zh: { authorization: '管理员权限', authorized: '已授权', adminRequest: '管理员数据请求', auditRpc: 'Audit RPC', statusNotChecked: '尚未检查', statusChecking: '检查中', statusSuccess: '成功', statusPartial: '部分失败', statusFailed: '失败', available: '可用', unavailable: '不可用', failed: '失败', latency: '应用请求耗时', lastAdmin: '最近一次成功刷新管理员数据', lastAudit: '最近一次成功审计刷新', auditNotChecked: '尚未检查审计。' },
   })[locale];
   const auditActionLabel = (action: string) => ({
-    vi: { broadcast_sent: 'Đã gửi broadcast', support_replied: 'Đã trả lời hỗ trợ', user_deleted: 'Đã xóa người dùng' },
-    en: { broadcast_sent: 'Broadcast sent', support_replied: 'Support replied', user_deleted: 'User deleted' },
-    ru: { broadcast_sent: 'Рассылка отправлена', support_replied: 'Ответ поддержки', user_deleted: 'Пользователь удалён' },
-    zh: { broadcast_sent: '已发送公告', support_replied: '已回复支持请求', user_deleted: '已删除用户' },
-  }[locale][action as 'broadcast_sent' | 'support_replied' | 'user_deleted'] ?? auditLabels.unknownAction);
+    vi: { broadcast_sent: 'Đã gửi broadcast', support_replied: 'Đã trả lời hỗ trợ', user_deleted: 'Đã xóa người dùng', admin_granted:'Đã cấp quyền Admin',admin_revoked:'Đã thu hồi quyền Admin',support_triaged:'Đã phân loại hỗ trợ' },
+    en: { broadcast_sent: 'Broadcast sent', support_replied: 'Support replied', user_deleted: 'User deleted',admin_granted:'Admin granted',admin_revoked:'Admin revoked',support_triaged:'Support triaged' },
+    ru: { broadcast_sent: 'Рассылка отправлена', support_replied: 'Ответ поддержки', user_deleted: 'Пользователь удалён',admin_granted:'Права выданы',admin_revoked:'Права отозваны',support_triaged:'Заявка классифицирована' },
+    zh: { broadcast_sent: '已发送公告', support_replied: '已回复支持请求', user_deleted: '已删除用户',admin_granted:'已授予管理员权限',admin_revoked:'已撤销管理员权限',support_triaged:'已分类支持请求' },
+  }[locale][action as Exclude<AuditActionFilter,'all'>] ?? auditLabels.unknownAction);
   const filteredAuditEvents = useMemo(() => {
     const query = auditSearch.trim().toLowerCase();
     return auditEvents.filter((event) => (auditAction === 'all' || event.action === auditAction) && (!query || `${event.actor_id ?? ''} ${event.target_id ?? ''}`.toLowerCase().includes(query))).sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
@@ -185,6 +188,7 @@ function AuthorizedAdminPage() {
       const overview = await readAdminOverview(supabase, current, stats.pendingMessages);
       if (!current() || !overview) return;
       setUsersList(overview.users);
+      setRoleRefreshRequired(false);
       setMessages(overview.messages);
       setStats(overview.stats);
       setAdminDataLatencyMs(Math.round(performance.now() - started));
@@ -208,9 +212,33 @@ function AuthorizedAdminPage() {
     void fetchAllAdminData();
   }, []);
 
+  const actorRow = usersList.find(row => row.id === user?.id);
+  const canManageRoles = !roleRefreshRequired && actorRow != null && roleForRow(actorRow) === 'super_admin';
+  const account = usersList.find(row => row.id === selectedAccount);
+  const changeAccountRole = async (target: AdminUserRow, expected: Role, next: Role) => {
+    if (!supabase || !canManageRoles || target.id === user?.id || roleForRow(target) !== expected || expected === next) return;
+    if (!usersList.some(row => row.id === target.id && roleForRow(row) === expected)) return;
+    const valid = begin();
+    if (!valid) return;
+    const token = useAuthStore.getState().session?.access_token;
+    const current = () => valid() && useAuthStore.getState().session?.access_token === token;
+    setRoleRefreshRequired(true);
+    let changed = false;
+    try {
+      await createAdminExpansionService(supabase, current).setRole(target.id, expected, next);
+      if (!current()) return;
+      setUsersList(previous => previous.map(row => row.id === target.id ? { ...row, role: next, is_admin: next === 'admin' } : row));
+      changed = true;
+      void refreshAudit();
+    } catch {
+      if (current()) setActionError(({vi:'Không xác nhận được thay đổi quyền. Làm mới danh sách trước khi thử lại.',en:'Role change not confirmed. Refresh accounts before retrying.',ru:'Изменение роли не подтверждено. Обновите список перед повтором.',zh:'角色变更未确认，请刷新账号列表后重试。'})[locale]);
+    } finally { finish(valid); }
+    if (changed && current()) await fetchAllAdminData();
+  };
+
   const handleDeleteUser = async (targetUser: AdminUserRow) => {
     if (!supabase) return;
-    if (targetUser.is_admin || targetUser.id === user?.id) {
+    if (roleForRow(targetUser) !== 'user' || targetUser.id === user?.id || roleRefreshRequired) {
       alert('Không thể xóa tài khoản Admin đang đăng nhập!');
       return;
     }
@@ -381,24 +409,12 @@ function AuthorizedAdminPage() {
         {activeTab === 'overview' && <section className="space-y-4"><div className="grid grid-cols-2 xl:grid-cols-4 gap-3">{overviewLabels.map((label,i) => <div key={label} className="rounded-2xl border border-line bg-surface p-4"><p className="text-xs text-ink-3">{label}</p><p className="mt-2 text-2xl font-bold text-ink-1">{adminReadStatus === 'success' ? overviewValues[i].toLocaleString(locale) : '—'}</p></div>)}</div><div className="grid sm:grid-cols-2 gap-3">{(['VND','RUB'] as const).map(currency => <div key={currency} className="rounded-2xl border border-line bg-surface p-4"><p className="text-xs text-ink-3">{t(currency === 'VND' ? 'adminAmountVnd' : 'adminAmountRub',locale)}</p><p className="mt-2 text-xl font-bold text-ink-1 break-words">{adminReadStatus === 'success' ? formatMoney(currency === 'VND' ? stats.totalAmountVnd : stats.totalAmountRub,currency) : '—'}</p></div>)}</div></section>}
         {actionError && <p role="alert" className="text-sm text-rose-500">{actionError}</p>}
         {activeTab === 'users' && (
-          <div className="grid gap-6 lg:grid-cols-3">
-            <div className="rounded-3xl border border-line bg-surface p-6 shadow-xl h-fit space-y-4">
-              <div className="flex items-center gap-2.5 border-b border-line pb-3">
-                <UserPlus className="h-5 w-5 text-emerald-400" />
-                <div>
-                  <h2 className="text-sm font-bold text-ink-1">Thêm Người dùng Mới</h2>
-                  <p className="text-[11px] text-ink-3">Admin account operations</p>
-                </div>
-              </div>
-
-              <p className="text-xs text-ink-2">{({ vi: 'Tạm dừng tạo tài khoản từ Admin Center. Người dùng vẫn có thể đăng ký bình thường.', en: 'Admin account creation is temporarily unavailable. Normal registration remains available.', ru: 'Создание аккаунтов в панели временно недоступно. Обычная регистрация работает.', zh: '管理中心暂时无法创建账号，普通注册仍可使用。' })[locale]}</p>
-            </div>
-
-            <div className="lg:col-span-2 rounded-3xl border border-line bg-surface p-6 shadow-xl space-y-4">
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+            <div className="min-w-0 rounded-2xl border border-line bg-surface p-4 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-line pb-4">
                 <div>
                   <h2 className="text-base font-bold text-ink-1">
-                    Danh sách Tài khoản ({filteredUsers.length})
+                    {({vi:'Tài khoản',en:'Accounts',ru:'Аккаунты',zh:'账号'})[locale]} ({filteredUsers.length})
                   </h2>
                   <p className="text-xs text-ink-3">
                     {labels.scope} · {usersList.length}
@@ -446,13 +462,13 @@ function AuthorizedAdminPage() {
                       {visibleUsers.map((u) => (
                         <tr key={u.id} className="hover:bg-surface-2/40 transition">
                           <td className="py-3 px-2">
-                            <p className="font-semibold text-ink-1">{u.display_name}</p>
+                            <button type="button" className="flex items-center gap-2 text-left font-semibold text-ink-1 hover:underline" onClick={() => setSelectedAccount(u.id)} aria-label={`${({vi:'Chi tiết',en:'Details',ru:'Подробнее',zh:'详情'})[locale]} ${u.email}`}><span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-surface-2 text-xs">{(u.display_name || u.email || '?').slice(0,2).toUpperCase()}</span><span>{u.display_name || u.email}</span></button>
                             <p className="text-[11px] text-ink-3 font-mono">{u.email}</p>
                           </td>
                           <td className="py-3 px-2">
                             {u.is_admin ? (
                               <span className="rounded-md bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
-                                ADMIN
+                                {roleForRow(u) === 'super_admin' ? 'SUPER ADMIN' : roleForRow(u) === 'admin' ? 'ADMIN' : '—'}
                               </span>
                             ) : (
                               <span className="rounded-md bg-surface-2 px-2 py-0.5 text-[10px] text-ink-3">
@@ -477,12 +493,13 @@ function AuthorizedAdminPage() {
                             {new Date(u.created_at).toLocaleDateString('vi-VN')}
                           </td>
                           <td className="py-3 px-2 text-right">
-                            {!u.is_admin && u.id !== user?.id && (
+                            {roleForRow(u) === 'user' && u.id !== user?.id && !roleRefreshRequired && (
                               <button
                                 type="button"
                                 disabled={busy}
                                  onClick={() => void handleDeleteUser(u)}
                                 className="p-1.5 rounded-lg text-ink-3 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                                aria-label="Delete account"
                                 title="Xóa người dùng"
                               >
                                 <Trash2 className="h-4 w-4" />
@@ -501,6 +518,7 @@ function AuthorizedAdminPage() {
                 </div>
               )}
             </div>
+            <AdminAccountDetails account={account} locale={locale} actorId={user?.id} canManageRoles={canManageRoles} busy={busy} refreshRequired={roleRefreshRequired} onClose={() => setSelectedAccount(null)} onRoleChange={changeAccountRole} onRefresh={() => void fetchAllAdminData()} />
           </div>
         )}
 
@@ -512,7 +530,7 @@ function AuthorizedAdminPage() {
               <div><h2 className="text-base font-bold text-ink-1">{auditLabels.title}</h2><p className="text-xs text-ink-3">{auditLabels.scope}</p></div>
               <button type="button" onClick={() => void refreshAudit()} disabled={auditLoading} className="btn btn-secondary text-xs inline-flex items-center gap-1.5"><RefreshCw className={`h-3.5 w-3.5 ${auditLoading ? 'animate-spin' : ''}`} />{auditLabels.refresh}</button>
             </div>
-            <div className="flex flex-wrap gap-2"><input className="field flex-1 min-w-52 text-xs" aria-label={auditLabels.search} placeholder={auditLabels.search} value={auditSearch} onChange={(e) => setAuditSearch(e.target.value)} /><select className="field text-xs" aria-label={auditLabels.action} value={auditAction} onChange={(e) => setAuditAction(e.target.value as AuditActionFilter)}><option value="all">{auditLabels.all}</option><option value="broadcast_sent">{auditActionLabel('broadcast_sent')}</option><option value="support_replied">{auditActionLabel('support_replied')}</option><option value="user_deleted">{auditActionLabel('user_deleted')}</option></select></div>
+            <div className="flex flex-wrap gap-2"><input className="field flex-1 min-w-52 text-xs" aria-label={auditLabels.search} placeholder={auditLabels.search} value={auditSearch} onChange={(e) => setAuditSearch(e.target.value)} /><select className="field text-xs" aria-label={auditLabels.action} value={auditAction} onChange={(e) => setAuditAction(e.target.value as AuditActionFilter)}><option value="all">{auditLabels.all}</option><option value="broadcast_sent">{auditActionLabel('broadcast_sent')}</option><option value="support_replied">{auditActionLabel('support_replied')}</option><option value="user_deleted">{auditActionLabel('user_deleted')}</option>{(['admin_granted','admin_revoked','support_triaged'] as const).map(action => <option key={action} value={action}>{auditActionLabel(action)}</option>)}</select></div>
             {auditError && <p role="alert" className="text-xs text-rose-400">{auditError.kind === 'missing_migration' ? auditLabels.migration : auditError.kind === 'permission' ? auditLabels.permission : auditError.kind === 'network' ? auditLabels.network : auditLabels.unknown}</p>}
             {auditLoading ? <div className="py-12 text-center text-xs text-ink-3">{auditLabels.loading}</div> : auditError ? null : filteredAuditEvents.length === 0 ? <div className="py-12 text-center text-xs text-ink-3">{auditLabels.empty}</div> : <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-[10px] uppercase text-ink-3"><th className="py-3 px-2">{auditLabels.action}</th><th className="py-3 px-2">{({ vi: 'Thời gian', en: 'Timestamp', ru: 'Время', zh: '时间' })[locale]}</th><th className="py-3 px-2">{auditLabels.actor}</th><th className="py-3 px-2">{auditLabels.target}</th><th className="py-3 px-2">{auditLabels.recipients}</th></tr></thead><tbody className="divide-y divide-line/40">{filteredAuditEvents.map((event) => <tr key={event.id}><td className="py-3 px-2 font-semibold text-ink-1">{auditActionLabel(event.action)}</td><td className="py-3 px-2 text-ink-2 font-mono">{formatDateTime(event.occurred_at)}</td><td className="py-3 px-2 text-ink-2 font-mono">{event.actor_id ?? '—'}</td><td className="py-3 px-2 text-ink-2 font-mono">{event.target_id ?? '—'}</td><td className="py-3 px-2 text-ink-2">{event.recipient_count ?? '—'}</td></tr>)}</tbody></table></div>}
           </div>

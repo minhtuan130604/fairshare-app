@@ -99,15 +99,49 @@ describe('P5.5C AdminPage security', () => {
     await mount(); await click('Users');
     expect(userRow('other-admin')).toBeDefined();
     expect(userRow('unknown-role')).toBeDefined();
-    expect(userRow('other-admin')?.querySelector('button')).toBeNull();
-    expect(userRow('unknown-role')?.querySelector('button')).toBeNull();
-    expect(userRow('ordinary')?.querySelector('button')).not.toBeNull();
+    expect(userRow('other-admin')?.querySelector('button[aria-label="Delete account"]')).toBeNull();
+    expect(userRow('unknown-role')?.querySelector('button[aria-label="Delete account"]')).toBeNull();
+    expect(userRow('ordinary')?.querySelector('button[aria-label="Delete account"]')).not.toBeNull();
   });
   it('protects the current account even if its row says ordinary user', async () => {
     await mount(); await click('Users');
     expect(userRow('actor')).toBeDefined();
-    expect(userRow('actor')?.querySelector('button')).toBeNull();
+    expect(userRow('actor')?.querySelector('button[aria-label="Delete account"]')).toBeNull();
     expect(calls('admin_delete_user')).toHaveLength(0);
+  });
+  it('shows details but does not let an ordinary admin grant roles', async () => {
+    await mount(); await click('Users');
+    await click('ordinary');
+    expect(host.querySelector('aside[aria-label="Account details"]')?.textContent).toContain('ordinary@example.test');
+    expect(Array.from(host.querySelectorAll('button')).some(b => b.textContent === 'Grant Admin')).toBe(false);
+    expect(calls('fairshare_admin_set_role')).toHaveLength(0);
+  });
+  it('requires explicit confirmation and sends the expected role for a super admin', async () => {
+    let targetRole = 'user';
+    const fallback = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (name: string, args: unknown) => {
+      if (name === 'get_admin_users_list_v2') return ok(rows.map(r => r.id === actor.id ? {...r, role:'super_admin', is_admin:true} : r.id === 'ordinary' ? {...r, role:targetRole,is_admin:targetRole === 'admin'} : r));
+      if (name === 'fairshare_admin_set_role') { targetRole='admin'; return ok('admin'); }
+      return fallback(name,args);
+    });
+    await mount(); await click('Users'); await click('ordinary'); await click('Grant Admin');
+    expect(calls('fairshare_admin_set_role')).toHaveLength(0);
+    await click('Confirm role change');
+    expect(calls('fairshare_admin_set_role')).toEqual([['fairshare_admin_set_role',{p_target_user_id:'ordinary',p_expected_role:'user',p_new_role:'admin'}]]);
+    expect(userRow('ordinary')?.querySelector('button[aria-label="Delete account"]')).toBeNull();
+  });
+  it('locks role changes after uncertain response until refresh', async () => {
+    const fallback = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (name: string, args: unknown) => {
+      if (name === 'get_admin_users_list_v2') return ok(rows.map(r => r.id === actor.id ? {...r, role:'super_admin', is_admin:true} : r));
+      if (name === 'fairshare_admin_set_role') return {data:null,error:{code:'40001'}};
+      return fallback(name,args);
+    });
+    await mount(); await click('Users'); await click('ordinary'); await click('Grant Admin'); await click('Confirm role change');
+    expect(host.textContent).toContain('Role change not confirmed');
+    expect(Array.from(host.querySelectorAll('button')).some(b => b.textContent === 'Grant Admin')).toBe(false);
+    await click('Refresh accounts');
+    expect(Array.from(host.querySelectorAll('button')).some(b => b.textContent === 'Grant Admin')).toBe(true);
   });
   it('keeps reply draft and pending ticket when no update row is returned', async () => {
     await prepareReply(); await click('Gửi trả lời');
