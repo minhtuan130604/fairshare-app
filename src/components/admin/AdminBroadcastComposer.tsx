@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createAdminExpansionService, type Broadcast, type Drafts, type Locale, type DisplayType, type Translation } from '../../lib/adminExpansionService';
 import type { AdminUserRow } from '../../lib/adminModels';
 import { supabase } from '../../lib/supabase';
@@ -56,6 +56,26 @@ export function AdminBroadcastComposer({owner,locale,users,busy,begin,finish,onC
   const [preview,setPreview] = useState<Broadcast|null>(recovered);
   const [uncertain,setUncertain] = useState(!!recovered);
   const [error,setError] = useState(recovered ? c[11] : '');
+  const dialog = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  const blockedRef = useRef(busy || uncertain);
+  closeRef.current = onClose;
+  blockedRef.current = busy || uncertain;
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    dialog.current?.querySelector<HTMLElement>('button:not([disabled])')?.focus();
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !blockedRef.current) { event.preventDefault(); closeRef.current(); }
+      if (event.key !== 'Tab') return;
+      const controls = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])') ?? []).filter(element => element.getClientRects().length > 0);
+      if (!controls.length) return;
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) { last.focus(); event.preventDefault(); }
+      else if (!event.shiftKey && document.activeElement === last) { first.focus(); event.preventDefault(); }
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => { document.removeEventListener('keydown', handleKey); if (previous?.isConnected) previous.focus(); };
+  }, []);
   const lock = useRef(false);
   const frozen = useRef<Broadcast|null>(recovered);
   const valid = complete(drafts[source]) && complete(drafts[fallback]) && Object.values(drafts).every(d=>!d.title.trim()&&!d.description.trim()||complete(d)) && (scope==='all'||ids.length>0&&ids.length<=1000);
@@ -93,7 +113,7 @@ export function AdminBroadcastComposer({owner,locale,users,busy,begin,finish,onC
     catch {if(current()){setUncertain(true);setError(c[11]);}} finally {lock.current=false;finish(current);}
   };
   const selected = users.filter(u=>ids.includes(u.id));
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6" role="dialog" aria-modal="true" aria-label={t('adminBroadcast',locale)}>
+  return <div ref={dialog} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6" role="dialog" aria-modal="true" aria-label={t('adminBroadcast',locale)}>
     <form onSubmit={submit} className="w-full max-w-3xl max-h-[90dvh] overflow-y-auto rounded-3xl border border-line bg-surface p-4 sm:p-6 shadow-2xl space-y-4">
       <div className="flex items-center justify-between"><h2 className="text-lg font-bold text-ink-1">{preview?c[20]:t('adminBroadcast',locale)}</h2><button type="button" disabled={busy||uncertain} onClick={onClose} aria-label={t('close',locale)}>×</button></div>
       {!preview?<fieldset disabled={busy} className="space-y-4 min-w-0">
