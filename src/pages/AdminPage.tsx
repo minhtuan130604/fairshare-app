@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AdminAccountDetails, roleForRow } from '../components/admin/AdminAccountDetails';
 import { createAdminExpansionService, type Role } from '../lib/adminExpansionService';
+import { AdminSupportQueue } from '../components/admin/AdminSupportQueue';
 import { AdminActivityPanel } from '../components/admin/AdminActivityPanel';
 import { FairShareBrandMark } from '../components/ui/FairShareBrandMark';
 import { useAdminAuth } from '../hooks/useAdminAuth';
@@ -15,15 +16,10 @@ import {
   BarChart3,
   MessageSquare,
   RefreshCw,
-  CheckCircle2,
-  Clock,
   Send,
-  Star,
-  AlertTriangle,
   LogOut,
   Trash2,
   Search,
-  Calendar,
   Megaphone,
   BadgeCheck,
   Server,
@@ -35,8 +31,6 @@ import { useLocale, t } from '../hooks/useLocale';
 
 type AdminTab = 'overview' | 'users' | 'analytics' | 'inbox' | 'audit' | 'health';
 type AuditActionFilter = 'all' | 'broadcast_sent' | 'support_replied' | 'user_deleted' | 'admin_granted' | 'admin_revoked' | 'support_triaged';
-type MessageTypeFilter = 'all' | 'support' | 'bug' | 'feedback';
-type MessageStatusFilter = 'all' | 'pending' | 'resolved';
 
 export function AdminPage() {
   const { user, signOut } = useAuthStore();
@@ -113,21 +107,12 @@ function AuthorizedAdminPage() {
     return auditEvents.filter((event) => (auditAction === 'all' || event.action === auditAction) && (!query || `${event.actor_id ?? ''} ${event.target_id ?? ''}`.toLowerCase().includes(query))).sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
   }, [auditEvents, auditAction, auditSearch]);
 
-  // Tab 3: Hộp thư hỗ trợ
-  const [statusFilter, setStatusFilter] = useState<MessageStatusFilter>('all');
-  const [typeFilter, setTypeFilter] = useState<MessageTypeFilter>('all');
-  const [dateFilter, setDateFilter] = useState<string>('');
-  const [ticketSearch, setTicketSearch] = useState('');
-  const [ticketOrder, setTicketOrder] = useState('newest');
-  const [ticketPage, setTicketPage] = useState(1);
   const inboxLabels = ({
     vi: { search: 'Tìm yêu cầu hỗ trợ', newest: 'Mới nhất', oldest: 'Cũ nhất', audience: 'Thông báo được gửi đến tất cả tài khoản. Kiểm tra nội dung trước khi gửi.', recipients: 'Số người nhận' },
     en: { search: 'Search support tickets', newest: 'Newest', oldest: 'Oldest', audience: 'This announcement goes to all accounts. Review before sending.', recipients: 'Recipients' },
     ru: { search: 'Поиск обращений', newest: 'Сначала новые', oldest: 'Сначала старые', audience: 'Объявление получат все аккаунты. Проверьте текст перед отправкой.', recipients: 'Получателей' },
     zh: { search: '搜索支持请求', newest: '最新', oldest: '最早', audience: '公告将发送给所有账号。发送前请检查内容。', recipients: '接收人数' },
   })[locale];
-  const [replyTextMap, setReplyTextMap] = useState<Record<string, string>>({});
-  const [submittingReplyId, setSubmittingReplyId] = useState<string | null>(null);
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
   const [broadcastLocale, setBroadcastLocale] = useState<'vi' | 'en' | 'ru' | 'zh'>('vi');
   const [broadcastTranslations, setBroadcastTranslations] = useState<Record<'vi' | 'en' | 'ru' | 'zh', { title: string; description: string }>>({
@@ -264,54 +249,6 @@ function AuthorizedAdminPage() {
     } finally { finish(current); }
   };
 
-  const handleSendReply = async (msg: SupportMessage) => {
-    const text = replyTextMap[msg.id]?.trim();
-    if (!text || text.length > 4000 || !supabase || msg.status !== 'pending' || msg.admin_reply) return;
-    const current = begin();
-    if (!current) return;
-
-    setSubmittingReplyId(msg.id);
-    try {
-      const now = new Date().toISOString();
-
-      const { data: updated, error: updateError } = await supabase
-        .from('support_messages')
-        .update({
-          admin_reply: text,
-          status: 'resolved',
-          replied_at: now,
-        })
-        .eq('id', msg.id)
-        .eq('status', 'pending')
-        .is('admin_reply', null)
-        .select('id, admin_reply, status, replied_at')
-        .maybeSingle();
-
-      if (!current()) return;
-      if (updateError || !updated || updated.id !== msg.id || updated.status !== 'resolved' || updated.admin_reply !== text) throw new Error('Reply not confirmed');
-
-      setMessages((prev) =>
-        prev.map((item) =>
-          item.id === msg.id
-            ? { ...item, admin_reply: text, status: 'resolved', replied_at: updated.replied_at }
-            : item
-        )
-      );
-
-      setStats((prev) => ({
-        ...prev,
-        pendingMessages: Math.max(0, prev.pendingMessages - 1),
-      }));
-
-      setReplyTextMap((prev) => ({ ...prev, [msg.id]: '' }));
-    } catch {
-      if (current()) setActionError(t('saveError', locale));
-    } finally {
-      if (current()) setSubmittingReplyId(null);
-      finish(current);
-    }
-  };
-
   const handleLogout = async () => {
     localStorage.removeItem('fairshare-bill-storage');
     localStorage.removeItem('fairshare-profile-storage');
@@ -324,16 +261,6 @@ function AuthorizedAdminPage() {
     return d.toLocaleString('vi-VN', {
       hour: '2-digit',
       minute: '2-digit',
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    });
-  };
-
-  const formatDayHeader = (iso: string) => {
-    const d = new Date(iso);
-    return d.toLocaleDateString('vi-VN', {
-      weekday: 'long',
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
@@ -367,33 +294,6 @@ function AuthorizedAdminPage() {
   const pageStart = (visiblePage - 1) * pageSize;
   const visibleUsers = filteredUsers.slice(pageStart, pageStart + pageSize);
   useEffect(() => { setUserPage((page) => Math.min(page, pageCount)); }, [pageCount]);
-
-  const filteredMessages = messages.filter((msg) => {
-    const query = ticketSearch.trim().toLocaleLowerCase();
-    if (query && ![msg.id, msg.user_name, msg.user_email, msg.message].some(value => (value ?? '').toLocaleLowerCase().includes(query))) return false;
-    if (statusFilter !== 'all' && msg.status !== statusFilter) return false;
-    if (typeFilter !== 'all' && msg.type !== typeFilter) return false;
-    if (dateFilter) {
-      const day = new Date(msg.created_at);
-      const msgDate = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
-      if (msgDate !== dateFilter) return false;
-    }
-    return true;
-  }).sort((a, b) => (Date.parse(a.created_at) - Date.parse(b.created_at)) * (ticketOrder === 'oldest' ? 1 : -1));
-  const ticketPages = Math.max(1, Math.ceil(filteredMessages.length / 25));
-  const visibleTicketPage = Math.min(ticketPage, ticketPages);
-  useEffect(() => { setTicketPage(1); }, [ticketSearch, ticketOrder, statusFilter, typeFilter, dateFilter]);
-  useEffect(() => { setTicketPage(page => Math.min(page, ticketPages)); }, [ticketPages]);
-
-  const groupedMessagesByDay = filteredMessages.slice((visibleTicketPage - 1) * 25, visibleTicketPage * 25).reduce<Record<string, SupportMessage[]>>(
-    (acc, msg) => {
-      const dayKey = formatDayHeader(msg.created_at);
-      if (!acc[dayKey]) acc[dayKey] = [];
-      acc[dayKey].push(msg);
-      return acc;
-    },
-    {}
-  );
 
   const navCopy = ({ vi: ['Tổng quan','Người dùng','Phân tích','Hỗ trợ','Audit','Hệ thống'], en: ['Overview','Users','Analytics','Support','Audit','Health'], ru: ['Обзор','Аккаунты','Аналитика','Поддержка','Аудит','Система'], zh: ['概览','用户','分析','支持','审计','系统'] })[locale];
   const nav = [ {id:'overview',icon:LayoutDashboard}, {id:'users',icon:Users}, {id:'analytics',icon:BarChart3}, {id:'inbox',icon:MessageSquare}, {id:'audit',icon:ShieldAlert}, {id:'health',icon:Server} ] as const;
@@ -544,227 +444,7 @@ function AuthorizedAdminPage() {
           </div>
         )}
 
-        {activeTab === 'inbox' && (
-          <div className="rounded-3xl border border-line bg-surface p-6 shadow-xl space-y-6">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-line pb-5">
-              <div>
-                <h2 className="text-base font-bold text-ink-1">Trung tâm Phản hồi Khách hàng</h2>
-                <p className="text-xs text-ink-3">
-                  Phân loại theo ngày, giải quyết thắc mắc & CSKH
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="flex rounded-xl bg-surface-2 p-1 text-xs">
-                  {(['all', 'support', 'bug', 'feedback'] as MessageTypeFilter[]).map((tKey) => (
-                    <button
-                      key={tKey}
-                      type="button"
-                      onClick={() => setTypeFilter(tKey)}
-                      className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
-                        typeFilter === tKey
-                          ? 'bg-emerald-500 text-neutral-950 font-bold'
-                          : 'text-ink-3 hover:text-ink-1'
-                      }`}
-                    >
-                      {tKey === 'all'
-                        ? 'Mọi kiểu'
-                        : tKey === 'support'
-                        ? 'Hỗ trợ'
-                        : tKey === 'bug'
-                        ? 'Báo lỗi'
-                        : 'Góp ý'}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex rounded-xl bg-surface-2 p-1 text-xs">
-                  {(['all', 'pending', 'resolved'] as MessageStatusFilter[]).map((sKey) => (
-                    <button
-                      key={sKey}
-                      type="button"
-                      onClick={() => setStatusFilter(sKey)}
-                      className={`px-2.5 py-1.5 rounded-lg transition cursor-pointer ${
-                        statusFilter === sKey
-                          ? 'bg-accent text-white font-semibold'
-                          : 'text-ink-3 hover:text-ink-1'
-                      }`}
-                    >
-                      {sKey === 'all'
-                        ? 'Tất cả'
-                        : sKey === 'pending'
-                        ? 'Chưa xử lý'
-                        : 'Đã giải quyết'}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="relative flex items-center">
-                  <Calendar className="absolute left-3 h-3.5 w-3.5 text-ink-3 pointer-events-none" />
-                  <input
-                    type="date"
-                    value={dateFilter}
-                    onChange={(e) => setDateFilter(e.target.value)}
-                    className="field pl-9 py-1.5 text-xs"
-                  />
-                  {dateFilter && (
-                    <button
-                      type="button"
-                      onClick={() => setDateFilter('')}
-                      className="ml-1.5 text-xs text-rose-400 hover:underline cursor-pointer"
-                    >
-                      Xóa lọc ngày
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <input className="field flex-1 min-w-0 text-xs" aria-label={inboxLabels.search} placeholder={inboxLabels.search} value={ticketSearch} onChange={e => setTicketSearch(e.target.value)} />
-              <select className="field text-xs" aria-label={labels.sort} value={ticketOrder} onChange={e => setTicketOrder(e.target.value)}>
-                <option value="newest">{inboxLabels.newest}</option><option value="oldest">{inboxLabels.oldest}</option>
-              </select>
-              <span className="text-xs text-ink-3">{filteredMessages.length} · {visibleTicketPage}/{ticketPages}</span>
-              <button type="button" className="btn btn-secondary text-xs" disabled={visibleTicketPage <= 1} onClick={() => setTicketPage(visibleTicketPage - 1)}>{labels.previous}</button>
-              <button type="button" className="btn btn-secondary text-xs" disabled={visibleTicketPage >= ticketPages} onClick={() => setTicketPage(visibleTicketPage + 1)}>{labels.next}</button>
-            </div>
-            {Object.keys(groupedMessagesByDay).length === 0 ? (
-              <div className="py-14 text-center text-xs text-ink-3">
-                Không có tin nhắn nào khớp với bộ lọc hiện tại.
-              </div>
-            ) : (
-              <div className="space-y-6">
-                {Object.entries(groupedMessagesByDay).map(([dayLabel, dayMessages]) => (
-                  <div key={dayLabel} className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <span className="rounded-lg bg-surface-2 border border-line px-3 py-1 text-xs font-semibold text-emerald-400">
-                        📅 {dayLabel}
-                      </span>
-                      <span className="text-xs text-ink-3">({dayMessages.length} tin nhắn)</span>
-                    </div>
-
-                    <div className="space-y-3">
-                      {dayMessages.map((msg) => (
-                        <div
-                          key={msg.id}
-                          className="rounded-2xl border border-line bg-surface-2/60 p-4 space-y-3"
-                        >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-line/40 pb-2.5">
-                            <div className="flex items-center gap-2.5 flex-wrap">
-                              <span className="font-semibold text-xs text-ink-1">
-                                {msg.user_name}
-                              </span>
-                              <span className="text-[11px] text-ink-3 font-mono">
-                                ({msg.user_email})
-                              </span>
-
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                                  msg.type === 'bug'
-                                    ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                                    : msg.type === 'feedback'
-                                    ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20'
-                                    : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                }`}
-                              >
-                                {msg.type === 'bug'
-                                  ? 'Báo lỗi'
-                                  : msg.type === 'feedback'
-                                  ? 'Góp ý'
-                                  : 'Hỗ trợ'}
-                              </span>
-
-                              {msg.rating && (
-                                <span className="flex items-center gap-0.5 text-amber-400 text-xs">
-                                  <Star className="h-3.5 w-3.5 fill-amber-400" />
-                                  <span>{msg.rating}/5</span>
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-2 text-[11px] text-ink-3 font-mono">
-                              <Clock className="h-3.5 w-3.5 text-emerald-400" />
-                              <span>{formatDateTime(msg.created_at)}</span>
-                              <span>Trạng thái</span>
-                              {msg.status === 'resolved' ? (
-                                <span className="inline-flex items-center gap-1 text-emerald-400 font-sans font-semibold">
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                  Đã xử lý
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-amber-400 font-sans font-semibold">
-                                  <AlertTriangle className="h-3.5 w-3.5" />
-                                  Chờ phản hồi
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          <p className="text-xs text-ink-1 leading-relaxed bg-surface/70 p-3 rounded-xl border border-white/5">
-                            {msg.message}
-                          </p>
-
-                          {msg.admin_reply ? (
-                            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-xs space-y-1">
-                              <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-400">
-                                <span>Phản hồi của Admin:</span>
-                                {msg.replied_at && (
-                                  <span className="font-mono font-normal text-ink-3">
-                                    {formatDateTime(msg.replied_at)}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-ink-2">{msg.admin_reply}</p>
-                            </div>
-                          ) : (
-                            <div className="flex gap-2 pt-1">
-                              <input
-                                className="field flex-1 text-xs"
-                                maxLength={4000}
-                                placeholder="Nhập câu trả lời cho người dùng này..."
-                                value={replyTextMap[msg.id] || ''}
-                                onChange={(e) =>
-                                  setReplyTextMap((prev) => ({
-                                    ...prev,
-                                    [msg.id]: e.target.value,
-                                  }))
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    void handleSendReply(msg);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => void handleSendReply(msg)}
-                                disabled={
-                                  busy || submittingReplyId === msg.id || !replyTextMap[msg.id]?.trim()
-                                }
-                                className="btn btn-primary text-xs px-4 flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
-                              >
-                                {submittingReplyId === msg.id ? (
-                                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <>
-                                    <Send className="h-3.5 w-3.5" />
-                                    <span>Gửi trả lời</span>
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        {activeTab === 'inbox' && user && <AdminSupportQueue locale={locale} owner={user.id} refresh={metricsRefresh} onMutation={() => { void fetchAllAdminData(); void refreshAudit(); }} />}
       {isBroadcastOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
           <form onSubmit={handleSendBroadcast} className="w-full max-w-md rounded-3xl border border-line bg-surface p-6 shadow-2xl space-y-4">

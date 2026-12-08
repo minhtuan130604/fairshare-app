@@ -17,7 +17,7 @@ import { AdminPage } from './AdminPage';
 const actor = { id: 'actor', email: 'actor@example.test' };
 const row = (id: string, is_admin: boolean | undefined) => ({ id, email: `${id}@example.test`, display_name: id, is_admin, role: is_admin ? 'admin' : 'user', created_at: '2026-01-01T00:00:00Z' });
 const rows = [row('actor', false), row('other-admin', true), row('unknown-role', undefined), row('ordinary', false)];
-const ticket = { id: 'ticket', user_id: 'ordinary', user_email: 'ordinary@example.test', user_name: 'Support fixture', type: 'support', message: 'Fixture question', status: 'pending', admin_reply: null, replied_at: null, rating: null, created_at: '2026-01-01T00:00:00Z' };
+const ticket = { id: 'ticket', user_id: 'ordinary', user_email: 'ordinary@example.test', user_name: 'Support fixture', type: 'support', message: 'Fixture question', status: 'pending', priority: 'normal', admin_reply: null, replied_at: null, rating: null, created_at: '2026-01-01T00:00:00Z' };
 const ok = (data: unknown) => ({ data, error: null });
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -44,7 +44,7 @@ const enter = async (element: HTMLInputElement | HTMLTextAreaElement, value: str
 const mount = async () => { await act(async () => root.render(<AdminPage />)); };
 const calls = (name: string) => mocks.rpc.mock.calls.filter(call => call[0] === name);
 const userRow = (id: string) => Array.from(host.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(`${id}@example.test`));
-const replyInput = () => host.querySelector<HTMLInputElement>('input[placeholder="Nhập câu trả lời cho người dùng này..."]')!;
+const replyInput = () => host.querySelector<HTMLTextAreaElement>('textarea[placeholder="Enter reply…"]')!;
 const prepareReply = async () => { await mount(); await click('Support'); await enter(replyInput(), 'Fixture answer'); };
 const prepareBroadcast = async () => {
   await mount(); await click('adminBroadcast');
@@ -64,6 +64,8 @@ beforeEach(() => {
     if (name === 'get_admin_users_list_v2') return ok(rows);
     if (name === 'admin_delete_user') return ok(null);
     if (name === 'fairshare_admin_audit_recent') return ok([]);
+    if (name === 'fairshare_admin_support_queue') return ok({total:1,items:[ticket]});
+    if (name === 'fairshare_admin_reply_support') return ok(null);
     throw new Error(`Unexpected RPC: ${name}`);
   });
   const mutation = { eq: mocks.eq, is: mocks.is, select: mocks.select, maybeSingle: mocks.maybeSingle };
@@ -144,20 +146,47 @@ describe('P5.5C AdminPage security', () => {
     expect(Array.from(host.querySelectorAll('button')).some(b => b.textContent === 'Grant Admin')).toBe(true);
   });
   it('keeps reply draft and pending ticket when no update row is returned', async () => {
-    await prepareReply(); await click('Gửi trả lời');
-    expect(mocks.update).toHaveBeenCalledTimes(1);
-    expect(mocks.eq).toHaveBeenCalledWith('status', 'pending');
-    expect(mocks.is).toHaveBeenCalledWith('admin_reply', null);
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe('saveError');
+    await prepareReply(); await click('Send reply');
+    expect(calls('fairshare_admin_reply_support')).toEqual([['fairshare_admin_reply_support',{p_id:ticket.id,p_expected_status:'pending',p_reply:'Fixture answer'}]]);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Change not confirmed');
     expect(replyInput().value).toBe('Fixture answer');
-    expect(host.textContent).toContain('Chờ phản hồi');
+    expect(button('Send reply').disabled).toBe(true);
+    await click('Refresh queue');
+    expect(replyInput().value).toBe('Fixture answer');
+    expect(button('Send reply').disabled).toBe(false);
   });
   it('accepts a confirmed reply and removes the pending reply input', async () => {
-    mocks.maybeSingle.mockResolvedValue(ok({ id: ticket.id, status: 'resolved', admin_reply: 'Fixture answer', replied_at: '2026-01-02T00:00:00Z' }));
-    await prepareReply(); await click('Gửi trả lời');
+    let updated = false;
+    const result = { ...ticket,status:'resolved',admin_reply:'Fixture answer',replied_at:'2026-01-02T00:00:00Z' };
+    const original = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (name: string,args: unknown) => {
+      if (name==='fairshare_admin_reply_support') {updated=true;return ok(result);}
+      if (name==='fairshare_admin_support_queue') return ok({total:1,items:[updated?result:ticket]});
+      return original(name,args);
+    });
+    await prepareReply(); await click('Send reply');
     expect(replyInput()).toBeNull();
     expect(host.textContent).toContain('Fixture answer');
-    expect(host.textContent).toContain('Đã xử lý');
+    expect(host.textContent).toContain('Resolved');
+  });
+  it('requests separate server queues and pages rather than filtering all tickets locally', async () => {
+    const original = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (name:string,args:unknown) => name==='fairshare_admin_support_queue' ? ok({total:61,items:[]}) : original(name,args));
+    await mount(); await click('Support'); await click('Bugs'); await click('Next');
+    expect(calls('fairshare_admin_support_queue').at(-1)).toEqual(['fairshare_admin_support_queue',{p_type:'bug',p_status:null,p_priority:null,p_limit:30,p_offset:30}]);
+    await click('Reviews');
+    expect(calls('fairshare_admin_support_queue').at(-1)).toEqual(['fairshare_admin_support_queue',{p_type:'feedback',p_status:null,p_priority:null,p_limit:30,p_offset:0}]);
+  });
+  it('triages using both expected status and priority', async () => {
+    const original = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation(async (name:string,args:unknown) => name==='fairshare_admin_triage_support' ? ok({id:ticket.id,status:'in_progress',priority:'high'}) : original(name,args));
+    await mount(); await click('Support');
+    const selects=host.querySelectorAll<HTMLSelectElement>('article select');
+    await act(async()=>{selects[0].value='in_progress';selects[0].dispatchEvent(new Event('change',{bubbles:true}));});
+    await act(async()=>{selects[1].value='high';selects[1].dispatchEvent(new Event('change',{bubbles:true}));});
+    await click('Save triage');
+    expect(calls('fairshare_admin_triage_support')).toEqual([['fairshare_admin_triage_support',{p_id:ticket.id,p_expected_status:'pending',p_expected_priority:'normal',p_status:'in_progress',p_priority:'high'}]]);
   });
   it('serializes duplicate broadcast submissions before the request completes', async () => {
     const pending = deferred<ReturnType<typeof ok>>();
