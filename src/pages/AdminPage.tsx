@@ -394,7 +394,7 @@ function AuthorizedAdminPage() {
         )}
 
         {activeTab === 'inbox' && user && <AdminSupportQueue locale={locale} owner={user.id} refresh={metricsRefresh} onMutation={() => { void fetchAllAdminData(); void refreshAudit(); }} />}
-      {isBroadcastOpen && <AdminBroadcastComposer locale={locale} users={usersList} busy={busy} begin={begin} finish={finish} onClose={()=>setIsBroadcastOpen(false)} onSent={count=>{setBroadcastMessage(`${t('adminBroadcastSuccess',locale)} · ${auditLabels.recipients}: ${count}`);setIsBroadcastOpen(false);void refreshAudit();}} />}
+      {isBroadcastOpen && user && <AdminBroadcastComposer key={user.id} owner={user.id} locale={locale} users={usersList} busy={busy} begin={begin} finish={finish} onClose={()=>setIsBroadcastOpen(false)} onSent={count=>{setBroadcastMessage(`${t('adminBroadcastSuccess',locale)} · ${auditLabels.recipients}: ${count}`);setIsBroadcastOpen(false);void refreshAudit();}} />}
       {broadcastMessage && <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border border-emerald-500/30 bg-surface p-3 text-xs text-emerald-400 shadow-xl">{broadcastMessage}</div>}
       </main>
     </div>

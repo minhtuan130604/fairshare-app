@@ -55,6 +55,7 @@ const prepareBroadcast = async () => {
 };
 
 beforeEach(() => {
+  sessionStorage.clear();
   previousActEnvironment = (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: unknown }).IS_REACT_ACT_ENVIRONMENT;
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   for (const mock of Object.values(mocks)) mock.mockReset();
@@ -211,9 +212,16 @@ describe('P5.5C AdminPage security', () => {
     expect(first?.[1]).toMatchObject({p_source_locale:'en',p_fallback_locale:'en',p_scope:'all',p_recipient_ids:null,p_display_type:'standard',p_i18n:{en:{title:'Fixture title',description:'Fixture body'}}});
     expect(button('Retry same request')).toBeDefined();
     expect(host.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="close"]')?.disabled).toBe(true);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await mount();
+    await click('adminBroadcast');
+    expect(calls('fairshare_admin_broadcast_v2')).toEqual([first]);
+    expect(button('Retry same request')).toBeDefined();
     mocks.rpc.mockResolvedValueOnce(ok(2));
     await click('Retry same request');
     expect(calls('fairshare_admin_broadcast_v2')).toEqual([first,first]);
+    expect(sessionStorage.getItem('fairshare_admin_broadcast_pending_v1_actor')).toBeNull();
   });
   it('never sends an empty selected audience as an all-account broadcast', async () => {
     await mount(); await click('adminBroadcast');

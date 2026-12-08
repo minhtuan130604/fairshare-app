@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { createAdminExpansionService, type Broadcast, type Drafts, type Locale, type DisplayType, type Translation } from '../../lib/adminExpansionService';
 import type { AdminUserRow } from '../../lib/adminModels';
 import { supabase } from '../../lib/supabase';
+import { isValidUUID } from '../../utils/isValidUUID';
 import { t } from '../../hooks/useLocale';
 
 const languages = ['vi','en','ru','zh'] as const;
@@ -15,9 +16,35 @@ const copy = {
 } satisfies Record<Locale,string[]>;
 const empty: Translation = {title:'',description:''};
 const complete = (d: Translation | undefined) => !!d?.title.trim() && !!d.description.trim() && Array.from(d.title.trim()).length <= 200 && Array.from(d.description.trim()).length <= 4000;
-type Props = {locale:Locale; users:AdminUserRow[]; busy:boolean; begin:()=>null|(()=>boolean); finish:(current:()=>boolean)=>void; onClose:()=>void; onSent:(count:number)=>void};
-export function AdminBroadcastComposer({locale,users,busy,begin,finish,onClose,onSent}:Props) {
+const recoveryError = {
+  vi: 'Không thể lưu yêu cầu gửi trong phiên này. Hãy bật bộ nhớ phiên rồi thử lại.',
+  en: 'Unable to save this send request. Enable session storage and try again.',
+  ru: 'Не удалось сохранить запрос. Разрешите хранилище сеанса и повторите попытку.',
+  zh: '无法保存发送请求。请启用会话存储后重试。',
+};
+
+function recoverPending(key: string): Broadcast | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Broadcast | null;
+    if (!value || typeof value.requestId !== 'string' || !isValidUUID(value.requestId)
+      || !languages.includes(value.sourceLocale) || !languages.includes(value.fallbackLocale)
+      || !types.includes(value.displayType) || !value.i18n
+      || !complete(value.i18n[value.sourceLocale]) || !complete(value.i18n[value.fallbackLocale])
+      || !Object.entries(value.i18n).every(([language, draft]) => languages.some(l => l === language) && complete(draft))) return null;
+    if (value.scope === 'all') return value.recipientIds === null ? value : null;
+    if (value.scope !== 'selected' || !Array.isArray(value.recipientIds) || !value.recipientIds.length
+      || value.recipientIds.length > 1000 || !value.recipientIds.every(id => typeof id === 'string' && isValidUUID(id))) return null;
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+type Props = {owner:string; locale:Locale; users:AdminUserRow[]; busy:boolean; begin:()=>null|(()=>boolean); finish:(current:()=>boolean)=>void; onClose:()=>void; onSent:(count:number)=>void};
+export function AdminBroadcastComposer({owner,locale,users,busy,begin,finish,onClose,onSent}:Props) {
   const c = copy[locale];
+  const storageKey = `fairshare_admin_broadcast_pending_v1_${owner}`;
+  const [recovered] = useState(() => recoverPending(storageKey));
   const [source,setSource] = useState<Locale>(locale);
   const [fallback,setFallback] = useState<Locale>(locale);
   const [editing,setEditing] = useState<Locale>(locale);
@@ -26,11 +53,11 @@ export function AdminBroadcastComposer({locale,users,busy,begin,finish,onClose,o
   const [ids,setIds] = useState<string[]>([]);
   const [search,setSearch] = useState('');
   const [display,setDisplay] = useState<DisplayType>('standard');
-  const [preview,setPreview] = useState<Broadcast|null>(null);
-  const [uncertain,setUncertain] = useState(false);
-  const [error,setError] = useState('');
+  const [preview,setPreview] = useState<Broadcast|null>(recovered);
+  const [uncertain,setUncertain] = useState(!!recovered);
+  const [error,setError] = useState(recovered ? c[11] : '');
   const lock = useRef(false);
-  const frozen = useRef<Broadcast|null>(null);
+  const frozen = useRef<Broadcast|null>(recovered);
   const valid = complete(drafts[source]) && complete(drafts[fallback]) && Object.values(drafts).every(d=>!d.title.trim()&&!d.description.trim()||complete(d)) && (scope==='all'||ids.length>0&&ids.length<=1000);
   const field = (key:keyof Translation,value:string) => setDrafts(old=>({...old,[editing]:{...(old[editing]??empty),[key]:value}}));
   const translate = async () => {
@@ -44,8 +71,25 @@ export function AdminBroadcastComposer({locale,users,busy,begin,finish,onClose,o
     e.preventDefault(); if(lock.current||busy||!supabase) return;
     if(!preview){if(!valid)return;const base={requestId:crypto.randomUUID(),i18n:Object.fromEntries(languages.filter(l=>complete(drafts[l])).map(l=>[l,{title:drafts[l]!.title.trim(),description:drafts[l]!.description.trim()}])),sourceLocale:source,fallbackLocale:fallback,displayType:display};setPreview(scope==='all'?{...base,scope,recipientIds:null}:{...base,scope,recipientIds:[...ids].sort()});return;}
     const current=begin(); if(!current)return;
-    lock.current=true;const payload=frozen.current??preview; frozen.current=payload;setError('');
-    try {const count=await createAdminExpansionService(supabase,current).broadcast(payload);if(current())onSent(count);}
+    const payload = frozen.current ?? preview;
+    // Save before dispatch so a reload during an in-flight request can replay the same payload.
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify(payload));
+    } catch {
+      setError(recoveryError[locale]);
+      finish(current);
+      return;
+    }
+    lock.current = true;
+    frozen.current = payload;
+    setError('');
+    try {
+      const count = await createAdminExpansionService(supabase,current).broadcast(payload);
+      if (current()) {
+        try { sessionStorage.removeItem(storageKey); } catch { /* Replay uses the same server idempotency key. */ }
+        onSent(count);
+      }
+    }
     catch {if(current()){setUncertain(true);setError(c[11]);}} finally {lock.current=false;finish(current);}
   };
   const selected = users.filter(u=>ids.includes(u.id));
