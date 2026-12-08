@@ -22,7 +22,8 @@ export function NotificationExperience({ userId, selectedId, onClose }: { userId
   const markRead = useNotificationStore(s => s.markAsRead);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
-  const [toastPaused, setToastPaused] = useState(false);
+  const [toastHovered, setToastHovered] = useState(false);
+  const [toastFocused, setToastFocused] = useState(false);
   const [toastId, setToastId] = useState<string | null>(null);
   const [seen] = useState(() => readSeen(userId));
   const owned = ownerId === userId && useAuthStore.getState().user?.id === userId;
@@ -38,21 +39,23 @@ export function NotificationExperience({ userId, selectedId, onClose }: { userId
     const next = rows.find(n => notificationPresentation(n, locale).display === 'announcement' && !n.isRead && !seen.has(n.id));
     if (next) {
       seen.add(next.id);
+      setToastHovered(false);
+      setToastFocused(false);
       try { sessionStorage.setItem(`fairshare_notification_toasts_${userId}`, JSON.stringify([...seen].slice(-200))); } catch { /* Memory dedup still works when storage is unavailable. */ }
       setToastId(next.id);
     }
   }, [owned, rows, locale, toastId, seen, userId]);
   useEffect(() => {
-    if (!toastId || toastPaused) return;
+    if (!toastId || toastHovered || toastFocused) return;
     const timer = setTimeout(() => setToastId(null), 8000);
     return () => clearTimeout(timer);
-  }, [toastId, toastPaused]);
+  }, [toastId, toastHovered, toastFocused]);
   const toast = notifications.find(n => n.id === toastId);
   const open = (n: AppNotification) => { markRead(n.id); setDetailId(n.id); setToastId(null); };
   const close = () => { setDetailId(null); onClose(); };
   const notice = (n: AppNotification, transient: boolean) => {
     const p = notificationPresentation(n, locale);
-    return <section className={`fs-notice ${transient ? 'fs-notice--toast' : `fs-notice--${p.display}`}`} onMouseEnter={() => transient && setToastPaused(true)} onMouseLeave={() => transient && setToastPaused(false)} onFocusCapture={() => transient && setToastPaused(true)} onBlurCapture={e => { if (transient && !e.currentTarget.contains(e.relatedTarget)) setToastPaused(false); }} aria-label={p.display === 'critical' ? copy.critical : copy.announcement}>
+    return <section className={`fs-notice ${transient ? 'fs-notice--toast' : `fs-notice--${p.display}`}`} onMouseEnter={() => transient && setToastHovered(true)} onMouseLeave={() => transient && setToastHovered(false)} onFocusCapture={() => transient && setToastFocused(true)} onBlurCapture={e => { if (transient && !e.currentTarget.contains(e.relatedTarget)) setToastFocused(false); }} aria-label={p.display === 'critical' ? copy.critical : copy.announcement}>
       <div role="status" aria-live="polite" className="fs-notice__content"><strong>{p.title}</strong><p>{p.description}</p></div>
       <button type="button" className="fs-notice__close icon-btn" aria-label={copy.close} onClick={() => transient ? setToastId(null) : setDismissed(old => new Set(old).add(n.id))}><X size={18} /></button>
       <button type="button" className="fs-notice__link" onClick={() => open(n)}>{p.display === 'critical' ? copy.critical : copy.detail} →</button>

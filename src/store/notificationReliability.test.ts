@@ -18,6 +18,7 @@ const auth = vi.hoisted(() => ({
 const cloud = vi.hoisted(() => ({
   terminal: vi.fn(),
   ack: vi.fn(),
+  readWrite: vi.fn(),
   identities: vi.fn(),
   selections: [] as Array<{ table: string; fields: string }>,
 }));
@@ -41,6 +42,17 @@ vi.mock('../lib/supabase', () => ({
       ]) {
         query[method] = vi.fn(() => query);
       }
+
+      query.update = (payload: unknown) => ({
+        eq: (field: string, owner: string) => ({
+          in: (column: string, ids: string[]) => ({
+            then: (resolve: (v: unknown) => void) => {
+              cloud.readWrite({ payload, field, owner, column, ids });
+              resolve({ data: null, error: null });
+            },
+          }),
+        }),
+      });
 
       query.select = vi.fn((fields: string) => {
         cloud.selections.push({ table, fields });
@@ -621,4 +633,16 @@ describe('P11C.6 acknowledgment transport', () => {
     await expect(pending).rejects.toThrow('STALE_SESSION');
     expect(useNotificationStore.getState().notifications[0].acknowledgedAt).toBeNull();
   });
+});
+
+it('executes owner-scoped read writes for single and bulk actions and skips synthetic rows', async () => {
+  cloud.readWrite.mockClear();
+  const first = makeNotification('uuid-a', 'first');
+  const second = makeNotification('uuid-b', 'second');
+  useNotificationStore.setState({ ownerId: 'user-a', notifications: [first, second, { ...first, id: 'friend_request:1' }] });
+  useNotificationStore.getState().markAsRead(first.id);
+  useNotificationStore.getState().markAllAsRead();
+  await vi.advanceTimersByTimeAsync(0);
+  const expected = { payload: { is_read: true }, field: 'user_id', owner: 'user-a', column: 'id' };
+  expect(cloud.readWrite.mock.calls).toEqual([[{ ...expected, ids: [first.id] }], [{ ...expected, ids: [second.id] }]]);
 });

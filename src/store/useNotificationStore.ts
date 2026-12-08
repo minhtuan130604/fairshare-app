@@ -112,6 +112,19 @@ function clearScheduledNotificationRefresh(userId?: string) {
   }
 }
 
+// PostgREST updates execute when their thenable is consumed. Keep local read
+// status usable offline and send one bounded update for the visible server rows.
+async function persistRead(userId: string, ids: string[]) {
+  if (!supabase || !ids.length) return;
+  try {
+    const { error } = await bounded(supabase.from('notifications')
+      .update({ is_read: true }).eq('user_id', userId).in('id', ids));
+    if (error) console.warn('Notification read sync unavailable');
+  } catch {
+    console.warn('Notification read sync unavailable');
+  }
+}
+
 export const useNotificationStore = create<NotificationState>((set, get) => ({
   notifications: [],
   ownerId: null,
@@ -416,7 +429,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     ids.add(notificationId);
     saveReadIds(user.id, ids);
     if (!notificationId.includes(':')) {
-      void supabase?.from('notifications').update({ is_read: true }).eq('id', notificationId).eq('user_id', user.id);
+      void persistRead(user.id, [notificationId]);
     }
     set({
       notifications: get().notifications.map((notification) =>
@@ -429,6 +442,8 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     const user = useAuthStore.getState().user;
     if (!user || get().ownerId !== user.id) return;
     const ids = getReadIds(user.id);
+    const unreadRows = get().notifications.filter(n => !n.isRead && !n.id.includes(':'));
+    void persistRead(user.id, unreadRows.map(n => n.id));
     get().notifications.forEach((notification) => ids.add(notification.id));
     saveReadIds(user.id, ids);
     set({

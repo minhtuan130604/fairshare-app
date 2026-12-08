@@ -75,7 +75,9 @@ export function AdminSupportQueue({ locale, owner, refresh, onMutation }: { loca
     } catch { if (current()) setUncertain(true); }
     finally { lock.current = false; if (mounted.current && session.current()) { setBusy(false); if (!current()) { setUncertain(true); reload(); } } }
   };
-  const visible = data?.items.filter(row => [row.user_name,row.user_email,row.message,row.id].some(value => (value ?? '').toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))) ?? [];
+  const query = search.trim().toLocaleLowerCase(locale);
+  const visible = data?.items.filter(row => [row.user_name,row.user_email,row.message,row.id].some(value => (value ?? '').toLocaleLowerCase(locale).includes(query))) ?? [];
+  const matchLabel = { vi: 'Khớp trên trang này', en: 'Matches on this page', ru: 'Совпадения на странице', zh: '本页匹配数' }[locale];
   const date = (value: string | null) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(locale) : '—';
   return <section className="space-y-4 min-w-0">
     <div className="grid grid-cols-3 gap-2 rounded-2xl border border-line bg-surface p-2" role="group" aria-label={c.queues.join(' / ')}>{types.map((value,i) => <button key={value} type="button" disabled={busy} aria-pressed={type===value} onClick={() => {setType(value);setOffset(0);setSearch('');}} className={`rounded-xl px-2 py-3 text-xs sm:text-sm font-semibold ${type===value?'bg-accent-soft text-accent':'text-ink-2'}`}>{c.queues[i]}</button>)}</div>
@@ -83,7 +85,7 @@ export function AdminSupportQueue({ locale, owner, refresh, onMutation }: { loca
       <div className="flex flex-wrap justify-between items-center gap-2"><h2 className="font-bold text-ink-1">{c.queues[types.indexOf(type)]}</h2><button className="btn btn-secondary text-xs" disabled={busy} onClick={reload}>{c.refresh}</button></div>
       <input className="field w-full text-sm" aria-label={c.search} placeholder={c.search} value={search} onChange={e=>setSearch(e.target.value)}/>
       <div className="grid grid-cols-2 gap-2"><label className="text-xs text-ink-3">{c.status}<select className="field w-full mt-1" disabled={busy} value={status??''} onChange={e=>{setStatus(e.target.value as Status || null);setOffset(0);}}><option value="">{c.all}</option>{statuses.map((s,i)=><option key={s} value={s}>{c.statuses[i]}</option>)}</select></label><label className="text-xs text-ink-3">{c.priority}<select className="field w-full mt-1" disabled={busy} value={priority??''} onChange={e=>{setPriority(e.target.value as Priority || null);setOffset(0);}}><option value="">{c.all}</option>{priorities.map((p,i)=><option key={p} value={p}>{c.priorities[i]}</option>)}</select></label></div>
-      {data && <p className="text-xs text-ink-3">{c.total}: {data.total} · {data.total ? offset+1 : 0}–{Math.min(offset+limit,data.total)}</p>}
+      {data && <p role="status" className="text-xs text-ink-3">{query && <>{matchLabel}: {visible.length} · </>}{c.total}: {data.total} · {data.total ? offset+1 : 0}–{Math.min(offset+limit,data.total)}</p>}
     </div>
     {uncertain && <p role="alert" className="text-sm text-rose-500">{c.uncertain}</p>}
     {data===undefined ? <p role="status">{c.loading}</p> : data===null ? <p role="alert">{c.error}</p> : visible.length===0 ? <p className="p-6 text-center text-ink-3">{c.empty}</p> : visible.map(row => {
