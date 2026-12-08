@@ -322,6 +322,18 @@
 }
 
 @media (max-width: 1023px) {
+  :root {
+    --app-mobile-nav-items-height: 66px;
+    --app-mobile-nav-indicator-height: 4px;
+    --app-mobile-nav-indicator-spacing: 8px;
+    --app-mobile-nav-border: 1px;
+    --app-mobile-nav-height: calc(
+      var(--app-mobile-nav-items-height) + var(--app-mobile-nav-indicator-height) +
+      var(--app-mobile-nav-indicator-spacing) + var(--app-mobile-nav-border) +
+      env(safe-area-inset-bottom, 0px)
+    );
+  }
+
   .app-shell {
     display: block;
   }
@@ -403,12 +415,12 @@
     left: 0;
     display: block;
     padding-bottom: env(safe-area-inset-bottom, 0px);
-    border-top: 1px solid var(--line);
+    border-top: var(--app-mobile-nav-border) solid var(--line);
     background: var(--surface);
   }
 
   .app-mobile-nav > div {
-    height: 66px;
+    height: var(--app-mobile-nav-items-height);
   }
 
   .app-mobile-nav__icon {
@@ -435,7 +447,8 @@
   }
 
   .app-mobile-nav > span {
-    margin-bottom: 8px;
+    height: var(--app-mobile-nav-indicator-height);
+    margin-bottom: var(--app-mobile-nav-indicator-spacing);
   }
 
   .app-shell--neo-single .single-bill-header,
@@ -628,7 +641,7 @@
 
 @media (max-width: 1023px) {
   .app-header__dropdown.app-header__notifications {
-    inset: 0 0 calc(67px + env(safe-area-inset-bottom, 0px));
+    inset: 0 0 var(--app-mobile-nav-height);
     width: auto;
     max-height: none;
     padding: max(24px, env(safe-area-inset-top, 0px)) 24px 12px;
