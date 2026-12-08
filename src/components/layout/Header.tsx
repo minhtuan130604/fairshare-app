@@ -1,6 +1,6 @@
 import { NotificationExperience } from '../notifications/NotificationExperience';
 import { notificationPresentation } from '../../lib/notificationPresentation';
-import type { AppNotification } from '../../store/useNotificationStore';
+import type { AppNotification, NotificationType } from '../../store/useNotificationStore';
 import { useShallow } from 'zustand/react/shallow';
 import { PipEmptyArtwork } from '../mascot/PipEmptyArtwork';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -16,6 +16,7 @@ import {
   DollarSign,
   Megaphone,
   ArrowLeft,
+  ChevronRight,
   Share2,
   MoreHorizontal,
   Plus,
@@ -52,6 +53,13 @@ interface PaymentNotification {
   amount: number;
   currency: string;
 }
+
+const notificationActions: Record<'vi' | 'en' | 'ru' | 'zh', Record<NotificationType, string>> = {
+  vi: { bill_shared: 'Xem hóa đơn', friend_request: 'Xem lời mời kết bạn', support_reply: 'Xem lịch sử hỗ trợ', system_announcement: 'Đọc thông báo', transfer_reported: 'Xem hóa đơn' },
+  en: { bill_shared: 'View bill', friend_request: 'Review friend request', support_reply: 'View support history', system_announcement: 'Read announcement', transfer_reported: 'View bill' },
+  ru: { bill_shared: 'Открыть счёт', friend_request: 'Посмотреть запрос в друзья', support_reply: 'История поддержки', system_announcement: 'Читать объявление', transfer_reported: 'Открыть счёт' },
+  zh: { bill_shared: '查看账单', friend_request: '查看好友请求', support_reply: '查看支持记录', system_announcement: '阅读公告', transfer_reported: '查看账单' },
+};
 
 function normalizeString(str: string): string {
   return (str || '')
@@ -607,7 +615,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                             }`}
                           >
                             <span
-                              className={`mt-0.5 rounded-lg p-2 shrink-0 ${
+                              className={`app-header__notification-icon mt-0.5 rounded-lg p-2 shrink-0 ${
                                 notifType === 'system_announcement'
                                   ? 'bg-surface-2 text-accent'
                                   : notifType === 'support_reply'
@@ -631,19 +639,25 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                                 <FileText className="h-4 w-4" />
                               )}
                             </span>
-                            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                              <h4 className="block text-xs font-semibold">
-                                {localizedText.title || 'Thông báo'}
-                              </h4>
-                              <span className="mt-1 block text-xs leading-5 text-ink-2">
+                            <span className="app-header__notification-content min-w-0 flex-1 [overflow-wrap:anywhere]">
+                              <span className="app-header__notification-title block text-xs font-semibold">
+                                {localizedText.title || t('notifications', locale)}
+                              </span>
+                              <span className="app-header__notification-description mt-1 block text-xs leading-5 text-ink-2">
                                 {localizedText.description}
                               </span>
-                              <span className="mt-1 block text-[10px] text-ink-3 font-mono">
+                              <span className="app-header__notification-time mt-1 block text-[10px] text-ink-3 font-mono">
                                 {relativeTime(notification.createdAt)}
                               </span>
+                              {notificationActions[locale][notification.type] && (
+                                <span className="app-header__notification-action">
+                                  {notificationActions[locale][notification.type]}
+                                  <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                </span>
+                              )}
                             </span>
                             {!notification.isRead && (
-                              <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />
+                              <span className="app-header__notification-dot mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />
                             )}
                           </button>
                         );
