@@ -1,5 +1,5 @@
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AdminAccountDetails, roleForRow } from '../components/admin/AdminAccountDetails';
 import { createAdminExpansionService, type Role } from '../lib/adminExpansionService';
 import { AdminBroadcastComposer } from '../components/admin/AdminBroadcastComposer';
@@ -24,10 +24,13 @@ import {
   BadgeCheck,
   Server,
   ShieldAlert,
+  MoreHorizontal,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
 import { useLocale, t } from '../hooks/useLocale';
+
+import './AdminPage.css';
 
 type AdminTab = 'overview' | 'users' | 'analytics' | 'inbox' | 'audit' | 'health';
 type AuditActionFilter = 'all' | 'broadcast_sent' | 'support_replied' | 'user_deleted' | 'admin_granted' | 'admin_revoked' | 'support_triaged';
@@ -65,6 +68,9 @@ function AuthorizedAdminPage() {
   const [adminReadStatus, setAdminReadStatus] = useState<'not_checked' | 'checking' | 'success' | 'partial_failure' | 'failed'>('not_checked');
 
   // Tab 1: Quản lý Users
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreToggle = useRef<HTMLButtonElement>(null);
+  const accountDetails = useRef<HTMLDivElement>(null);
   const [selectedAccount, setSelectedAccount] = useState<string | null>(null);
   const [roleRefreshRequired, setRoleRefreshRequired] = useState(false);
   const [userSearch, setUserSearch] = useState('');
@@ -149,6 +155,12 @@ function AuthorizedAdminPage() {
   const actorRow = usersList.find(row => row.id === user?.id);
   const canManageRoles = !roleRefreshRequired && actorRow != null && roleForRow(actorRow) === 'super_admin';
   const account = usersList.find(row => row.id === selectedAccount);
+  const currentAccountId = account?.id;
+  useEffect(() => {
+    if (currentAccountId && activeTab === 'users' && window.matchMedia?.('(max-width: 899px)').matches) {
+      accountDetails.current?.focus();
+    }
+  }, [currentAccountId, activeTab]);
   const changeAccountRole = async (target: AdminUserRow, expected: Role, next: Role) => {
     if (!supabase || !canManageRoles || target.id === user?.id || roleForRow(target) !== expected || expected === next) return;
     if (!usersList.some(row => row.id === target.id && roleForRow(row) === expected)) return;
@@ -204,10 +216,10 @@ function AuthorizedAdminPage() {
     await signOut();
   };
 
-  const formatDateTime = (iso: string | null) => {
-    if (!iso) return 'Chưa đăng nhập';
+  const formatDateTime = (iso: string | number | null) => {
+    if (!iso) return labels.never;
     const d = new Date(iso);
-    return d.toLocaleString('vi-VN', {
+    return d.toLocaleString(locale, {
       hour: '2-digit',
       minute: '2-digit',
       day: '2-digit',
@@ -246,19 +258,183 @@ function AuthorizedAdminPage() {
 
   const navCopy = ({ vi: ['Tổng quan','Người dùng','Phân tích','Hỗ trợ','Audit','Hệ thống'], en: ['Overview','Users','Analytics','Support','Audit','Health'], ru: ['Обзор','Аккаунты','Аналитика','Поддержка','Аудит','Система'], zh: ['概览','用户','分析','支持','审计','系统'] })[locale];
   const nav = [ {id:'overview',icon:LayoutDashboard}, {id:'users',icon:Users}, {id:'analytics',icon:BarChart3}, {id:'inbox',icon:MessageSquare}, {id:'audit',icon:ShieldAlert}, {id:'health',icon:Server} ] as const;
-  const navButtons = nav.map(({id, icon: Icon}, i) => <button key={id} type="button" aria-current={activeTab === id ? 'page' : undefined} onClick={() => setActiveTab(id)} className={`flex min-w-0 flex-col lg:flex-row items-center gap-1 lg:gap-3 rounded-xl px-1 lg:px-3 py-2 text-[10px] lg:text-sm font-medium ${activeTab === id ? 'bg-accent-soft text-accent' : 'text-ink-2 hover:bg-surface-2'}`}><Icon className="h-5 w-5 shrink-0"/><span className="truncate max-w-full">{navCopy[i]}</span></button>);
+  const screenTitle = navCopy[nav.findIndex(item => item.id === activeTab)];
+  const moreLabel = { vi: 'Thêm', en: 'More', ru: 'Ещё', zh: '更多' }[locale];
+  const signOutLabel = { vi: 'Đăng xuất', en: 'Sign out', ru: 'Выйти', zh: '退出登录' }[locale];
+  const detailsLabel = { vi: 'Chi tiết', en: 'Details', ru: 'Подробнее', zh: '详情' }[locale];
+  const createdLabel = { vi: 'Ngày tạo', en: 'Created', ru: 'Создан', zh: '创建日期' }[locale];
+  const timeLabel = { vi: 'Thời gian', en: 'Timestamp', ru: 'Время', zh: '时间' }[locale];
+  const moreActive = activeTab === 'analytics' || activeTab === 'audit' || activeTab === 'health';
+
+  const navButton = ({ id, icon: Icon }: typeof nav[number]) => (
+    <button
+      key={id}
+      type="button"
+      aria-current={activeTab === id ? 'page' : undefined}
+      className="admin-center__nav-button"
+      onClick={() => {
+        setActiveTab(id);
+        setMoreOpen(false);
+        if (moreOpen) moreToggle.current?.focus();
+      }}
+    >
+      <Icon size={20} aria-hidden="true" />
+      <span>{navCopy[nav.findIndex(item => item.id === id)]}</span>
+    </button>
+  );
+
+  const accountRole = (row: AdminUserRow) => (
+    <span className={row.is_admin
+      ? 'rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-400'
+      : 'rounded-md bg-surface-2 px-2 py-0.5 text-[10px] text-ink-3'}>
+      {row.is_admin ? { super_admin: 'SUPER ADMIN', admin: 'ADMIN', user: '—' }[roleForRow(row) ?? 'user'] : labels.member}
+    </span>
+  );
+
+  const accountIdentity = (row: AdminUserRow) => (
+    <button
+      type="button"
+      className="admin-center__identity"
+      onClick={() => setSelectedAccount(row.id)}
+      aria-label={`${detailsLabel} ${row.email}`}
+    >
+      <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent-soft text-xs text-accent">
+        {(row.display_name || row.email || '?').slice(0, 2).toUpperCase()}
+      </span>
+      <span className="min-w-0">
+        <strong className="block text-ink-1">{row.display_name || row.email}</strong>
+        <span className="block text-[11px] text-ink-3">{row.email}</span>
+      </span>
+    </button>
+  );
+
+  const deleteAccount = (row: AdminUserRow) => (
+    roleForRow(row) === 'user' && row.id !== user?.id && !roleRefreshRequired && (
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => void handleDeleteUser(row)}
+        className="admin-center__delete"
+        aria-label="Delete account"
+        title={{ vi: 'Xóa tài khoản', en: 'Delete account', ru: 'Удалить аккаунт', zh: '删除账号' }[locale]}
+      >
+        <Trash2 size={16} aria-hidden="true" />
+      </button>
+    )
+  );
+  const overviewCopy = {
+    vi: { activity: 'Hoạt động gần đây', support: 'Hàng đợi hỗ trợ', audit: 'Mở nhật ký', inbox: 'Mở hỗ trợ' },
+    en: { activity: 'Recent activity', support: 'Support workload', audit: 'Open audit logs', inbox: 'Open support inbox' },
+    ru: { activity: 'Последние действия', support: 'Очередь поддержки', audit: 'Открыть журнал', inbox: 'Открыть поддержку' },
+    zh: { activity: '近期活动', support: '支持队列', audit: '打开审计日志', inbox: '打开支持队列' },
+  }[locale];
   const overviewValues = [stats.totalUsers,stats.totalBills,stats.totalShares,stats.pendingMessages];
   const overviewLabels = ({vi:['Tài khoản','Hóa đơn','Lượt chia sẻ','Chờ hỗ trợ'],en:['Accounts','Bills','Shares','Pending support'],ru:['Аккаунты','Счета','Общий доступ','Обращения'],zh:['账号','账单','分享','待处理支持']})[locale];
   return (
-    <div className="min-h-screen bg-canvas text-ink lg:pl-60">
-      <aside className="hidden lg:flex fixed left-0 top-0 bottom-0 z-30 w-60 flex-col border-r border-line bg-surface p-4 gap-5"><div className="flex items-center gap-3"><FairShareBrandMark size={42} decorative/><div><strong className="text-ink-1">FairShare</strong><p className="text-xs text-ink-3">Admin Center</p></div></div><nav className="flex flex-col gap-1" aria-label="Admin Center">{navButtons}</nav><div className="mt-auto truncate text-xs text-ink-3">{user?.email}</div></aside>
-      <header className="sticky top-0 z-20 border-b border-line bg-surface px-4 py-3 sm:px-6"><div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2 min-w-0"><FairShareBrandMark className="lg:hidden" size={36} decorative/><div><h1 className="text-lg font-bold text-ink-1">{navCopy[nav.findIndex(n => n.id === activeTab)]}</h1><p className="text-xs text-ink-3 lg:hidden">FairShare Admin Center</p></div></div><div className="flex flex-wrap items-center gap-2"><button type="button" onClick={() => setIsBroadcastOpen(true)} className="btn btn-primary text-xs inline-flex items-center gap-1.5"><Megaphone className="h-4 w-4"/>{t('adminBroadcast',locale)}</button><button type="button" aria-label={auditLabels.refresh} onClick={() => { void fetchAllAdminData(); setMetricsRefresh(n => n + 1); }} disabled={loading || busy} className="btn btn-secondary p-2"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`}/></button><button type="button" onClick={() => void handleLogout()} className="btn btn-secondary text-xs"><LogOut className="h-4 w-4"/><span className="sr-only">{({vi:'Đăng xuất',en:'Sign out',ru:'Выйти',zh:'退出登录'})[locale]}</span></button></div></div></header>
-      <nav aria-label="Admin Center" className="fixed bottom-0 inset-x-0 z-30 grid grid-cols-6 gap-1 border-t border-line bg-surface p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:hidden">{navButtons}</nav>
-      <main className="mx-auto max-w-7xl min-w-0 px-4 py-6 sm:px-6 space-y-6 pb-28 lg:pb-8">
-        {activeTab === 'overview' && <section className="space-y-4"><div className="grid grid-cols-2 xl:grid-cols-4 gap-3">{overviewLabels.map((label,i) => <div key={label} className="rounded-2xl border border-line bg-surface p-4"><p className="text-xs text-ink-3">{label}</p><p className="mt-2 text-2xl font-bold text-ink-1">{adminReadStatus === 'success' ? overviewValues[i].toLocaleString(locale) : '—'}</p></div>)}</div><div className="grid sm:grid-cols-2 gap-3">{(['VND','RUB'] as const).map(currency => <div key={currency} className="rounded-2xl border border-line bg-surface p-4"><p className="text-xs text-ink-3">{t(currency === 'VND' ? 'adminAmountVnd' : 'adminAmountRub',locale)}</p><p className="mt-2 text-xl font-bold text-ink-1 break-words">{adminReadStatus === 'success' ? formatMoney(currency === 'VND' ? stats.totalAmountVnd : stats.totalAmountRub,currency) : '—'}</p></div>)}</div></section>}
+    <div className="admin-center min-h-screen bg-canvas text-ink">
+      <aside className="admin-center__sidebar" aria-label="Admin Center">
+        <div className="flex items-center gap-3">
+          <FairShareBrandMark size={40} decorative />
+          <div><strong>FairShare</strong><p className="text-xs text-ink-3">Admin Center</p></div>
+        </div>
+        <nav className="flex flex-col gap-1" aria-label="Admin Center">{nav.map(navButton)}</nav>
+        <span className="mt-auto break-all text-xs text-ink-3">{user?.email}</span>
+      </aside>
+
+      <header className="admin-center__header">
+        <div className="admin-center__topbar">
+          <div className="admin-center__heading">
+            <span className="admin-center__mobile-brand"><FairShareBrandMark size={32} decorative /></span>
+            <div className="min-w-0">
+              <p className="text-xs text-ink-3">Admin Center</p>
+              <h1 className="admin-center__title">{screenTitle}</h1>
+            </div>
+          </div>
+          <div className="admin-center__actions">
+            <button type="button" onClick={() => setIsBroadcastOpen(true)} className="btn btn-primary admin-center__broadcast" aria-label={t('adminBroadcast', locale)} title={t('adminBroadcast', locale)}>
+              <Megaphone size={18} aria-hidden="true" /><span>{t('adminBroadcast', locale)}</span>
+            </button>
+            <button type="button" aria-label={auditLabels.refresh} title={auditLabels.refresh} onClick={() => { void fetchAllAdminData(); setMetricsRefresh(n => n + 1); }} disabled={loading || busy} className="btn btn-secondary admin-center__icon-button">
+              <RefreshCw size={17} aria-hidden="true" className={loading ? 'animate-spin' : undefined} />
+            </button>
+            <button type="button" onClick={() => void handleLogout()} className="btn btn-secondary admin-center__icon-button" aria-label={signOutLabel} title={signOutLabel}>
+              <LogOut size={17} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <nav className="admin-center__mobile-nav" aria-label="Admin Center" onKeyDown={event => {
+        if (event.key === 'Escape' && moreOpen) {
+          setMoreOpen(false);
+          moreToggle.current?.focus();
+        }
+      }}>
+        {nav.filter(({ id }) => id === 'overview' || id === 'users' || id === 'inbox').map(navButton)}
+        <button
+          ref={moreToggle}
+          type="button"
+          className="admin-center__nav-button"
+          aria-expanded={moreOpen}
+          aria-controls={moreOpen ? 'admin-center-more' : undefined}
+          data-active={moreActive}
+          onClick={() => setMoreOpen(open => !open)}
+        >
+          <MoreHorizontal size={20} aria-hidden="true" /><span>{moreLabel}</span>
+        </button>
+        {moreOpen && <div id="admin-center-more" className="admin-center__more">
+          {nav.filter(({ id }) => id === 'analytics' || id === 'audit' || id === 'health').map(navButton)}
+        </div>}
+      </nav>
+
+      <main className="admin-center__main">
+        {activeTab === 'overview' && (
+          <section className="space-y-4">
+            <div className="admin-center__overview-grid">
+              {overviewLabels.map((label, index) => (
+                <div key={label} className="rounded-2xl border border-line bg-surface p-4">
+                  <p className="text-xs text-ink-3">{label}</p>
+                  <p className="mt-2 text-2xl font-bold text-ink-1">{adminReadStatus === 'success' ? overviewValues[index].toLocaleString(locale) : '—'}</p>
+                </div>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              {(['VND', 'RUB'] as const).map(currency => (
+                <div key={currency} className="rounded-2xl border border-line bg-surface p-4">
+                  <p className="text-xs text-ink-3">{t(currency === 'VND' ? 'adminAmountVnd' : 'adminAmountRub', locale)}</p>
+                  <p className="mt-2 text-lg font-bold text-ink-1 break-words">{adminReadStatus === 'success' ? formatMoney(currency === 'VND' ? stats.totalAmountVnd : stats.totalAmountRub, currency) : '—'}</p>
+                </div>
+              ))}
+            </div>
+            <div className="admin-center__overview-detail">
+              <section className="admin-center__panel rounded-2xl border border-line bg-surface">
+                <h2 className="text-base font-bold">{overviewCopy.activity}</h2>
+                {auditLoading ? <p className="mt-3 text-xs text-ink-3">{auditLabels.loading}</p> : auditError ? (
+                  <p className="mt-3 text-xs text-ink-3">{auditLabels.unknown}</p>
+                ) : auditEvents.length > 0 ? (
+                  <ul className="mt-3 divide-y divide-line">
+                    {auditEvents.slice(0, 3).map(event => (
+                      <li key={event.id} className="flex flex-wrap justify-between gap-2 py-2 text-xs">
+                        <span className="font-medium">{auditActionLabel(event.action)}</span>
+                        <time dateTime={event.occurred_at} className="text-ink-3">{formatDateTime(event.occurred_at)}</time>
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p className="mt-3 text-xs text-ink-3">{auditLabels.empty}</p>}
+                <button type="button" className="mt-2 min-h-9 text-sm font-medium text-accent hover:underline" onClick={() => setActiveTab('audit')}>{overviewCopy.audit}</button>
+              </section>
+              <section className="admin-center__panel rounded-2xl border border-line bg-surface">
+                <h2 className="text-base font-bold">{overviewCopy.support}</h2>
+                <p className="mt-3 text-2xl font-bold">{adminReadStatus === 'success' ? stats.pendingMessages.toLocaleString(locale) : '—'}</p>
+                <p className="text-xs text-ink-3">{overviewLabels[3]}</p>
+                <button type="button" className="mt-2 min-h-9 text-sm font-medium text-accent hover:underline" onClick={() => setActiveTab('inbox')}>{overviewCopy.inbox}</button>
+              </section>
+            </div>
+          </section>
+        )}
         {actionError && <p role="alert" className="text-sm text-rose-500">{actionError}</p>}
         {activeTab === 'users' && (
-          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="admin-center__users">
             <div className="min-w-0 rounded-2xl border border-line bg-surface p-4 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-line pb-4">
                 <div>
@@ -283,7 +459,7 @@ function AuthorizedAdminPage() {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-end gap-3">
+              <div className="admin-center__user-filters">
                 <label className="text-xs text-ink-2">{labels.role}<select className="field block mt-1" value={userRole} onChange={(e) => { setUserRole(e.target.value); setUserPage(1); }}><option value="all">{labels.all}</option><option value="admin">{labels.admin}</option><option value="member">{labels.member}</option></select></label>
                 <label className="text-xs text-ink-2">{labels.activity}<select className="field block mt-1" value={userActivity} onChange={(e) => { setUserActivity(e.target.value); setUserPage(1); }}><option value="all">{labels.all}</option><option value="recent">{labels.recent}</option><option value="never">{labels.never}</option></select></label>
                 <label className="text-xs text-ink-2">{labels.sort}<select className="field block mt-1" value={userSort} onChange={(e) => { setUserSort(e.target.value); setUserPage(1); }}><option value="newest">{labels.newest}</option><option value="oldest">{labels.oldest}</option><option value="name">{labels.name}</option><option value="bills">{labels.bills}</option></select></label>
@@ -292,7 +468,24 @@ function AuthorizedAdminPage() {
               {loading ? (
                 <div className="py-12 text-center text-xs text-ink-3">Đang tải danh sách người dùng...</div>
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                  <ul className="admin-center__mobile-records" aria-label={t('adminUsersColumn', locale)}>
+                    {visibleUsers.length === 0 && <li className="py-8 text-center text-sm text-ink-3">{labels.empty}</li>}
+                    {visibleUsers.map(row => (
+                      <li key={row.id} className="admin-center__record">
+                        <div className="flex items-start justify-between gap-2">
+                          {accountIdentity(row)}
+                          {deleteAccount(row)}
+                        </div>
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          {accountRole(row)}
+                          <span className="text-ink-2">{t('adminBillsColumn', locale)} · {row.bills_count}</span>
+                        </div>
+                        <p className="mt-2 text-xs text-ink-3">{t('adminLastSignInColumn', locale)} · {formatDateTime(row.last_sign_in_at)}</p>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="admin-center__table-area">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="border-b border-line text-ink-3 uppercase text-[10px]">
@@ -302,7 +495,7 @@ function AuthorizedAdminPage() {
                         <th className="py-3 px-2">{t('adminSharedColumn', locale)}</th>
                         <th className="py-3 px-2">{t('adminQrColumn', locale)}</th>
                         <th className="py-3 px-2">{t('adminLastSignInColumn', locale)}</th>
-                        <th className="py-3 px-2">Ngày tạo</th>
+                        <th className="py-3 px-2">{createdLabel}</th>
                         <th className="py-3 px-2 text-right">Thao tác</th>
                       </tr>
                     </thead>
@@ -310,21 +503,8 @@ function AuthorizedAdminPage() {
                       {visibleUsers.length === 0 && <tr><td colSpan={8} className="py-8 text-center text-ink-3">{labels.empty}</td></tr>}
                       {visibleUsers.map((u) => (
                         <tr key={u.id} className="hover:bg-surface-2/40 transition">
-                          <td className="py-3 px-2">
-                            <button type="button" className="flex items-center gap-2 text-left font-semibold text-ink-1 hover:underline" onClick={() => setSelectedAccount(u.id)} aria-label={`${({vi:'Chi tiết',en:'Details',ru:'Подробнее',zh:'详情'})[locale]} ${u.email}`}><span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-surface-2 text-xs">{(u.display_name || u.email || '?').slice(0,2).toUpperCase()}</span><span>{u.display_name || u.email}</span></button>
-                            <p className="text-[11px] text-ink-3 font-mono">{u.email}</p>
-                          </td>
-                          <td className="py-3 px-2">
-                            {u.is_admin ? (
-                              <span className="rounded-md bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
-                                {roleForRow(u) === 'super_admin' ? 'SUPER ADMIN' : roleForRow(u) === 'admin' ? 'ADMIN' : '—'}
-                              </span>
-                            ) : (
-                              <span className="rounded-md bg-surface-2 px-2 py-0.5 text-[10px] text-ink-3">
-                                User
-                              </span>
-                            )}
-                          </td>
+                          <td className="py-3 px-2">{accountIdentity(u)}</td>
+                          <td className="py-3 px-2">{accountRole(u)}</td>
                           <td className="py-3 px-2 font-mono font-semibold text-ink-1">
                             {u.bills_count}
                           </td>
@@ -339,63 +519,91 @@ function AuthorizedAdminPage() {
                             {formatDateTime(u.last_sign_in_at)}
                           </td>
                           <td className="py-3 px-2 text-[11px] text-ink-3">
-                            {new Date(u.created_at).toLocaleDateString('vi-VN')}
+                            {new Date(u.created_at).toLocaleDateString(locale)}
                           </td>
-                          <td className="py-3 px-2 text-right">
-                            {roleForRow(u) === 'user' && u.id !== user?.id && !roleRefreshRequired && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                 onClick={() => void handleDeleteUser(u)}
-                                className="p-1.5 rounded-lg text-ink-3 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
-                                aria-label="Delete account"
-                                title="Xóa người dùng"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            )}
-                          </td>
+                          <td className="py-3 px-2 text-right">{deleteAccount(u)}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3 text-xs">
+                  </div>
+                  <div className="admin-center__pagination">
                     <span aria-live="polite">{filteredUsers.length ? pageStart + 1 : 0}–{Math.min(pageStart + pageSize, filteredUsers.length)} / {filteredUsers.length}</span>
                     <label>{labels.size} <select className="field" value={pageSize} onChange={(e) => { setPageSize(Number(e.target.value)); setUserPage(1); }}><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></select></label>
                     <div className="flex items-center gap-2"><button type="button" className="btn btn-secondary text-xs" disabled={visiblePage <= 1} onClick={() => setUserPage(visiblePage - 1)}>{labels.previous}</button><span>{visiblePage} / {pageCount}</span><button type="button" className="btn btn-secondary text-xs" disabled={visiblePage >= pageCount} onClick={() => setUserPage(visiblePage + 1)}>{labels.next}</button></div>
                   </div>
-                </div>
+                </>
               )}
             </div>
-            <AdminAccountDetails account={account} locale={locale} actorId={user?.id} canManageRoles={canManageRoles} busy={busy} refreshRequired={roleRefreshRequired} onClose={() => setSelectedAccount(null)} onRoleChange={changeAccountRole} onRefresh={() => void fetchAllAdminData()} />
+            <div ref={accountDetails} tabIndex={account ? -1 : undefined} className="admin-center__account-details">
+              <AdminAccountDetails account={account} locale={locale} actorId={user?.id} canManageRoles={canManageRoles} busy={busy} refreshRequired={roleRefreshRequired} onClose={() => setSelectedAccount(null)} onRoleChange={changeAccountRole} onRefresh={() => void fetchAllAdminData()} />
+            </div>
           </div>
         )}
 
         {activeTab === 'analytics' && user && <AdminActivityPanel locale={locale} owner={user.id} refresh={metricsRefresh} />}
 
         {activeTab === 'audit' && (
-          <div className="rounded-3xl border border-line bg-surface p-6 shadow-xl space-y-5">
+          <div className="admin-center__panel rounded-2xl border border-line bg-surface space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-line pb-4">
               <div><h2 className="text-base font-bold text-ink-1">{auditLabels.title}</h2><p className="text-xs text-ink-3">{auditLabels.scope}</p></div>
               <button type="button" onClick={() => void refreshAudit()} disabled={auditLoading} className="btn btn-secondary text-xs inline-flex items-center gap-1.5"><RefreshCw className={`h-3.5 w-3.5 ${auditLoading ? 'animate-spin' : ''}`} />{auditLabels.refresh}</button>
             </div>
-            <div className="flex flex-wrap gap-2"><input className="field flex-1 min-w-52 text-xs" aria-label={auditLabels.search} placeholder={auditLabels.search} value={auditSearch} onChange={(e) => setAuditSearch(e.target.value)} /><select className="field text-xs" aria-label={auditLabels.action} value={auditAction} onChange={(e) => setAuditAction(e.target.value as AuditActionFilter)}><option value="all">{auditLabels.all}</option><option value="broadcast_sent">{auditActionLabel('broadcast_sent')}</option><option value="support_replied">{auditActionLabel('support_replied')}</option><option value="user_deleted">{auditActionLabel('user_deleted')}</option>{(['admin_granted','admin_revoked','support_triaged'] as const).map(action => <option key={action} value={action}>{auditActionLabel(action)}</option>)}</select></div>
+            <div className="admin-center__audit-filters"><input className="field text-xs" aria-label={auditLabels.search} placeholder={auditLabels.search} value={auditSearch} onChange={(e) => setAuditSearch(e.target.value)} /><select className="field text-xs" aria-label={auditLabels.action} value={auditAction} onChange={(e) => setAuditAction(e.target.value as AuditActionFilter)}><option value="all">{auditLabels.all}</option><option value="broadcast_sent">{auditActionLabel('broadcast_sent')}</option><option value="support_replied">{auditActionLabel('support_replied')}</option><option value="user_deleted">{auditActionLabel('user_deleted')}</option>{(['admin_granted','admin_revoked','support_triaged'] as const).map(action => <option key={action} value={action}>{auditActionLabel(action)}</option>)}</select></div>
             {auditError && <p role="alert" className="text-xs text-rose-400">{auditError.kind === 'missing_migration' ? auditLabels.migration : auditError.kind === 'permission' ? auditLabels.permission : auditError.kind === 'network' ? auditLabels.network : auditLabels.unknown}</p>}
-            {auditLoading ? <div className="py-12 text-center text-xs text-ink-3">{auditLabels.loading}</div> : auditError ? null : filteredAuditEvents.length === 0 ? <div className="py-12 text-center text-xs text-ink-3">{auditLabels.empty}</div> : <div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr className="border-b border-line text-[10px] uppercase text-ink-3"><th className="py-3 px-2">{auditLabels.action}</th><th className="py-3 px-2">{({ vi: 'Thời gian', en: 'Timestamp', ru: 'Время', zh: '时间' })[locale]}</th><th className="py-3 px-2">{auditLabels.actor}</th><th className="py-3 px-2">{auditLabels.target}</th><th className="py-3 px-2">{auditLabels.recipients}</th></tr></thead><tbody className="divide-y divide-line/40">{filteredAuditEvents.map((event) => <tr key={event.id}><td className="py-3 px-2 font-semibold text-ink-1">{auditActionLabel(event.action)}</td><td className="py-3 px-2 text-ink-2 font-mono">{formatDateTime(event.occurred_at)}</td><td className="py-3 px-2 text-ink-2 font-mono">{event.actor_id ?? '—'}</td><td className="py-3 px-2 text-ink-2 font-mono">{event.target_id ?? '—'}</td><td className="py-3 px-2 text-ink-2">{event.recipient_count ?? '—'}</td></tr>)}</tbody></table></div>}
+            {auditLoading ? <div className="py-12 text-center text-xs text-ink-3">{auditLabels.loading}</div> : auditError ? null : filteredAuditEvents.length === 0 ? <div className="py-12 text-center text-xs text-ink-3">{auditLabels.empty}</div> : (
+              <>
+                <ul className="admin-center__mobile-records" aria-label={auditLabels.title}>
+                  {filteredAuditEvents.map(event => (
+                    <li key={event.id} className="admin-center__record">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <strong className="text-sm">{auditActionLabel(event.action)}</strong>
+                        <time dateTime={event.occurred_at} className="text-xs text-ink-3">{formatDateTime(event.occurred_at)}</time>
+                      </div>
+                      <dl className="admin-center__audit-details">
+                        {event.actor_id && <div><dt>{auditLabels.actor}</dt><dd>{event.actor_id}</dd></div>}
+                        {event.target_id && <div><dt>{auditLabels.target}</dt><dd>{event.target_id}</dd></div>}
+                        {event.recipient_count != null && <div><dt>{auditLabels.recipients}</dt><dd>{event.recipient_count}</dd></div>}
+                      </dl>
+                    </li>
+                  ))}
+                </ul>
+                <div className="admin-center__table-area">
+                  <table className="w-full text-left text-xs">
+                    <thead><tr className="border-b border-line text-[10px] uppercase text-ink-3">
+                      {[auditLabels.action, timeLabel, auditLabels.actor, auditLabels.target, auditLabels.recipients].map(label => (
+                        <th key={label} scope="col" className="py-3 px-2">{label}</th>
+                      ))}
+                    </tr></thead>
+                    <tbody className="divide-y divide-line/40">
+                      {filteredAuditEvents.map(event => (
+                        <tr key={event.id}>
+                          <td className="py-3 px-2 font-semibold text-ink-1">{auditActionLabel(event.action)}</td>
+                          <td className="py-3 px-2 text-ink-2">{formatDateTime(event.occurred_at)}</td>
+                          <td className="py-3 px-2 text-ink-2 font-mono">{event.actor_id ?? '—'}</td>
+                          <td className="py-3 px-2 text-ink-2 font-mono">{event.target_id ?? '—'}</td>
+                          <td className="py-3 px-2 text-ink-2">{event.recipient_count ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
         )}
 
         {activeTab === 'health' && (
-          <div className="rounded-3xl border border-line bg-surface p-6 shadow-xl space-y-5">
-            <div className="flex items-center justify-between border-b border-line pb-4"><div><h2 className="text-base font-bold text-ink-1">{({ vi: 'Sức khỏe hệ thống', en: 'System health', ru: 'Состояние системы', zh: '系统状态' })[locale]}</h2><p className="text-xs text-ink-3">{({ vi: 'Các chỉ số phản ánh những request ứng dụng đã thực hiện.', en: 'Metrics reflect application requests made by this dashboard.', ru: 'Показатели отражают запросы, выполненные этой панелью.', zh: '指标反映此面板已执行的应用请求。' })[locale]}</p></div><button type="button" onClick={() => { void fetchAllAdminData(); void refreshAudit(); }} disabled={loading || auditLoading} className="btn btn-secondary text-xs inline-flex items-center gap-1.5"><RefreshCw className="h-3.5 w-3.5" />{auditLabels.refresh}</button></div>
+          <div className="admin-center__panel rounded-2xl border border-line bg-surface space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4"><div><h2 className="text-base font-bold text-ink-1">{({ vi: 'Sức khỏe hệ thống', en: 'System health', ru: 'Состояние системы', zh: '系统状态' })[locale]}</h2><p className="text-xs text-ink-3">{({ vi: 'Các chỉ số phản ánh những request ứng dụng đã thực hiện.', en: 'Metrics reflect application requests made by this dashboard.', ru: 'Показатели отражают запросы, выполненные этой панелью.', zh: '指标反映此面板已执行的应用请求。' })[locale]}</p></div><button type="button" onClick={() => { void fetchAllAdminData(); void refreshAudit(); }} disabled={loading || auditLoading} className="btn btn-secondary text-xs inline-flex items-center gap-1.5"><RefreshCw className="h-3.5 w-3.5" />{auditLabels.refresh}</button></div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><div className="rounded-2xl bg-surface-2 p-4"><p className="text-xs text-ink-3">{healthLabels.authorization}</p><p className="mt-2 font-semibold text-emerald-400">{healthLabels.authorized}</p></div><div className="rounded-2xl bg-surface-2 p-4"><p className="text-xs text-ink-3">{healthLabels.adminRequest}</p><p className={`mt-2 font-semibold ${adminReadStatus === 'failed' ? 'text-rose-400' : adminReadStatus === 'success' ? 'text-emerald-400' : adminReadStatus === 'partial_failure' ? 'text-amber-400' : 'text-ink-3'}`}>{({ not_checked: healthLabels.statusNotChecked, checking: healthLabels.statusChecking, success: healthLabels.statusSuccess, partial_failure: healthLabels.statusPartial, failed: healthLabels.statusFailed })[adminReadStatus]}</p><p className="text-[11px] text-ink-3">{adminDataLatencyMs == null ? '—' : `${healthLabels.latency}: ${adminDataLatencyMs} ms`}</p></div><div className="rounded-2xl bg-surface-2 p-4"><p className="text-xs text-ink-3">{healthLabels.auditRpc}</p><p className={`mt-2 font-semibold ${auditError ? 'text-rose-400' : lastSuccessfulRefresh ? 'text-emerald-400' : auditLoading ? 'text-amber-400' : 'text-ink-3'}`}>{auditError ? (auditError.kind === 'missing_migration' ? healthLabels.unavailable : healthLabels.failed) : auditLoading ? healthLabels.statusChecking : lastSuccessfulRefresh ? healthLabels.available : healthLabels.statusNotChecked}</p><p className="text-[11px] text-ink-3">{latencyMs == null ? '—' : `${healthLabels.latency}: ${latencyMs} ms`}</p></div><div className="rounded-2xl bg-surface-2 p-4"><p className="text-xs text-ink-3">{({ vi: 'Tin hỗ trợ đã tải', en: 'Support tickets loaded', ru: 'Загруженные обращения', zh: '已加载支持请求' })[locale]}</p><p className="mt-2 font-semibold text-ink-1">{messages.length}</p></div></div>
-            <p className="text-xs text-ink-3">{lastAdminDataRefresh ? `${healthLabels.lastAdmin}: ${new Date(lastAdminDataRefresh).toLocaleString()}` : healthLabels.statusNotChecked} · {lastSuccessfulRefresh ? `${healthLabels.lastAudit}: ${new Date(lastSuccessfulRefresh).toLocaleString()}` : healthLabels.auditNotChecked}</p>
+            <p className="text-xs text-ink-3">{lastAdminDataRefresh ? `${healthLabels.lastAdmin}: ${formatDateTime(lastAdminDataRefresh)}` : healthLabels.statusNotChecked} · {lastSuccessfulRefresh ? `${healthLabels.lastAudit}: ${formatDateTime(lastSuccessfulRefresh)}` : healthLabels.auditNotChecked}</p>
           </div>
         )}
 
         {activeTab === 'inbox' && user && <AdminSupportQueue locale={locale} owner={user.id} refresh={metricsRefresh} onMutation={() => { void fetchAllAdminData(); void refreshAudit(); }} />}
       {isBroadcastOpen && user && <AdminBroadcastComposer key={user.id} owner={user.id} locale={locale} users={usersList} busy={busy} begin={begin} finish={finish} onClose={()=>setIsBroadcastOpen(false)} onSent={count=>{setBroadcastMessage(`${t('adminBroadcastSuccess',locale)} · ${auditLabels.recipients}: ${count}`);setIsBroadcastOpen(false);void refreshAudit();}} />}
-      {broadcastMessage && <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border border-emerald-500/30 bg-surface p-3 text-xs text-emerald-400 shadow-xl">{broadcastMessage}</div>}
+      {broadcastMessage && <div role="status" className="admin-center__toast fixed right-5 z-50 max-w-sm rounded-xl border border-emerald-500/30 bg-surface p-3 text-xs text-emerald-400 shadow-xl">{broadcastMessage}</div>}
       </main>
     </div>
   );
