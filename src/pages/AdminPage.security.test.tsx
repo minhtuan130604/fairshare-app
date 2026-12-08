@@ -45,7 +45,7 @@ const mount = async () => { await act(async () => root.render(<AdminPage />)); }
 const calls = (name: string) => mocks.rpc.mock.calls.filter(call => call[0] === name);
 const userRow = (id: string) => Array.from(host.querySelectorAll('tbody tr')).find(tr => tr.textContent?.includes(`${id}@example.test`));
 const replyInput = () => host.querySelector<HTMLInputElement>('input[placeholder="Nhập câu trả lời cho người dùng này..."]')!;
-const prepareReply = async () => { await mount(); await click('3. Trả lời User'); await enter(replyInput(), 'Fixture answer'); };
+const prepareReply = async () => { await mount(); await click('Support'); await enter(replyInput(), 'Fixture answer'); };
 const prepareBroadcast = async () => {
   await mount(); await click('adminBroadcast');
   await enter(host.querySelector<HTMLInputElement>('[role="dialog"] input')!, 'Fixture title');
@@ -96,7 +96,7 @@ describe('P5.5C AdminPage security', () => {
     expect(mocks.from).not.toHaveBeenCalled();
   });
   it('protects other admins and missing membership information', async () => {
-    await mount();
+    await mount(); await click('Users');
     expect(userRow('other-admin')).toBeDefined();
     expect(userRow('unknown-role')).toBeDefined();
     expect(userRow('other-admin')?.querySelector('button')).toBeNull();
@@ -104,7 +104,7 @@ describe('P5.5C AdminPage security', () => {
     expect(userRow('ordinary')?.querySelector('button')).not.toBeNull();
   });
   it('protects the current account even if its row says ordinary user', async () => {
-    await mount();
+    await mount(); await click('Users');
     expect(userRow('actor')).toBeDefined();
     expect(userRow('actor')?.querySelector('button')).toBeNull();
     expect(calls('admin_delete_user')).toHaveLength(0);
@@ -149,8 +149,33 @@ describe('P5.5C AdminPage security', () => {
     expect(host.textContent).not.toContain('other-admin@example.test');
     expect(mocks.from).not.toHaveBeenCalled();
   });
-  it('does not expose the old account creation form or call signUp', async () => {
+  it('loads real activity metrics on the analytics tab and shows incomplete coverage', async () => {
+    const original = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation((name: string, args: { p_days?: number } = {}) => {
+      if (name !== 'fairshare_admin_activity_metrics') return original(name);
+      return Promise.resolve(ok({ timezone: 'UTC', as_of: '2026-12-08T12:00:00Z', collection_started_at: '2026-12-08T00:00:00Z', first_full_day: '2026-12-09', current_day_partial: true, signup_basis: 'existing_non_guest_accounts', active_windows: { '1_current': null, '1_previous': null, '7_current': null, '7_previous': null, '30_current': null, '30_previous': null }, signup_windows: { '1_current': 2, '1_previous': 1, '7_current': 3, '7_previous': 2, '30_current': 8, '30_previous': 4 }, daily: Array.from({length: args.p_days ?? 30}, (_, i) => ({day: new Date(Date.UTC(2026, 11, 8 - (args.p_days ?? 30) + i + 1)).toISOString().slice(0,10), active: null, signups: i === 0 ? 2 : 0})) }));
+    });
     await mount();
+    expect(calls('fairshare_admin_activity_metrics')).toHaveLength(0);
+    await click('Analytics');
+    expect(calls('fairshare_admin_activity_metrics')[0]?.[1]).toEqual({p_days:30});
+    expect(host.textContent).toContain('Insufficient coverage');
+    expect(host.textContent).toContain('DAU');
+    await click('7 days');
+    expect(calls('fairshare_admin_activity_metrics').at(-1)?.[1]).toEqual({p_days:7});
+    expect(host.querySelector('button[aria-pressed="true"]')?.textContent).toBe('7 days');
+  });
+  it('shows a retryable metrics error instead of fabricated counts', async () => {
+    const original = mocks.rpc.getMockImplementation()!;
+    mocks.rpc.mockImplementation((name: string) => name === 'fairshare_admin_activity_metrics' ? Promise.resolve({data:null,error:{code:'42501'}}) : original(name));
+    await mount(); await click('Analytics');
+    expect(host.textContent).toContain('Metrics unavailable.');
+    expect(host.textContent).not.toContain('DAU');
+    await click('Retry');
+    expect(calls('fairshare_admin_activity_metrics')).toHaveLength(2);
+  });
+  it('does not expose the old account creation form or call signUp', async () => {
+    await mount(); await click('Users');
     expect(host.textContent).toContain('Admin account creation is temporarily unavailable');
     expect(host.querySelector('input[type="password"]')).toBeNull();
     expect(host.querySelector('form')).toBeNull();

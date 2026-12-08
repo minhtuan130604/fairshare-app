@@ -1,5 +1,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { AdminActivityPanel } from '../components/admin/AdminActivityPanel';
+import { FairShareBrandMark } from '../components/ui/FairShareBrandMark';
 import { useAdminAuth } from '../hooks/useAdminAuth';
 import { useAdminOperation } from '../hooks/useAdminOperation';
 import { useAdminAudit } from '../hooks/useAdminAudit';
@@ -7,6 +9,7 @@ import { readAdminOverview } from '../lib/adminOverviewService';
 import type { AdminStats, AdminUserRow, SupportMessage } from '../lib/adminModels';
 import {
   Users,
+  LayoutDashboard,
   BarChart3,
   MessageSquare,
   RefreshCw,
@@ -15,15 +18,11 @@ import {
   Send,
   Star,
   AlertTriangle,
-  ShieldCheck,
   LogOut,
   Trash2,
   UserPlus,
   Search,
   Calendar,
-  Activity,
-  Receipt,
-  Share2,
   Megaphone,
   BadgeCheck,
   Server,
@@ -33,7 +32,7 @@ import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
 import { useLocale, t } from '../hooks/useLocale';
 
-type AdminTab = 'users' | 'analytics' | 'inbox' | 'audit' | 'health';
+type AdminTab = 'overview' | 'users' | 'analytics' | 'inbox' | 'audit' | 'health';
 type AuditActionFilter = 'all' | 'broadcast_sent' | 'support_replied' | 'user_deleted';
 type MessageTypeFilter = 'all' | 'support' | 'bug' | 'feedback';
 type MessageStatusFilter = 'all' | 'pending' | 'resolved';
@@ -51,8 +50,9 @@ function AuthorizedAdminPage() {
   const { user, signOut } = useAuthStore();
   const { locale } = useLocale();
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
+  const [metricsRefresh, setMetricsRefresh] = useState(0);
 
   // Dữ liệu tổng quan
   const [stats, setStats] = useState<AdminStats>({
@@ -367,125 +367,18 @@ function AuthorizedAdminPage() {
     {}
   );
 
-  const activeUsersLast7Days = usersList.filter((u) => {
-    if (!u.last_sign_in_at) return false;
-    const diff = Date.now() - new Date(u.last_sign_in_at).getTime();
-    return diff <= 7 * 24 * 60 * 60 * 1000;
-  }).length;
-
-  const newUsersThisMonth = usersList.filter((u) => {
-    const d = new Date(u.created_at);
-    const now = new Date();
-    return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
-  }).length;
-
+  const navCopy = ({ vi: ['Tổng quan','Người dùng','Phân tích','Hỗ trợ','Audit','Hệ thống'], en: ['Overview','Users','Analytics','Support','Audit','Health'], ru: ['Обзор','Аккаунты','Аналитика','Поддержка','Аудит','Система'], zh: ['概览','用户','分析','支持','审计','系统'] })[locale];
+  const nav = [ {id:'overview',icon:LayoutDashboard}, {id:'users',icon:Users}, {id:'analytics',icon:BarChart3}, {id:'inbox',icon:MessageSquare}, {id:'audit',icon:ShieldAlert}, {id:'health',icon:Server} ] as const;
+  const navButtons = nav.map(({id, icon: Icon}, i) => <button key={id} type="button" aria-current={activeTab === id ? 'page' : undefined} onClick={() => setActiveTab(id)} className={`flex min-w-0 flex-col lg:flex-row items-center gap-1 lg:gap-3 rounded-xl px-1 lg:px-3 py-2 text-[10px] lg:text-sm font-medium ${activeTab === id ? 'bg-accent-soft text-accent' : 'text-ink-2 hover:bg-surface-2'}`}><Icon className="h-5 w-5 shrink-0"/><span className="truncate max-w-full">{navCopy[i]}</span></button>);
+  const overviewValues = [stats.totalUsers,stats.totalBills,stats.totalShares,stats.pendingMessages];
+  const overviewLabels = ({vi:['Tài khoản','Hóa đơn','Lượt chia sẻ','Chờ hỗ trợ'],en:['Accounts','Bills','Shares','Pending support'],ru:['Аккаунты','Счета','Общий доступ','Обращения'],zh:['账号','账单','分享','待处理支持']})[locale];
   return (
-    <div className="min-h-screen bg-canvas text-ink">
-      <header className="sticky top-0 z-30 border-b border-line bg-surface/90 backdrop-blur px-4 py-3.5 sm:px-8">
-        <div className="mx-auto max-w-7xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-bold">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-lg font-bold text-ink-1">FairShare Admin Center</h1>
-                <span className="rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-mono text-emerald-400">
-                  {user?.email}
-                </span>
-              </div>
-              <p className="text-xs text-ink-3">Hệ thống quản lý tài khoản, phân tích và chăm sóc khách hàng</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 rounded-2xl bg-surface-2 p-1.5 border border-line">
-            <button
-              type="button"
-              onClick={() => setActiveTab('users')}
-              className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
-                activeTab === 'users'
-                  ? 'bg-emerald-500 text-neutral-950 shadow'
-                  : 'text-ink-2 hover:text-ink-1'
-              }`}
-            >
-              <Users className="h-4 w-4" />
-              <span>1. Quản lý Users ({usersList.length || stats.totalUsers})</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('analytics')}
-              className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
-                activeTab === 'analytics'
-                  ? 'bg-emerald-500 text-neutral-950 shadow'
-                  : 'text-ink-2 hover:text-ink-1'
-              }`}
-            >
-              <BarChart3 className="h-4 w-4" />
-              <span>2. Analytics & Sử dụng</span>
-            </button>
-
-            <button type="button" onClick={() => setActiveTab('audit')} className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${activeTab === 'audit' ? 'bg-emerald-500 text-neutral-950 shadow' : 'text-ink-2 hover:text-ink-1'}`}>
-              <ShieldAlert className="h-4 w-4" />
-              <span>{auditLabels.title}</span>
-            </button>
-
-            <button type="button" onClick={() => setActiveTab('health')} className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${activeTab === 'health' ? 'bg-emerald-500 text-neutral-950 shadow' : 'text-ink-2 hover:text-ink-1'}`}>
-              <Server className="h-4 w-4" />
-              <span>{({ vi: 'Sức khỏe hệ thống', en: 'System health', ru: 'Состояние системы', zh: '系统状态' })[locale]}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('inbox')}
-              className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
-                activeTab === 'inbox'
-                  ? 'bg-emerald-500 text-neutral-950 shadow'
-                  : 'text-ink-2 hover:text-ink-1'
-              }`}
-            >
-              <MessageSquare className="h-4 w-4" />
-              <span>3. Trả lời User</span>
-              {stats.pendingMessages > 0 && (
-                <span className="rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] text-white font-bold">
-                  {stats.pendingMessages}
-                </span>
-              )}
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setIsBroadcastOpen(true)}
-              className="btn btn-primary text-xs inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Megaphone className="h-3.5 w-3.5" />
-              <span>{t('adminBroadcast', locale)}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void fetchAllAdminData()}
-              disabled={loading || busy}
-              className="btn btn-secondary text-xs p-2 cursor-pointer"
-              title="Làm mới dữ liệu người dùng"
-            >
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="btn btn-secondary text-xs inline-flex items-center gap-1.5 text-rose-400 hover:border-rose-500/40 cursor-pointer"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Đăng xuất</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8 space-y-6">
+    <div className="min-h-screen bg-canvas text-ink lg:pl-60">
+      <aside className="hidden lg:flex fixed left-0 top-0 bottom-0 z-30 w-60 flex-col border-r border-line bg-surface p-4 gap-5"><div className="flex items-center gap-3"><FairShareBrandMark size={42} decorative/><div><strong className="text-ink-1">FairShare</strong><p className="text-xs text-ink-3">Admin Center</p></div></div><nav className="flex flex-col gap-1" aria-label="Admin Center">{navButtons}</nav><div className="mt-auto truncate text-xs text-ink-3">{user?.email}</div></aside>
+      <header className="sticky top-0 z-20 border-b border-line bg-surface px-4 py-3 sm:px-6"><div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2 min-w-0"><FairShareBrandMark className="lg:hidden" size={36} decorative/><div><h1 className="text-lg font-bold text-ink-1">{navCopy[nav.findIndex(n => n.id === activeTab)]}</h1><p className="text-xs text-ink-3 lg:hidden">FairShare Admin Center</p></div></div><div className="flex flex-wrap items-center gap-2"><button type="button" onClick={() => setIsBroadcastOpen(true)} className="btn btn-primary text-xs inline-flex items-center gap-1.5"><Megaphone className="h-4 w-4"/>{t('adminBroadcast',locale)}</button><button type="button" aria-label={auditLabels.refresh} onClick={() => { void fetchAllAdminData(); setMetricsRefresh(n => n + 1); }} disabled={loading || busy} className="btn btn-secondary p-2"><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`}/></button><button type="button" onClick={() => void handleLogout()} className="btn btn-secondary text-xs"><LogOut className="h-4 w-4"/><span className="sr-only">{({vi:'Đăng xuất',en:'Sign out',ru:'Выйти',zh:'退出登录'})[locale]}</span></button></div></div></header>
+      <nav aria-label="Admin Center" className="fixed bottom-0 inset-x-0 z-30 grid grid-cols-6 gap-1 border-t border-line bg-surface p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:hidden">{navButtons}</nav>
+      <main className="mx-auto max-w-7xl min-w-0 px-4 py-6 sm:px-6 space-y-6 pb-28 lg:pb-8">
+        {activeTab === 'overview' && <section className="space-y-4"><div className="grid grid-cols-2 xl:grid-cols-4 gap-3">{overviewLabels.map((label,i) => <div key={label} className="rounded-2xl border border-line bg-surface p-4"><p className="text-xs text-ink-3">{label}</p><p className="mt-2 text-2xl font-bold text-ink-1">{adminReadStatus === 'success' ? overviewValues[i].toLocaleString(locale) : '—'}</p></div>)}</div><div className="grid sm:grid-cols-2 gap-3">{(['VND','RUB'] as const).map(currency => <div key={currency} className="rounded-2xl border border-line bg-surface p-4"><p className="text-xs text-ink-3">{t(currency === 'VND' ? 'adminAmountVnd' : 'adminAmountRub',locale)}</p><p className="mt-2 text-xl font-bold text-ink-1 break-words">{adminReadStatus === 'success' ? formatMoney(currency === 'VND' ? stats.totalAmountVnd : stats.totalAmountRub,currency) : '—'}</p></div>)}</div></section>}
         {actionError && <p role="alert" className="text-sm text-rose-500">{actionError}</p>}
         {activeTab === 'users' && (
           <div className="grid gap-6 lg:grid-cols-3">
@@ -611,137 +504,7 @@ function AuthorizedAdminPage() {
           </div>
         )}
 
-        {activeTab === 'analytics' && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
-              <div className="rounded-3xl border border-line bg-surface p-5 space-y-2">
-                <span className="text-xs text-ink-3 font-medium">{t('adminAmountVnd', locale)}</span>
-                <p className="text-xl font-bold font-mono text-emerald-400">{formatMoney(stats.totalAmountVnd, 'VND')}</p>
-              </div>
-              <div className="rounded-3xl border border-line bg-surface p-5 space-y-2">
-                <span className="text-xs text-ink-3 font-medium">{t('adminAmountRub', locale)}</span>
-                <p className="text-xl font-bold font-mono text-blue-400">{formatMoney(stats.totalAmountRub, 'RUB')}</p>
-              </div>
-              <div className="rounded-3xl border border-line bg-surface p-5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-ink-3 font-medium">Tổng Users đăng ký</span>
-                  <Users className="h-5 w-5 text-emerald-400" />
-                </div>
-                <p className="text-3xl font-bold font-mono text-ink-1">
-                  {usersList.length || stats.totalUsers}
-                </p>
-                <p className="text-[11px] text-emerald-400">
-                  +{newUsersThisMonth} người dùng mới trong tháng này
-                </p>
-              </div>
-
-              <div className="rounded-3xl border border-line bg-surface p-5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-ink-3 font-medium">Hoạt động (7 ngày qua)</span>
-                  <Activity className="h-5 w-5 text-blue-400" />
-                </div>
-                <p className="text-3xl font-bold font-mono text-ink-1">{activeUsersLast7Days}</p>
-                <p className="text-[11px] text-ink-3">
-                  Chỉ số{' '}
-                  {usersList.length > 0
-                    ? Math.round((activeUsersLast7Days / usersList.length) * 100)
-                    : 0}
-                  % tổng số người dùng
-                </p>
-              </div>
-
-              <div className="rounded-3xl border border-line bg-surface p-5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-ink-3 font-medium">Tổng Hóa Đơn Đã Tạo</span>
-                  <Receipt className="h-5 w-5 text-purple-400" />
-                </div>
-                <p className="text-3xl font-bold font-mono text-ink-1">{stats.totalBills}</p>
-                <p className="text-[11px] text-ink-3">
-                  Trung bình{' '}
-                  {usersList.length > 0 ? (stats.totalBills / usersList.length).toFixed(1) : 0}{' '}
-                  bill / người dùng
-                </p>
-              </div>
-
-              <div className="rounded-3xl border border-line bg-surface p-5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-ink-3 font-medium">Lượt Chia Sẻ & Phản Hồi</span>
-                  <Share2 className="h-5 w-5 text-amber-400" />
-                </div>
-                <p className="text-3xl font-bold font-mono text-ink-1">
-                  {stats.totalShares + messages.length}
-                </p>
-                <p className="text-[11px] text-ink-3">
-                  {stats.totalShares} lượt share bill · {messages.length} tin nhắn hỗ trợ
-                </p>
-              </div>
-            </div>
-
-            <div className="grid gap-6 lg:grid-cols-2">
-              <div className="rounded-3xl border border-line bg-surface p-6 space-y-4">
-                <h3 className="text-sm font-bold text-ink-1">
-                  Lượt Đăng nhập & Sử dụng gần nhất
-                </h3>
-                <div className="space-y-2.5">
-                  {[...usersList]
-                    .filter((u) => u.last_sign_in_at)
-                    .sort(
-                      (a, b) =>
-                        new Date(b.last_sign_in_at!).getTime() -
-                        new Date(a.last_sign_in_at!).getTime()
-                    )
-                    .slice(0, 6)
-                    .map((u) => (
-                      <div
-                        key={u.id}
-                        className="flex items-center justify-between rounded-2xl bg-surface-2/60 px-4 py-2.5 text-xs"
-                      >
-                        <div>
-                          <p className="font-semibold text-ink-1">{u.display_name}</p>
-                          <p className="text-[11px] text-ink-3 font-mono">{u.email}</p>
-                        </div>
-                        <div className="text-right">
-                          <span className="text-emerald-400 font-mono text-[11px]">
-                            {formatDateTime(u.last_sign_in_at)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                </div>
-              </div>
-
-              <div className="rounded-3xl border border-line bg-surface p-6 space-y-4">
-                <h3 className="text-sm font-bold text-ink-1">
-                  Top người dùng tạo nhiều hóa đơn nhất
-                </h3>
-                <div className="space-y-2.5">
-                  {[...usersList]
-                    .sort((a, b) => b.bills_count - a.bills_count)
-                    .slice(0, 6)
-                    .map((u, idx) => (
-                      <div
-                        key={u.id}
-                        className="flex items-center justify-between rounded-2xl bg-surface-2/60 px-4 py-2.5 text-xs"
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-400 font-bold font-mono text-[11px]">
-                            #{idx + 1}
-                          </span>
-                          <div>
-                            <p className="font-semibold text-ink-1">{u.display_name}</p>
-                            <p className="text-[11px] text-ink-3 font-mono">{u.email}</p>
-                          </div>
-                        </div>
-                        <span className="font-mono font-bold text-ink-1">
-                          {u.bills_count} hóa đơn
-                        </span>
-                      </div>
-                    ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        {activeTab === 'analytics' && user && <AdminActivityPanel locale={locale} owner={user.id} refresh={metricsRefresh} />}
 
         {activeTab === 'audit' && (
           <div className="rounded-3xl border border-line bg-surface p-6 shadow-xl space-y-5">
