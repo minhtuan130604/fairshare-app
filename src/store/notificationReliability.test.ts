@@ -17,6 +17,7 @@ const auth = vi.hoisted(() => ({
 
 const cloud = vi.hoisted(() => ({
   terminal: vi.fn(),
+  ack: vi.fn(),
   identities: vi.fn(),
   selections: [] as Array<{ table: string; fields: string }>,
 }));
@@ -24,6 +25,7 @@ const cloud = vi.hoisted(() => ({
 vi.mock('../lib/supabase', () => ({
   supabase: {
     rpc: (name: string) => {
+      if (name === 'fairshare_acknowledge_notification') return cloud.ack();
       if (name !== 'fairshare_list_received_share_refs') throw new Error(`Unexpected RPC: ${name}`);
       return cloud.terminal('bill_shares', { userId: auth.user?.id });
     },
@@ -148,6 +150,7 @@ function makeNotification(
     title,
     description: '',
     createdAt: '2026-12-01T12:00:00.000Z',
+    acknowledgedAt: null,
     isRead: false,
   };
 }
@@ -160,7 +163,8 @@ function systemRows(notification: AppNotification) {
         type: notification.type,
         title: notification.title,
         description: notification.description,
-        data: null,
+        data: notification.data ?? null,
+        acknowledged_at: notification.acknowledgedAt ?? null,
         is_read: notification.isRead,
         created_at: notification.createdAt,
       },
@@ -579,5 +583,42 @@ describe('P3.0B.1-B notification read reliability', () => {
       await vi.advanceTimersByTimeAsync(0);
       await pending;
     }
+  });
+});
+
+
+describe('P11C.6 acknowledgment transport', () => {
+  const critical = (): AppNotification => ({ ...makeNotification('11111111-1111-4111-8111-111111111111', 'Critical'), data: { source: 'admin_broadcast_v2', display_type: 'critical', requires_acknowledgment: true } });
+  it('maps acknowledgment in full and fast refreshes', async () => {
+    const n = { ...critical(), acknowledgedAt: '2026-12-08T00:00:00Z' };
+    cloud.terminal.mockImplementation((table: string) => Promise.resolve(table === 'notifications' ? systemRows(n) : rows(table)));
+    await useNotificationStore.getState().fetchNotifications();
+    expect(useNotificationStore.getState().notifications[0].acknowledgedAt).toBe(n.acknowledgedAt);
+    await useNotificationStore.getState().fetchNotifications(true);
+    expect(useNotificationStore.getState().notifications[0].acknowledgedAt).toBe(n.acknowledgedAt);
+    expect(cloud.selections.filter(s => s.table === 'notifications').every(s => s.fields.includes('acknowledged_at'))).toBe(true);
+  });
+  it('only writes acknowledgment after RPC success, supports retry and duplicate confirmation', async () => {
+    useNotificationStore.setState({ ownerId: 'user-a', notifications: [critical()] });
+    cloud.ack.mockReset().mockResolvedValueOnce({ data: null, error: { code: 'FAILED' } }).mockResolvedValueOnce({ data: '2026-12-08T00:00:00Z', error: null });
+    useNotificationStore.getState().markAllAsRead();
+    expect(useNotificationStore.getState().notifications[0].acknowledgedAt).toBeNull();
+    await expect(useNotificationStore.getState().acknowledgeNotification(critical().id)).rejects.toThrow();
+    expect(useNotificationStore.getState().notifications[0].acknowledgedAt).toBeNull();
+    await useNotificationStore.getState().acknowledgeNotification(critical().id);
+    await useNotificationStore.getState().acknowledgeNotification(critical().id);
+    expect(cloud.ack).toHaveBeenCalledTimes(2);
+    expect(useNotificationStore.getState().notifications[0].acknowledgedAt).toBe('2026-12-08T00:00:00Z');
+  });
+  it('rejects late acknowledgment after an account switch', async () => {
+    const request = deferred<{ data: string; error: null }>();
+    useNotificationStore.setState({ ownerId: 'user-a', notifications: [critical()] });
+    cloud.ack.mockReset().mockReturnValue(request.promise);
+    const pending = useNotificationStore.getState().acknowledgeNotification(critical().id);
+    auth.user = { id: 'user-b', email: 'b@example.test' };
+    useNotificationStore.setState({ ownerId: 'user-b', notifications: [critical()] });
+    request.resolve({ data: '2026-12-08T00:00:00Z', error: null });
+    await expect(pending).rejects.toThrow('STALE_SESSION');
+    expect(useNotificationStore.getState().notifications[0].acknowledgedAt).toBeNull();
   });
 });

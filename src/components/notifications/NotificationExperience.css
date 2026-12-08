@@ -1,0 +1,19 @@
+.fs-notice { position: relative; margin: 12px 24px; padding: 14px; border: 1px solid var(--line, #dce3ef); border-radius: 12px; background: var(--surface, white); color: var(--ink, #14223b); font-size: 14px; overflow-wrap: anywhere; }
+.fs-notice__content { padding-right: 36px; }
+.fs-notice__content p { margin: 5px 0; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.fs-notice__close { position: absolute; right: 6px; top: 6px; min-width: 44px; min-height: 44px; }
+.fs-notice__link { color: var(--accent, #155eef); font-weight: 600; min-height: 44px; text-align: left; cursor: pointer; }
+.fs-notice--important, .fs-notice--critical { background: var(--fs-pending-background, #fff7e6); border-color: var(--fs-pending-text, #f3d28c); }
+.fs-notice--toast { position: fixed; top: 86px; right: 24px; width: min(390px, calc(100vw - 48px)); margin: 0; z-index: 45; box-shadow: 0 12px 30px #0002; }
+.fs-notification-dialog { width: min(850px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); padding: 0; margin: auto; border: 1px solid var(--line, #dfe6ef); border-radius: 18px; background: var(--surface, white); color: var(--ink, #14223b); overflow: auto; }
+.fs-notification-dialog::backdrop { background: #0008; }
+.fs-notification-article { display: flex; flex-direction: column; gap: 14px; padding: 20px; overflow-wrap: anywhere; }
+.fs-notification-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--accent, #155eef); font-size: 11px; }
+.fs-notification-meta button { flex-shrink: 0; min-width: 44px; min-height: 44px; }
+.fs-notification-article h2 { font-size: 30px; line-height: 1.3; font-weight: 600; }
+.fs-notification-art { display: flex; justify-content: center; align-items: center; height: 192px; border-radius: 14px; background: var(--accent-soft, #eff4ff); }
+.fs-notification-art img { width: 180px; height: 180px; object-fit: contain; }
+.fs-notification-body { white-space: pre-wrap; font-size: 14px; line-height: 1.75; }
+.fs-notification-article .btn { min-height: 48px; white-space: normal; }
+.fs-notification-back { background: var(--accent-soft, #eff4ff); color: var(--accent, #155eef); }
+@media (max-width: 600px) { .fs-notification-article h2 { font-size: 22px; } .fs-notification-art { height: 156px; } .fs-notification-art img { width: 144px; height: 144px; } }

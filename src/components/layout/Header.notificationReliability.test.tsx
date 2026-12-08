@@ -37,7 +37,7 @@ const testState = vi.hoisted(() => {
     }),
     from(table: string) {
       const query: any = {};
-      for (const method of ['select', 'eq', 'or', 'in', 'order', 'limit', 'not']) query[method] = vi.fn(() => query);
+      for (const method of ['update', 'select', 'eq', 'or', 'in', 'order', 'limit', 'not']) query[method] = vi.fn(() => query);
       query.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
         const queued = table === 'notifications' ? notificationQueue.shift() : undefined;
         if (table === 'notifications') {
@@ -263,4 +263,28 @@ describe('P3.0C-B.2 notification INSERT burst coalescing', () => {
 
     expect(testState.notificationReads).toBe(1);
   });
+});
+
+
+it('opens system announcements as readable content instead of navigating to workspace', async () => {
+  const navigate = vi.fn();
+  await act(async () => { root!.render(<Header activePage="home" onNavigate={navigate} />); await flush(); });
+  testState.notificationQueue.push(Promise.resolve({ data: [notificationRow('Read this announcement')], error: null }));
+  await act(async () => { (host!.querySelector('[aria-label="notifications"]') as HTMLButtonElement).click(); await flush(); });
+  const item = [...host!.querySelectorAll('button')].find(b => b.textContent?.includes('Read this announcement'));
+  expect(item).toBeTruthy();
+  await act(async () => item!.click());
+  expect(host!.querySelector('dialog[open]')?.textContent).toContain('Read this announcement');
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it('keeps friend and shared bill navigation unchanged', async () => {
+  const navigate = vi.fn();
+  await act(async () => { root!.render(<Header activePage="home" onNavigate={navigate} />); await flush(); });
+  for (const [type, target] of [['friend_request', 'groups'], ['bill_shared', 'workspace']] as const) {
+    testState.notificationQueue.push(Promise.resolve({ data: [{ ...notificationRow(type), type, data: { billId: 'bill-1' } }], error: null }));
+    await act(async () => { (host!.querySelector('[aria-label="notifications"]') as HTMLButtonElement).click(); await flush(); });
+    const item = [...host!.querySelectorAll('button')].find(b => b.textContent?.includes(type));
+    expect(item).toBeTruthy(); await act(async () => item!.click()); expect(navigate).toHaveBeenLastCalledWith(target);
+  }
 });

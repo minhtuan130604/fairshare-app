@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { supabase } from '../lib/supabase';
 import { getAccountIdentities } from '../lib/accountIdentity';
 import { useAuthStore } from './useAuthStore';
+import { createAdminExpansionService } from '../lib/adminExpansionService';
+import { notificationPresentation } from '../lib/notificationPresentation';
 import { bounded } from './saveQueue';
 
 export type NotificationType = 'friend_request' | 'bill_shared' | 'support_reply' | 'system_announcement' | 'transfer_reported';
@@ -13,7 +15,14 @@ export interface AppNotification {
   description: string;
   createdAt: string;
   isRead: boolean;
+  acknowledgedAt?: string | null;
   data?: {
+    source?: unknown;
+    fallback_locale?: unknown;
+    source_locale?: unknown;
+    display_type?: unknown;
+    recipient_scope?: unknown;
+    requires_acknowledgment?: unknown;
     requestId?: string;
     billId?: string;
     shareId?: string;
@@ -45,6 +54,8 @@ function mergeNotifications(system: AppNotification[], derived: AppNotification[
 
 interface NotificationState {
   notifications: AppNotification[];
+  ownerId: string | null;
+  acknowledgeNotification: (id: string) => Promise<void>;
   isLoading: boolean;
   error: string | null;
   fetchNotifications: (force?: boolean) => Promise<void>;
@@ -103,6 +114,7 @@ function clearScheduledNotificationRefresh(userId?: string) {
 
 export const useNotificationStore = create<NotificationState>((set, get) => ({
   notifications: [],
+  ownerId: null,
   isLoading: false,
   error: null,
 
@@ -114,7 +126,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       fetchGeneration += 1;
       lastFetchedUserId = null;
       hasFullNotificationFetch = false;
-      set({ notifications: [], isLoading: false, error: null });
+      set({ notifications: [], ownerId: null, isLoading: false, error: null });
       return;
     }
     if (isFetchingInProgress) {
@@ -140,7 +152,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       clearScheduledNotificationRefresh();
       hasFullNotificationFetch = false;
       lastFetchTimestamp = 0;
-      set({ notifications: [], error: null });
+      set({ notifications: [], ownerId: user.id, error: null });
     }
     lastFetchedUserId = user.id;
     const generation = ++fetchGeneration;
@@ -158,7 +170,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       if (force && lastFetchedUserId === user.id && hasFullNotificationFetch) {
         const { data: systemRows, error } = await bounded(supabase
           .from('notifications')
-          .select('id, type, title, description, data, is_read, created_at')
+          .select('id, type, title, description, data, is_read, acknowledged_at, created_at')
           .eq('user_id', user.id)
           .order('created_at', { ascending: false })
           .limit(30));
@@ -171,6 +183,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
           title: row.title || row.type,
           description: row.description || '',
           createdAt: row.created_at || new Date().toISOString(),
+          acknowledgedAt: typeof row.acknowledged_at === 'string' && Number.isFinite(Date.parse(row.acknowledged_at)) ? row.acknowledged_at : null,
           isRead: Boolean(row.is_read) || readIds.has(row.id),
           data: row.data || undefined,
         }));
@@ -217,7 +230,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       // 4. Thông báo hệ thống
       const { data: systemRows, error: systemError } = await bounded(supabase
         .from('notifications')
-        .select('id, type, title, description, data, is_read, created_at')
+        .select('id, type, title, description, data, is_read, acknowledged_at, created_at')
         .eq('user_id', user.id)
         .order('created_at', { ascending: false })
         .limit(30));
@@ -297,6 +310,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         title: row.title || row.type,
         description: row.description || '',
         createdAt: row.created_at || new Date().toISOString(),
+        acknowledgedAt: typeof row.acknowledged_at === 'string' && Number.isFinite(Date.parse(row.acknowledged_at)) ? row.acknowledged_at : null,
         isRead: Boolean(row.is_read) || readIds.has(row.id),
         data: row.data || undefined,
       }));
@@ -378,9 +392,26 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     }
   },
 
+  acknowledgeNotification: async (id) => {
+    const auth = useAuthStore.getState();
+    const userId = auth.user?.id;
+    const session = auth.session;
+    const generation = fetchGeneration;
+    const row = get().notifications.find(n => n.id === id);
+    if (!supabase || !userId || get().ownerId !== userId || !row || !notificationPresentation(row, 'en').requiresAcknowledgment) throw new Error('INVALID_NOTIFICATION');
+    if (row.acknowledgedAt) return;
+    const current = () => useAuthStore.getState().user?.id === userId && useAuthStore.getState().session === session && get().ownerId === userId;
+    const acknowledgedAt = await createAdminExpansionService(supabase, current).acknowledge(id);
+    if (!current() || generation !== fetchGeneration) {
+      if (current()) get().scheduleNotificationRefresh();
+      return;
+    }
+    set({ notifications: get().notifications.map(n => n.id === id ? { ...n, acknowledgedAt } : n) });
+  },
+
   markAsRead: (notificationId) => {
     const user = useAuthStore.getState().user;
-    if (!user) return;
+    if (!user || get().ownerId !== user.id) return;
     const ids = getReadIds(user.id);
     ids.add(notificationId);
     saveReadIds(user.id, ids);
@@ -396,7 +427,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
   markAllAsRead: () => {
     const user = useAuthStore.getState().user;
-    if (!user) return;
+    if (!user || get().ownerId !== user.id) return;
     const ids = getReadIds(user.id);
     get().notifications.forEach((notification) => ids.add(notification.id));
     saveReadIds(user.id, ids);

@@ -1,3 +1,4 @@
+import { useActivityRecording } from './hooks/useActivityRecording';
 import { useShallow } from 'zustand/react/shallow';
 
 import { lazy, Suspense, useState } from 'react';
@@ -47,6 +48,7 @@ const PublicBillPage = lazy(() => import('./pages/PublicBillPage').then(({ Publi
 
 function AppContent() {
   useRealtimeBills();
+  useActivityRecording();
   const desktopWorkspace = useDesktopWorkspace();
 
   const {

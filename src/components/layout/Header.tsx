@@ -1,3 +1,6 @@
+import { NotificationExperience } from '../notifications/NotificationExperience';
+import { notificationPresentation } from '../../lib/notificationPresentation';
+import type { AppNotification } from '../../store/useNotificationStore';
 import { useShallow } from 'zustand/react/shallow';
 import { PipEmptyArtwork } from '../mascot/PipEmptyArtwork';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -61,6 +64,7 @@ function normalizeString(str: string): string {
 }
 
 export function Header({ activePage, onNavigate, neoSingleBill = false, onShare, onNewBill }: HeaderProps) {
+  const [notificationDetail, setNotificationDetail] = useState<{ userId: string; id: string } | null>(null);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
@@ -85,6 +89,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
       i18n?: Partial<Record<'vi' | 'en' | 'ru' | 'zh', { title?: string; description?: string }>>;
     };
   }) => {
+    if (notification.type === 'system_announcement') return notificationPresentation(notification as AppNotification, locale);
     const translation = notification.data?.i18n?.[locale];
     const transferReportedTitles = {
       vi: 'Báo chuyển tiền',
@@ -125,7 +130,10 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
     };
   };
 
-  const notifications = useNotificationStore((state) => state.notifications);
+  const notificationRows = useNotificationStore((state) => state.notifications);
+  const notificationOwner = useNotificationStore((state) => state.ownerId);
+  const notifications = notificationOwner === user?.id ? notificationRows : [];
+  useEffect(() => { setNotificationDetail(null); setIsNotificationsOpen(false); }, [user?.id]);
   const fetchNotifications = useNotificationStore((state) => state.fetchNotifications);
   const scheduleNotificationRefresh = useNotificationStore((state) => state.scheduleNotificationRefresh);
   const cancelNotificationRefresh = useNotificationStore((state) => state.cancelNotificationRefresh);
@@ -230,6 +238,9 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
           scheduleNotificationRefresh();
         }
       )
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notifications', filter: `user_id=eq.${subscribedUserId}` }, () => {
+        if (isSubscriptionActive && useAuthStore.getState().user?.id === subscribedUserId) scheduleNotificationRefresh();
+      })
       .subscribe();
 
     return () => {
@@ -529,6 +540,11 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                               markAsRead(notification.id);
                               setIsNotificationsOpen(false);
 
+                              if (notifType === 'system_announcement' && user) {
+                                setNotificationDetail({ userId: user.id, id: notification.id });
+                                return;
+                              }
+
                               if (notifType === 'support_reply') {
                                 window.dispatchEvent(new CustomEvent('open-support-widget'));
                                 return;
@@ -652,6 +668,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
         </div>
       </header>
 
+      {user && <NotificationExperience key={user.id} userId={user.id} selectedId={notificationDetail?.userId === user.id ? notificationDetail.id : null} onClose={() => { setNotificationDetail(null); setIsNotificationsOpen(true); }} />}
       <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
     </>
   );
