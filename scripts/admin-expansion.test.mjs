@@ -1,0 +1,27 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createAdminExpansionService} from '../src/lib/adminExpansionService.ts';
+const setup = (data, error = null) => {
+ const calls=[]; let current=true;
+ const api=createAdminExpansionService({rpc:async (...args)=>{calls.push(args);return {data,error};},functions:{invoke:async (...args)=>{calls.push(args);return {data,error};}}},()=>current,20);
+ return {api,calls,stale:()=>{current=false;}};
+};
+const input={requestId:'same-id',i18n:{en:{title:'Title',description:'Text'}},sourceLocale:'en',fallbackLocale:'en',scope:'selected',recipientIds:['u'],displayType:'critical'};
+test('broadcast preserves retry identity and explicit selection',async()=>{const {api,calls}=setup(1); await api.broadcast(input);await api.broadcast(input); assert.deepEqual(calls[0],['fairshare_admin_broadcast_v2',{p_request_id:'same-id',p_i18n:input.i18n,p_source_locale:'en',p_fallback_locale:'en',p_scope:'selected',p_recipient_ids:['u'],p_display_type:'critical'}]);assert.deepEqual(calls[0],calls[1]);});
+test('reject malformed broadcast result',async()=>assert.rejects(setup('1').api.broadcast(input),{code:'INVALID_RESPONSE'}));
+test('translate exact target drafts',async()=>{const {api,calls}=setup({drafts:{vi:{title:'T',description:'D'}}});const req={sourceLocale:'en',targetLocales:['vi'],source:input.i18n.en};assert.deepEqual(await api.translate(req),{vi:{title:'T',description:'D'}});assert.deepEqual(calls,[['admin-translate-notification',{body:req}]]);});
+test('reject unexpected translation locale',async()=>assert.rejects(setup({drafts:{ru:{title:'T',description:'D'}}}).api.translate({sourceLocale:'en',targetLocales:['vi'],source:input.i18n.en}),{code:'INVALID_RESPONSE'}));
+test('role expected value sent',async()=>{const {api,calls}=setup('admin');assert.equal(await api.setRole('u','user','admin'),'admin');assert.deepEqual(calls[0],['fairshare_admin_set_role',{p_target_user_id:'u',p_expected_role:'user',p_new_role:'admin'}]);});
+test('activity false means already recorded, not failure',async()=>assert.equal(await setup(false).api.recordActivity(),false));
+test('ack timestamp validated',async()=>assert.equal(await setup('2026-12-08T10:00:00Z').api.acknowledge('id'),'2026-12-08T10:00:00Z'));
+const filters={type:'feedback',status:null,priority:null,limit:30,offset:0};
+test('queue retains empty page and exact filters',async()=>{const {api,calls}=setup({total:0,items:[]});assert.deepEqual(await api.queue(filters),{total:0,items:[]});assert.deepEqual(calls[0],['fairshare_admin_support_queue',{p_type:'feedback',p_status:null,p_priority:null,p_limit:30,p_offset:0}]);});
+test('invalid queue row fails closed',async()=>assert.rejects(setup({total:1,items:[{}]}).api.queue(filters),{code:'INVALID_RESPONSE'}));
+test('triage carries optimistic concurrency fields',async()=>{const {api,calls}=setup({id:'i',status:'closed',priority:'high'});await api.triage('i','pending','normal','closed','high');assert.deepEqual(calls[0],['fairshare_admin_triage_support',{p_id:'i',p_expected_status:'pending',p_expected_priority:'normal',p_status:'closed',p_priority:'high'}]);});
+test('reply response checked',async()=>assert.rejects(setup({id:'other',status:'resolved',admin_reply:'ok',replied_at:'now'}).api.reply('i','pending','ok'),{code:'INVALID_RESPONSE'}));
+test('server conflict code preserved',async()=>assert.rejects(setup(null,{code:'40001',message:'private'}).api.setRole('u','user','admin'),{code:'40001',message:'40001'}));
+test('stale session blocks before request',async()=>{const {api,calls,stale}=setup(true);stale();await assert.rejects(api.recordActivity(),{code:'STALE_SESSION'});assert.equal(calls.length,0);});
+test('stale response cannot commit',async()=>{let current=true;let finish;const api=createAdminExpansionService({rpc:()=>new Promise(r=>{finish=r;}),functions:{invoke:async()=>({data:null,error:null})}},()=>current);const pending=api.recordActivity();current=false;finish({data:true,error:null});await assert.rejects(pending,{code:'STALE_SESSION'});});
+test('timeout does not retry',async()=>{let calls=0;const api=createAdminExpansionService({rpc:()=>{calls++;return new Promise(()=>{});},functions:{invoke:async()=>({data:null,error:null})}},()=>true,5);await assert.rejects(api.broadcast(input),{code:'TIMEOUT'});assert.equal(calls,1);});
+test('metrics missing coverage not fabricated',async()=>{const keys=[1,7,30].flatMap(n=>['current','previous'].map(p=>`${n}_${p}`));const m={timezone:'UTC',as_of:'now',collection_started_at:'then',first_full_day:'day',current_day_partial:true,signup_basis:'existing_non_guest_accounts',active_windows:Object.fromEntries(keys.map(k=>[k,null])),signup_windows:Object.fromEntries(keys.map(k=>[k,0])),daily:Array.from({length:7},()=>({day:'day',active:null,signups:0}))};assert.deepEqual(await setup(m).api.activityMetrics(7),m);m.daily.pop();await assert.rejects(setup(m).api.activityMetrics(7),{code:'INVALID_RESPONSE'});});
+test('legacy nullable contact fields are preserved',async()=>{const row={id:'i',user_id:null,user_email:null,user_name:null,type:'support',message:'old',rating:null,status:'pending',priority:'normal',admin_reply:null,replied_at:null,created_at:'2026-12-08T10:00:00Z'};assert.deepEqual(await setup({total:1,items:[row]}).api.queue({...filters,type:'support'}),{total:1,items:[row]});});
