@@ -117,7 +117,7 @@
 .dark .neo-profile-panel { border-color: transparent; }
 .dark .neo-profile-security-link { background: var(--fs-elevated); }
 @media (max-width: 1023px) {
-  .neo-profile-page { padding: 22px 24px 44px; }
+  .neo-profile-page { padding: 22px 24px 16px; }
   .neo-profile-kicker { display: block; }
   .neo-profile-heading { margin-bottom: 24px; }
   .neo-profile-hero { display: block; position: relative; isolation: isolate; overflow: hidden; min-height: 147px; padding: 18px; border: 0; background: linear-gradient(120deg, #1943c9, #2053df); color: white; border-radius: 20px; }
@@ -153,7 +153,7 @@
   .neo-profile-dialog-content { padding: 3px 24px 24px; }
 }
 @media (max-width: 420px) {
-  .neo-profile-page { padding: 20px 16px 40px; }
+  .neo-profile-page { padding: 20px 16px 16px; }
   .neo-profile-heading h1 { font-size: 27px; }
   .neo-profile-dialog-heading { padding-inline: 18px; }
   .neo-profile-dialog-content { padding-inline: 18px; }

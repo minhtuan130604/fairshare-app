@@ -32,7 +32,7 @@ export function FirstSignInGuide({ kind }: { kind: GuideKind }) {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    if (!supabase || typeof HTMLDialogElement.prototype.showModal !== 'function') return;
+    if (!supabase || typeof HTMLDialogElement.prototype.show !== 'function') return;
     request.current ??= bounded(supabase.rpc('fairshare_claim_first_sign_in_bill_guide', { p_kind: kind }))
       .then(({ data, error }) => !error && data === true, () => false);
     let active = true;
@@ -90,7 +90,9 @@ function PipGuide({ kind, onClose }: { kind: GuideKind; onClose: () => void }) {
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    dialog.showModal();
+    // The guide is positioned over the current page and must not make the page inert.
+    // showModal() disables document scrolling until the guide closes.
+    dialog.show();
     const target = findTarget();
     target?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
     let attempts = 0;

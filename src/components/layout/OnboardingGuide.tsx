@@ -8,33 +8,33 @@ const ONBOARDING_COPY = {
   vi: {
     guide: 'Hướng dẫn', title: 'Chia hóa đơn trong 3 bước', hide: 'Ẩn hướng dẫn',
     steps: [
-      { title: 'Chụp/quét hóa đơn', description: 'Chụp hoặc tải ảnh hóa đơn để thêm các món.' },
-      { title: 'Chọn người chia', description: 'Thêm thành viên và chọn ai dùng từng món.' },
-      { title: 'Kiểm tra và thanh toán', description: 'Kiểm tra phần chia và thông tin chuyển khoản.' },
+      { title: 'Chụp/quét hóa đơn', description: 'Chụp hoặc tải ảnh hóa đơn để thêm các món' },
+      { title: 'Chọn người chia', description: 'Thêm thành viên và chọn ai dùng từng món' },
+      { title: 'Kiểm tra và thanh toán', description: 'Kiểm tra phần chia và thông tin chuyển khoản' },
     ],
   },
   en: {
     guide: 'Guide', title: 'Split a bill in 3 steps', hide: 'Hide guide',
     steps: [
-      { title: 'Capture/scan a receipt', description: 'Take or upload a receipt photo to add items.' },
-      { title: 'Choose who shares', description: 'Add members and choose who shares each item.' },
-      { title: 'Review and pay', description: 'Review each share and the transfer details.' },
+      { title: 'Capture/scan a receipt', description: 'Take or upload a receipt photo to add items' },
+      { title: 'Choose who shares', description: 'Add members and choose who shares each item' },
+      { title: 'Review and pay', description: 'Review each share and the transfer details' },
     ],
   },
   ru: {
     guide: 'Инструкция', title: 'Разделите счёт за 3 шага', hide: 'Скрыть инструкцию',
     steps: [
-      { title: 'Сфотографируйте чек', description: 'Сделайте или загрузите фото чека, чтобы добавить позиции.' },
-      { title: 'Выберите участников', description: 'Добавьте участников и укажите, кто делит каждую позицию.' },
-      { title: 'Проверьте и оплатите', description: 'Проверьте долю каждого и реквизиты для перевода.' },
+      { title: 'Сфотографируйте чек', description: 'Сделайте или загрузите фото чека, чтобы добавить позиции' },
+      { title: 'Выберите участников', description: 'Добавьте участников и укажите, кто делит каждую позицию' },
+      { title: 'Проверьте и оплатите', description: 'Проверьте долю каждого и реквизиты для перевода' },
     ],
   },
   zh: {
     guide: '使用指南', title: '三步轻松分摊账单', hide: '隐藏指南',
     steps: [
-      { title: '拍摄或扫描小票', description: '拍摄或上传小票照片，添加消费项目。' },
-      { title: '选择分摊成员', description: '添加成员，并选择每项消费的分摊人。' },
-      { title: '核对并付款', description: '核对每人的分摊金额和转账信息。' },
+      { title: '拍摄或扫描小票', description: '拍摄或上传小票照片，添加消费项目' },
+      { title: '选择分摊成员', description: '添加成员，并选择每项消费的分摊人' },
+      { title: '核对并付款', description: '核对每人的分摊金额和转账信息' },
     ],
   },
 } as const;

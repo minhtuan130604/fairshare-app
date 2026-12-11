@@ -40,9 +40,9 @@ export function useWorkspaceBrowserEffects({ theme, activePage, userId, importBi
   }, [theme]);
 
   useLayoutEffect(() => {
-    const wasHistory = previousActivePageRef.current === 'history';
+    const previousPage = previousActivePageRef.current;
     previousActivePageRef.current = activePage;
-    if (!wasHistory || activePage !== 'workspace') return;
+    if (previousPage === activePage) return;
 
     const resetDocumentScroll = () => {
       window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
@@ -61,7 +61,7 @@ export function useWorkspaceBrowserEffects({ theme, activePage, userId, importBi
     const shareId = searchParams.get('share');
 
     if (billData && importBillFromURL(billData)) {
-      window.history.replaceState({}, '', window.location.pathname);
+      window.history.replaceState(window.history.state, '', window.location.pathname);
       return;
     }
 
@@ -69,7 +69,7 @@ export function useWorkspaceBrowserEffects({ theme, activePage, userId, importBi
     const cloudId = shareId || billData;
     if (cloudId && userId) {
       void Promise.resolve(loadBillFromHistory(cloudId)).then(() => {
-        window.history.replaceState({}, '', window.location.pathname);
+        window.history.replaceState(window.history.state, '', window.location.pathname);
       });
     }
   }, [importBillFromURL, loadBillFromHistory, userId]);

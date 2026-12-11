@@ -201,7 +201,7 @@ function AppContent() {
         onNavigate={(page) => { handleNavigate(page); if (page === 'workspace') setMobileTab('items'); }}
       />
 
-      <div className="workspace-content flex-1 pb-24 lg:pb-8">
+      <div className="workspace-content flex-1">
         <Suspense fallback={<p role="status" className="py-12 text-center text-ink-2">{t('loading', locale)}</p>}>
         {activePage === 'home' && <HomePage onNavigate={handleNavigate} onScan={() => { if (currentBill.isSharedBill || isBillReadOnly(currentBill, user?.id)) initializeNewBill(); handleNavigate('workspace'); openScan(); }} onNewBill={() => { void handleNewBill(); }} />}
 
@@ -218,7 +218,7 @@ function AppContent() {
         )}
 
         {activePage === 'analytics' && (
-          <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+          <main className="mx-auto max-w-7xl px-4 pt-6 lg:pb-6 sm:px-6 lg:px-8">
             <Suspense fallback={<p className="py-12 text-center text-ink-2">{t('loading', locale)}</p>}>
               <SpendingAnalyticsDashboard />
               {session?.user.id === userId && <FirstSignInGuide key={`${userId}:${identityEpoch}:reports`} kind="reports" />}

@@ -7,10 +7,10 @@ import { useLocale } from '../../hooks/useLocale';
 import { useAuthStore } from '../../store/useAuthStore';
 
 const COPY = {
-  vi: { manage: 'Quản lý quyền truy cập', close: 'Thu gọn', empty: 'Chưa chia sẻ trực tiếp cho ai.', remove: 'Thu hồi', confirm: 'Thu hồi quyền xem của người này?', cancel: 'Hủy', loading: 'Đang tải…', error: 'Không thể cập nhật quyền truy cập. Vui lòng thử lại.', more: 'Xem thêm', account: 'Tài khoản' },
-  en: { manage: 'Manage access', close: 'Collapse', empty: 'No direct recipients yet.', remove: 'Revoke', confirm: 'Revoke access for this recipient?', cancel: 'Cancel', loading: 'Loading…', error: 'Could not update access. Please retry.', more: 'Show more', account: 'Account' },
-  ru: { manage: 'Управление доступом', close: 'Свернуть', empty: 'Получателей пока нет.', remove: 'Отозвать', confirm: 'Отозвать доступ получателя?', cancel: 'Отмена', loading: 'Загрузка…', error: 'Не удалось обновить доступ. Повторите попытку.', more: 'Показать ещё', account: 'Аккаунт' },
-  zh: { manage: '管理访问权限', close: '收起', empty: '暂无直接接收者。', remove: '撤销', confirm: '撤销此接收者的访问权限？', cancel: '取消', loading: '加载中…', error: '无法更新访问权限，请重试。', more: '显示更多', account: '账号' },
+  vi: { manage: 'Quản lý quyền truy cập', close: 'Thu gọn', empty: 'Chưa chia sẻ trực tiếp cho ai', remove: 'Thu hồi', confirm: 'Thu hồi quyền xem của người này?', cancel: 'Hủy', loading: 'Đang tải…', error: 'Không thể cập nhật quyền truy cập. Vui lòng thử lại.', more: 'Xem thêm', account: 'Tài khoản' },
+  en: { manage: 'Manage access', close: 'Collapse', empty: 'No direct recipients yet', remove: 'Revoke', confirm: 'Revoke access for this recipient?', cancel: 'Cancel', loading: 'Loading…', error: 'Could not update access. Please retry.', more: 'Show more', account: 'Account' },
+  ru: { manage: 'Управление доступом', close: 'Свернуть', empty: 'Получателей пока нет', remove: 'Отозвать', confirm: 'Отозвать доступ получателя?', cancel: 'Отмена', loading: 'Загрузка…', error: 'Не удалось обновить доступ. Повторите попытку.', more: 'Показать ещё', account: 'Аккаунт' },
+  zh: { manage: '管理访问权限', close: '收起', empty: '暂无直接接收者', remove: '撤销', confirm: '撤销此接收者的访问权限？', cancel: '取消', loading: '加载中…', error: '无法更新访问权限，请重试。', more: '显示更多', account: '账号' },
 } as const;
 
 type Share = { id: string; receiver_id: string; name: string; avatar?: string };

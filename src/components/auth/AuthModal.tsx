@@ -14,7 +14,7 @@ const PHONE_LOGIN_ENABLED = false; // Phone OTP is not available in FairShare ye
 const AUTH_TEXT = {
   vi: {
     loginPassword: 'Mật khẩu',
-    switchTitle: 'Đổi tài khoản', switchSub: 'Đăng nhập tài khoản khác. Đóng cửa sổ sẽ giữ nguyên tài khoản hiện tại.', loginTitle: 'Chào mừng bạn quay lại', loginSub: 'Đăng nhập để đồng bộ hóa đơn và nhóm của bạn.', registerTitle: 'Tạo tài khoản FairShare', registerSub: 'Miễn phí để bắt đầu chia chi phí cùng nhau.', forgot: 'Quên mật khẩu?', forgotTitle: 'Khôi phục mật khẩu', forgotSub: 'Nhập email để nhận liên kết đặt lại mật khẩu.', reset: 'Gửi liên kết khôi phục', checkTitle: 'Kiểm tra email của bạn', checkSub: 'Nếu email được liên kết với một tài khoản, liên kết đặt lại mật khẩu sẽ được gửi đến hộp thư.', tryAnother: 'Thử email khác', back: 'Quay lại đăng nhập', trust: 'Đăng nhập an toàn · Không nhập mật khẩu ngân hàng', showPassword: 'Hiện mật khẩu', hidePassword: 'Ẩn mật khẩu',
+    switchTitle: 'Đổi tài khoản', switchSub: 'Đăng nhập tài khoản khác. Đóng cửa sổ sẽ giữ nguyên tài khoản hiện tại.', loginTitle: 'Chào mừng bạn quay lại', loginSub: 'Đăng nhập để đồng bộ hóa đơn và nhóm của bạn', registerTitle: 'Tạo tài khoản FairShare', registerSub: 'Miễn phí để bắt đầu chia chi phí cùng nhau', forgot: 'Quên mật khẩu?', forgotTitle: 'Khôi phục mật khẩu', forgotSub: 'Nhập email để nhận liên kết đặt lại mật khẩu', reset: 'Gửi liên kết khôi phục', checkTitle: 'Kiểm tra email của bạn', checkSub: 'Nếu email được liên kết với một tài khoản, liên kết đặt lại mật khẩu sẽ được gửi đến hộp thư', tryAnother: 'Thử email khác', back: 'Quay lại đăng nhập', trust: 'Đăng nhập an toàn · Không nhập mật khẩu ngân hàng', showPassword: 'Hiện mật khẩu', hidePassword: 'Ẩn mật khẩu',
     modalTitle: 'Tài khoản FairShare',
     login: 'Đăng nhập',
     signup: 'Đăng ký',
@@ -30,7 +30,7 @@ const AUTH_TEXT = {
   },
   en: {
     loginPassword: 'Password',
-    switchTitle: 'Switch account', switchSub: 'Sign in to another account. Closing this window keeps your current session.', loginTitle: 'Welcome back', loginSub: 'Sign in to sync your shared bills and groups.', registerTitle: 'Create your FairShare account', registerSub: 'Free to get started. Split expenses together.', forgot: 'Forgot password?', forgotTitle: 'Reset your password', forgotSub: 'Enter your email to receive a password reset link.', reset: 'Send reset link', checkTitle: 'Check your email', checkSub: 'If an account matches this email, a password reset link will be sent to your inbox.', tryAnother: 'Try another email', back: 'Back to sign in', trust: 'Secure sign-in · Never enter bank passwords', showPassword: 'Show password', hidePassword: 'Hide password',
+    switchTitle: 'Switch account', switchSub: 'Sign in to another account. Closing this window keeps your current session.', loginTitle: 'Welcome back', loginSub: 'Sign in to sync your shared bills and groups', registerTitle: 'Create your FairShare account', registerSub: 'Free to get started. Split expenses together', forgot: 'Forgot password?', forgotTitle: 'Reset your password', forgotSub: 'Enter your email to receive a password reset link', reset: 'Send reset link', checkTitle: 'Check your email', checkSub: 'If an account matches this email, a password reset link will be sent to your inbox', tryAnother: 'Try another email', back: 'Back to sign in', trust: 'Secure sign-in · Never enter bank passwords', showPassword: 'Show password', hidePassword: 'Hide password',
     modalTitle: 'FairShare Account',
     login: 'Log In',
     signup: 'Sign Up',
@@ -46,7 +46,7 @@ const AUTH_TEXT = {
   },
   ru: {
     loginPassword: 'Пароль',
-    switchTitle: 'Сменить аккаунт', switchSub: 'Войдите в другой аккаунт. Закрытие окна сохранит текущую сессию.', loginTitle: 'С возвращением!', loginSub: 'Войдите, чтобы синхронизировать счета и группы.', registerTitle: 'Создать аккаунт FairShare', registerSub: 'Начните бесплатно и делите расходы вместе.', forgot: 'Забыли пароль?', forgotTitle: 'Восстановление пароля', forgotSub: 'Введите email, чтобы получить ссылку для восстановления.', reset: 'Отправить ссылку', checkTitle: 'Проверьте почту', checkSub: 'Если аккаунт с таким адресом существует, письмо со ссылкой будет отправлено.', tryAnother: 'Другой email', back: 'Вернуться ко входу', trust: 'Безопасный вход · Не вводите банковские пароли', showPassword: 'Показать пароль', hidePassword: 'Скрыть пароль',
+    switchTitle: 'Сменить аккаунт', switchSub: 'Войдите в другой аккаунт. Закрытие окна сохранит текущую сессию.', loginTitle: 'С возвращением!', loginSub: 'Войдите, чтобы синхронизировать счета и группы', registerTitle: 'Создать аккаунт FairShare', registerSub: 'Начните бесплатно и делите расходы вместе', forgot: 'Забыли пароль?', forgotTitle: 'Восстановление пароля', forgotSub: 'Введите email, чтобы получить ссылку для восстановления', reset: 'Отправить ссылку', checkTitle: 'Проверьте почту', checkSub: 'Если аккаунт с таким адресом существует, письмо со ссылкой будет отправлено', tryAnother: 'Другой email', back: 'Вернуться ко входу', trust: 'Безопасный вход · Не вводите банковские пароли', showPassword: 'Показать пароль', hidePassword: 'Скрыть пароль',
     modalTitle: 'Аккаунт FairShare',
     login: 'Вход',
     signup: 'Регистрация',
@@ -62,7 +62,7 @@ const AUTH_TEXT = {
   },
   zh: {
     loginPassword: '密码',
-    switchTitle: '切换账户', switchSub: '登录其他账户。关闭窗口将保留当前登录状态。', loginTitle: '欢迎回来', loginSub: '登录以同步账单和群组。', registerTitle: '创建 FairShare 账户', registerSub: '免费开始，一起分摊开支。', forgot: '忘记密码？', forgotTitle: '重置密码', forgotSub: '请输入电子邮箱以接收重置链接。', reset: '发送重置链接', checkTitle: '请检查邮箱', checkSub: '如果该邮箱关联账户，我们会发送重置密码链接。', tryAnother: '使用其他邮箱', back: '返回登录', trust: '安全登录 · 请勿输入银行密码', showPassword: '显示密码', hidePassword: '隐藏密码',
+    switchTitle: '切换账户', switchSub: '登录其他账户。关闭窗口将保留当前登录状态。', loginTitle: '欢迎回来', loginSub: '登录以同步账单和群组', registerTitle: '创建 FairShare 账户', registerSub: '免费开始，一起分摊开支', forgot: '忘记密码？', forgotTitle: '重置密码', forgotSub: '请输入电子邮箱以接收重置链接', reset: '发送重置链接', checkTitle: '请检查邮箱', checkSub: '如果该邮箱关联账户，我们会发送重置密码链接', tryAnother: '使用其他邮箱', back: '返回登录', trust: '安全登录 · 请勿输入银行密码', showPassword: '显示密码', hidePassword: '隐藏密码',
     modalTitle: 'FairShare 账户',
     login: '登录',
     signup: '注册',

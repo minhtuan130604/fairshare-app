@@ -384,7 +384,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
         even: 'Bạn đã cân bằng',
         receiveHint: 'Người chuyển khoản sẽ báo thanh toán, bạn chỉ cần xác nhận khi đã nhận tiền.',
         payHint: 'Sau khi chuyển tiền, hãy báo đã thanh toán để người nhận xác nhận.',
-        evenHint: 'Hiện chưa có khoản chuyển tiền nào dành cho bạn.',
+        evenHint: 'Hiện chưa có khoản chuyển tiền nào dành cho bạn',
         transfers: 'giao dịch',
       },
       en: {
@@ -393,7 +393,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
         even: 'You are settled',
         receiveHint: 'Payers can report payment; confirm after the money reaches you.',
         payHint: 'After transferring, mark it as paid so the recipient can confirm it.',
-        evenHint: 'There are no pending transfers assigned to you right now.',
+        evenHint: 'There are no pending transfers assigned to you right now',
         transfers: 'transfers',
       },
       ru: {
@@ -402,7 +402,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
         even: 'Баланс закрыт',
         receiveHint: 'Плательщик отметит перевод, а вы подтвердите его после поступления денег.',
         payHint: 'После перевода отметьте оплату, чтобы получатель смог подтвердить поступление.',
-        evenHint: 'Сейчас для вас нет ожидающих переводов.',
+        evenHint: 'Сейчас для вас нет ожидающих переводов',
         transfers: 'переводов',
       },
       zh: {
@@ -411,7 +411,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
         even: '您已结清',
         receiveHint: '付款人可先标记为已付款，到账后您再确认收款。',
         payHint: '转账后请标记为已付款，收款人随后可以确认。',
-        evenHint: '当前没有分配给您的待处理转账。',
+        evenHint: '当前没有分配给您的待处理转账',
         transfers: '笔转账',
       },
     }[locale];
@@ -613,12 +613,12 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
             <h2 className="text-base font-semibold">{t('settlementTitle', locale)}</h2>
             <p className="text-sm text-ink-3">
               {locale === 'vi'
-                ? 'Thêm món vào các chặng, chọn người ứng tiền và phân chia món để xem các khoản cần chuyển.'
+                ? 'Thêm món vào các chặng, chọn người ứng tiền và phân chia món để xem các khoản cần chuyển'
                 : locale === 'ru'
-                ? 'Добавьте позиции, укажите плательщика и распределите расходы, чтобы увидеть переводы.'
+                ? 'Добавьте позиции, укажите плательщика и распределите расходы, чтобы увидеть переводы'
                 : locale === 'zh'
-                ? '在各阶段添加项目，指定付款人并分摊费用后，即可查看转账。'
-                : 'Add items to expenses, select who paid and assign shares to see transfers.'}
+                ? '在各阶段添加项目，指定付款人并分摊费用后，即可查看转账'
+                : 'Add items to expenses, select who paid and assign shares to see transfers'}
             </p>
           </section>
         ) : null}

@@ -254,16 +254,16 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
 
   const isDark = theme === 'dark';
   const groupBillsHeaderCopy = {
-    vi: { title: 'Hóa đơn nhóm', description: 'Theo dõi nhiều khoản chi trong một dòng thời gian chung.' },
-    en: { title: 'Group bills', description: 'Track multiple expenses in one shared timeline.' },
-    ru: { title: 'Групповые счета', description: 'Отслеживайте несколько расходов в общей временной шкале.' },
-    zh: { title: '群组账单', description: '在共享时间线上记录多笔支出。' },
+    vi: { title: 'Hóa đơn nhóm', description: 'Theo dõi nhiều khoản chi trong một dòng thời gian chung' },
+    en: { title: 'Group bills', description: 'Track multiple expenses in one shared timeline' },
+    ru: { title: 'Групповые счета', description: 'Отслеживайте несколько расходов в общей временной шкале' },
+    zh: { title: '群组账单', description: '在共享时间线上记录多笔支出' },
   } as const;
   const isTimelineBill = currentBill.mode === 'TIMELINE';
   const copy = {
     vi: { 
       sharedActivity: 'Hoạt động chia sẻ',
-      sharedActivityDetail: 'Hóa đơn được chia sẻ, lời mời kết bạn, phản hồi hỗ trợ và thông báo.',
+      sharedActivityDetail: 'Hóa đơn được chia sẻ, lời mời kết bạn, phản hồi hỗ trợ và thông báo',
       workspace: 'Workspace', 
       history: 'Lịch sử', 
       groups: 'Bạn bè', 
@@ -278,7 +278,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
     },
     en: { 
       sharedActivity: 'Your shared activity',
-      sharedActivityDetail: 'Shared bills, friend requests, support replies and announcements.',
+      sharedActivityDetail: 'Shared bills, friend requests, support replies and announcements',
       workspace: 'Workspace', 
       history: 'History', 
       groups: 'Groups', 
@@ -293,7 +293,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
     },
     ru: { 
       sharedActivity: 'Совместная активность',
-      sharedActivityDetail: 'Общие счета, запросы в друзья, ответы поддержки и объявления.',
+      sharedActivityDetail: 'Общие счета, запросы в друзья, ответы поддержки и объявления',
       workspace: 'Рабочее пространство', 
       history: 'История', 
       groups: 'Группы', 
@@ -308,7 +308,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
     },
     zh: { 
       sharedActivity: '共享活动',
-      sharedActivityDetail: '共享账单、好友请求、支持回复和公告。',
+      sharedActivityDetail: '共享账单、好友请求、支持回复和公告',
       workspace: '工作区', 
       history: '历史记录', 
       groups: '群组', 

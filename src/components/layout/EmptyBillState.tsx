@@ -2,10 +2,10 @@ import { PenLine, ScanLine } from 'lucide-react';
 import { useLocale } from '../../hooks/useLocale';
 
 const EMPTY_BILL_COPY = {
-  vi: { title: 'Bắt đầu với hóa đơn của bạn', description: 'Quét ảnh để AI nhận diện món ăn, hoặc nhập thủ công nếu bạn muốn kiểm soát từng dòng.', scan: 'Quét ảnh hóa đơn AI', manual: 'Nhập thủ công' },
-  en: { title: 'Start with your bill', description: 'Scan a receipt for AI extraction, or add items manually to review line by line.', scan: 'Scan receipt with AI', manual: 'Manual entry' },
-  ru: { title: 'Начните с вашего счёта', description: 'Сфотографируйте чек для ИИ-распознавания или добавьте позиции вручную.', scan: 'Сканировать чек ИИ', manual: 'Ввести вручную' },
-  zh: { title: '开始处理您的账单', description: '拍照让 AI 自动提取菜品，也可手动逐条输入。', scan: 'AI 扫描小票', manual: '手动输入' },
+  vi: { title: 'Bắt đầu với hóa đơn của bạn', description: 'Quét ảnh để AI nhận diện món ăn, hoặc nhập thủ công nếu bạn muốn kiểm soát từng dòng', scan: 'Quét ảnh hóa đơn AI', manual: 'Nhập thủ công' },
+  en: { title: 'Start with your bill', description: 'Scan a receipt for AI extraction, or add items manually to review line by line', scan: 'Scan receipt with AI', manual: 'Manual entry' },
+  ru: { title: 'Начните с вашего счёта', description: 'Сфотографируйте чек для ИИ-распознавания или добавьте позиции вручную', scan: 'Сканировать чек ИИ', manual: 'Ввести вручную' },
+  zh: { title: '开始处理您的账单', description: '拍照让 AI 自动提取菜品，也可手动逐条输入', scan: 'AI 扫描小票', manual: '手动输入' },
 } as const;
 
 interface EmptyBillStateProps {

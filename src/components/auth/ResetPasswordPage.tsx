@@ -10,7 +10,7 @@ import './AuthFigma.css';
 const RESET_COPY = {
   vi: {
     title: 'Tạo mật khẩu mới',
-    subtitle: 'Nhập mật khẩu mới cho tài khoản FairShare của bạn.',
+    subtitle: 'Nhập mật khẩu mới cho tài khoản FairShare của bạn',
     password: 'Mật khẩu mới (ít nhất 6 ký tự)',
     confirm: 'Xác nhận mật khẩu mới',
     submit: 'Lưu mật khẩu mới',
@@ -21,7 +21,7 @@ const RESET_COPY = {
   },
   en: {
     title: 'Create a new password',
-    subtitle: 'Enter a new password for your FairShare account.',
+    subtitle: 'Enter a new password for your FairShare account',
     password: 'New password (at least 6 characters)',
     confirm: 'Confirm new password',
     submit: 'Save new password',
@@ -32,7 +32,7 @@ const RESET_COPY = {
   },
   ru: {
     title: 'Создать новый пароль',
-    subtitle: 'Введите новый пароль для аккаунта FairShare.',
+    subtitle: 'Введите новый пароль для аккаунта FairShare',
     password: 'Новый пароль (не менее 6 символов)',
     confirm: 'Подтвердите новый пароль',
     submit: 'Сохранить новый пароль',
@@ -43,7 +43,7 @@ const RESET_COPY = {
   },
   zh: {
     title: '设置新密码',
-    subtitle: '为您的 FairShare 账户输入新密码。',
+    subtitle: '为您的 FairShare 账户输入新密码',
     password: '新密码（至少 6 位）',
     confirm: '确认新密码',
     submit: '保存新密码',
