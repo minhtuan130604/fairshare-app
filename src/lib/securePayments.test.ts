@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PERSISTENCE_TIMEOUT_MS } from '../store/saveQueue';
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -28,7 +29,7 @@ describe('secure payment lifecycle', () => {
     getSession.mockResolvedValue({ data: { session: { user: { id: 'account-a' } } }, error: null });
   });
 
-  afterEach(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.resetModules(); });
 
   it('deduplicates same-session ledger requests with the existing RPC contract', async () => {
     const flight = deferred<{ key: string }[]>();
@@ -43,6 +44,36 @@ describe('secure payment lifecycle', () => {
     expect(rpc).toHaveBeenCalledWith('fairshare_get_payment_ledger', {
       p_bill_id: 'bill-1',
     });
+  });
+
+  it('expires a stalled legacy read so refresh can fetch a fresh ledger', async () => {
+    vi.useFakeTimers();
+    const stalled = deferred<unknown[]>();
+    rpc.mockReturnValueOnce(stalled.promise.then(data => ({ data, error: null })));
+    const { readSecureLedger, PAYMENT_LEDGER_TIMEOUT } = await import('./securePayments');
+    const outcome = expect(readSecureLedger('bill-1', 'account-a')).rejects.toBe(PAYMENT_LEDGER_TIMEOUT);
+    await vi.advanceTimersByTimeAsync(PERSISTENCE_TIMEOUT_MS);
+    await outcome;
+    rpc.mockResolvedValueOnce({ data: [row('confirmed')], error: null });
+    await expect(readSecureLedger('bill-1', 'account-a')).resolves.toMatchObject([{ status: 'confirmed' }]);
+    stalled.resolve([row('pending')]);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(readSecureLedger('bill-1', 'account-a')).resolves.toMatchObject([{ status: 'confirmed' }]);
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not send a payment after a stalled preflight session check expires', async () => {
+    vi.useFakeTimers();
+    const session = deferred<{ data: { session: { user: { id: string } } }; error: null }>();
+    getSession.mockReturnValueOnce(session.promise);
+    const { writeSecurePayment } = await import('./securePayments');
+    const outcome = expect(writeSecurePayment('bill-1', 'transfer-1', 'report', 'account-a'))
+      .rejects.toThrow('Payment session check timed out');
+    await vi.advanceTimersByTimeAsync(PERSISTENCE_TIMEOUT_MS);
+    await outcome;
+    session.resolve({ data: { session: { user: { id: 'account-a' } } }, error: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it('rejects an unauthenticated or mismatched identity', async () => {
@@ -88,10 +119,12 @@ describe('secure payment lifecycle', () => {
   });
 
   it('serializes duplicate mutations and invalidates only after RPC acknowledgement', async () => {
+    vi.useFakeTimers();
     const mutation = deferred<unknown>();
     rpc.mockReturnValueOnce(mutation.promise.then(data => ({ data, error: null })));
     const { writeSecurePayment } = await import('./securePayments');
     const first = writeSecurePayment('bill-1', 'transfer-1', 'confirm', 'account-a');
+    await vi.advanceTimersByTimeAsync(PERSISTENCE_TIMEOUT_MS + 1);
     await expect(writeSecurePayment('bill-1', 'transfer-1', 'undo_confirmation', 'account-a')).rejects.toThrow('already in progress');
     expect(rpc).toHaveBeenCalledTimes(1);
     mutation.resolve(row('confirmed'));

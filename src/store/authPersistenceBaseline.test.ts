@@ -5,7 +5,7 @@ import { baselineBill } from '../test/fixtures/financialBaseline';
 import { deferred, type CloudReply } from '../test/fixtures/persistence';
 
 const cloud = vi.hoisted(() => ({
-  upsert: vi.fn(), signOut: vi.fn(), friendProfiles: vi.fn(),
+  upsert: vi.fn(), signOut: vi.fn(), signUp: vi.fn(), releaseSignupGuide: vi.fn(), friendProfiles: vi.fn(),
   profile: vi.fn(), history: vi.fn(), fetchNotifications: vi.fn(),
   getSession: vi.fn(async () => ({ data: { session: null as Session | null }, error: null })),
   authChange: undefined as undefined | ((event: AuthChangeEvent, session: Session | null) => void),
@@ -16,9 +16,11 @@ vi.mock('../lib/supabase', () => ({
     auth: {
       getSession: () => cloud.getSession(),
       onAuthStateChange: (callback: typeof cloud.authChange) => { cloud.authChange = callback; },
-      signOut: () => cloud.signOut(),
+      signOut: (options?: unknown) => cloud.signOut(options),
+      signUp: (credentials: unknown) => cloud.signUp(credentials),
     },
     rpc: (name: string, args?: Record<string, unknown>) => {
+      if (name === 'fairshare_release_signup_guide_session') return cloud.releaseSignupGuide();
       if (name === 'fairshare_list_history_light') return cloud.history();
       if (name === 'fairshare_save_bill') return cloud.upsert(args);
       if (name === 'fairshare_get_friend_profiles') return cloud.friendProfiles();
@@ -53,6 +55,8 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Network forbidden in auth baseline'); }));
   cloud.upsert.mockReset().mockResolvedValue({ error: null });
   cloud.signOut.mockReset().mockResolvedValue({ error: null });
+  cloud.signUp.mockReset();
+  cloud.releaseSignupGuide.mockReset().mockResolvedValue({ data: true, error: null });
   cloud.friendProfiles.mockReset().mockResolvedValue({ data: [], error: null });
   cloud.profile.mockReset().mockResolvedValue({ data: null, error: null });
   cloud.history.mockReset().mockResolvedValue({ data: { owned: [], received: [] }, error: null });
@@ -432,4 +436,71 @@ it('cold getSession restoration never activates a foreign persisted workspace', 
     coldProfiles.getState().clearProfile();
     cloud.authChange = originalCallback;
   }
+});
+
+it('hands off the guide before signing out the automatic registration session', async () => {
+  cloud.signUp.mockResolvedValue({ data: { session: { user } }, error: null });
+  const handoff = deferred<{ data: boolean; error: null }>();
+  cloud.releaseSignupGuide.mockReturnValue(handoff.promise);
+
+  const signup = useAuthStore.getState().signUpWithEmail('new@example.test', 'synthetic-password');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cloud.releaseSignupGuide).toHaveBeenCalledTimes(1);
+  expect(cloud.signOut).not.toHaveBeenCalled();
+
+  handoff.resolve({ data: true, error: null });
+  await expect(signup).resolves.toBe(true);
+  expect(cloud.signOut).toHaveBeenCalledWith({ scope: 'local' });
+  expect(useAuthStore.getState().user).toBeNull();
+});
+
+it('does not attempt a guide handoff when signup has no session yet', async () => {
+  cloud.signUp.mockResolvedValue({ data: { session: null }, error: null });
+  await expect(useAuthStore.getState().signUpWithEmail('new@example.test', 'synthetic-password')).resolves.toBe(true);
+  expect(cloud.releaseSignupGuide).not.toHaveBeenCalled();
+  expect(cloud.signOut).not.toHaveBeenCalled();
+});
+
+it('quarantines an early SIGNED_IN callback until signup handoff and signout finish', async () => {
+  const signup = deferred<{ data: { session: Session }; error: null }>();
+  const handoff = deferred<{ data: boolean; error: null }>();
+  cloud.signUp.mockReturnValue(signup.promise);
+  cloud.releaseSignupGuide.mockReturnValue(handoff.promise);
+  useAuthStore.setState({ user: null, session: null, error: null, isLoading: false });
+  useBillStore.getState().resetSessionState();
+
+  const pendingSignup = useAuthStore.getState().signUpWithEmail('new@example.test', 'synthetic-password');
+  await vi.advanceTimersByTimeAsync(0);
+  cloud.authChange!('SIGNED_IN', sessionFor('new-account'));
+
+  expect(useAuthStore.getState()).toMatchObject({ user: null, session: null, isLoading: true });
+  expect(cloud.history).not.toHaveBeenCalled();
+  expect(cloud.profile).not.toHaveBeenCalled();
+  expect(cloud.fetchNotifications).not.toHaveBeenCalled();
+
+  signup.resolve({ data: { session: sessionFor('new-account') }, error: null });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(cloud.releaseSignupGuide).toHaveBeenCalledTimes(1);
+  expect(cloud.signOut).not.toHaveBeenCalled();
+
+  handoff.resolve({ data: true, error: null });
+  await expect(pendingSignup).resolves.toBe(true);
+  expect(cloud.signOut).toHaveBeenCalledWith({ scope: 'local' });
+  expect(useAuthStore.getState()).toMatchObject({ user: null, session: null, isLoading: false });
+});
+
+it('keeps the app signed out when signup requires email confirmation and returns no session', async () => {
+  const signup = deferred<{ data: { session: null }; error: null }>();
+  cloud.signUp.mockReturnValue(signup.promise);
+  useAuthStore.setState({ user: null, session: null, error: null, isLoading: false });
+  useBillStore.getState().resetSessionState();
+
+  const pendingSignup = useAuthStore.getState().signUpWithEmail('confirm@example.test', 'synthetic-password');
+  await vi.advanceTimersByTimeAsync(0);
+  signup.resolve({ data: { session: null }, error: null });
+  await expect(pendingSignup).resolves.toBe(true);
+
+  expect(useAuthStore.getState()).toMatchObject({ user: null, session: null, isLoading: false, error: null });
+  expect(cloud.releaseSignupGuide).not.toHaveBeenCalled();
+  expect(cloud.signOut).not.toHaveBeenCalled();
 });

@@ -823,6 +823,13 @@ export function LandingPage({ onTryGuest, initialAuthMode }: { onTryGuest?: () =
     setIsAuthModalOpen(true);
   };
 
+  const closeAuth = () => {
+    setIsAuthModalOpen(false);
+    setPassword('');
+    setAcceptedTerms(false);
+    setShowPassword(false);
+  };
+
   // Open the existing real signup flow when a visitor leaves Guest Trial.
   useEffect(() => {
     if (!initialAuthMode) return;
@@ -856,10 +863,7 @@ export function LandingPage({ onTryGuest, initialAuthMode }: { onTryGuest?: () =
       if (!ok) return;
       if (mode === 'signup') {
         setAcceptedTerms(false);
-        setIsSignupTransitioning(true);
-        await new Promise<void>((resolve) => window.setTimeout(resolve, 700));
         setMode('login');
-        setPassword('');
         setSuccessMessage(copy.signupSuccess);
         setIsSignupTransitioning(false);
         return;
@@ -867,6 +871,8 @@ export function LandingPage({ onTryGuest, initialAuthMode }: { onTryGuest?: () =
       if (mode === 'forgot') {
         setPassword('');
         setSuccessMessage(copy.resetSent);
+      } else {
+        setPassword('');
       }
     } catch {
       setIsSignupTransitioning(false);
@@ -1477,7 +1483,7 @@ export function LandingPage({ onTryGuest, initialAuthMode }: { onTryGuest?: () =
       {isAuthModalOpen && (
         <div
           className="fs-p262-auth-overlay fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-md bg-black/70 animate-in fade-in duration-200"
-          onClick={() => setIsAuthModalOpen(false)}
+          onClick={closeAuth}
         >
           <div
             ref={authDialogRef}
@@ -1498,7 +1504,7 @@ export function LandingPage({ onTryGuest, initialAuthMode }: { onTryGuest?: () =
 
             <button
               type="button"
-              onClick={() => setIsAuthModalOpen(false)}
+              onClick={closeAuth}
               aria-label={copy.closeDialog}
               className="absolute top-4 right-4 rounded-xl p-1.5 text-ink-2 hover:bg-white/10 hover:text-ink transition-colors cursor-pointer"
             >

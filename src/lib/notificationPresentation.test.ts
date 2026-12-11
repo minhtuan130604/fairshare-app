@@ -23,3 +23,21 @@ describe('notification presentation contract', () => {
     expect(present({ ...base, data: { ...base.data, display_type: 'announcement', recipient_scope: 'selected' } }, 'en').artwork).toContain('messenger');
   });
 });
+
+it('localizes a share in EN and RU while retaining the actual bill and sender names', () => {
+  const share = { ...base, type: 'bill_shared' as const, description: 'Ouranos đã chia sẻ hóa đơn',
+    data: { billTitle: 'Пятёрочка', senderName: 'Ouranos' } };
+  expect(present(share, 'en').description).toBe('Ouranos shared “Пятёрочка” with you.');
+  expect(present(share, 'ru').description).toBe('Ouranos открывает вам доступ к счёту «Пятёрочка».');
+});
+
+it('localizes previously stored Vietnamese events without requiring new database metadata', () => {
+  const share = { ...base, type: 'bill_shared' as const, data: undefined,
+    description: 'Bạn được chia sẻ hóa đơn "Пятёрочка".' };
+  const transfer = { ...base, type: 'transfer_reported' as const, data: undefined,
+    description: 'Có thành viên đã báo chuyển tiền cho hóa đơn "Hóa đơn".' };
+  expect(present(share, 'en').description).toBe('“Пятёрочка” was shared with you.');
+  expect(present(transfer, 'ru').description).not.toContain('Hóa đơn');
+  expect(present({ ...base, type: 'support_reply', description: 'Nội dung hỗ trợ gốc' }, 'en').description)
+    .toBe('Nội dung hỗ trợ gốc');
+});

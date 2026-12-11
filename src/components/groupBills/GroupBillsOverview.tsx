@@ -82,7 +82,7 @@ export function GroupBillsOverview({ onNewBill }: { onNewBill?: () => void } = {
             {onNewBill && <button type="button" className="group-bills-overview__new" onClick={onNewBill} title={labels.newBill} aria-label={labels.newBill}>
               <Plus size={15} aria-hidden="true" /> {labels.newBill}
             </button>}
-            <button type="button" className="group-bills-overview__manage" onClick={() => setOpen(true)}>
+            <button type="button" className="group-bills-overview__manage" data-pip-guide="group-members" onClick={() => setOpen(true)}>
               <UsersRound size={15} aria-hidden="true" /> {labels.members}
             </button>
           </div>
@@ -106,7 +106,7 @@ export function GroupBillsOverview({ onNewBill }: { onNewBill?: () => void } = {
             <h2>{locale === 'vi' ? 'THÀNH VIÊN' : locale === 'ru' ? 'УЧАСТНИКИ' : locale === 'zh' ? '成员' : 'MEMBERS'}</h2>
             <p>{members.length} {labels.participants}</p>
           </div>
-          <button type="button" className="group-bills-members-card__manage" onClick={() => setOpen(true)}>
+          <button type="button" className="group-bills-members-card__manage" data-pip-guide="group-members" onClick={() => setOpen(true)}>
             <UsersRound size={15} aria-hidden="true" /> {labels.members}
           </button>
         </div>

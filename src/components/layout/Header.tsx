@@ -29,6 +29,7 @@ import { LanguageSelector } from './LanguageSelector';
 import { useLocale, t } from '../../hooks/useLocale';
 import { useNotificationStore, getUnreadNotificationCount } from '../../store/useNotificationStore';
 import { formatCurrency } from '../../utils/formatters';
+import { localizedBillTitle } from '../../utils/localizedBillTitle';
 import { supabase } from '../../lib/supabase';
 import { Avatar } from '../ui/Avatar';
 import { SINGLE_BILL_COPY } from '../singleBill/singleBillCopy';
@@ -97,52 +98,6 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
     loadBillFromHistory: state.loadBillFromHistory,
   })));
   const { locale } = useLocale();
-
-  const getLocalizedNotificationText = (notification: {
-    type?: string;
-    title: string;
-    description: string;
-    data?: {
-      i18n?: Partial<Record<'vi' | 'en' | 'ru' | 'zh', { title?: string; description?: string }>>;
-    };
-  }) => {
-    if (notification.type === 'system_announcement' || notification.type === 'support_reply') return notificationPresentation(notification as AppNotification, locale);
-    const translation = notification.data?.i18n?.[locale];
-    const transferReportedTitles = {
-      vi: 'Báo chuyển tiền',
-      ru: 'Уведомление о переводе',
-      en: 'Transfer Reported',
-      zh: '转账通知',
-    } as const;
-    const billSharedTitles = {
-      vi: 'Chia sẻ hóa đơn',
-      ru: 'Доступ к счёту',
-      en: 'Bill Shared',
-      zh: '账单分享',
-    } as const;
-    const friendRequestTitles = {
-      vi: 'Lời mời kết bạn', en: 'Friend request', ru: 'Запрос в друзья', zh: '好友请求',
-    } as const;
-    const notifType = notification.type || '';
-    const isBillShared =
-      notifType === 'bill_shared' || notification.title === 'billSharedTitle';
-    const isTransferReported =
-      notifType === 'transfer_reported' || notification.title === 'transfer_reported';
-
-    return {
-      title:
-        isBillShared
-          ? billSharedTitles[locale]
-          : translation?.title ||
-            (isTransferReported
-              ? transferReportedTitles[locale]
-              : notifType === 'friend_request' ? friendRequestTitles[locale]
-                : (notification.title && notification.title !== notifType
-                  ? notification.title
-                  : t('notifications', locale))),
-      description: translation?.description || notification.description,
-    };
-  };
 
   const notificationRows = useNotificationStore((state) => state.notifications);
   const notificationOwner = useNotificationStore((state) => state.ownerId);
@@ -214,7 +169,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
             list.push({
               id: `${bill.id}_${key}`,
               billId: bill.id,
-              billTitle: bill.title || t('untitledBill', locale) || 'Hóa đơn',
+              billTitle: localizedBillTitle(bill.title, locale),
               fromName: fromMember?.name || t('aFriend', locale) || 'Thành viên',
               amount: Number(amtStr) || 0,
               currency: bill.currency || 'VND',
@@ -227,8 +182,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
     return list;
   }, [history, currentBill, user?.id, user?.email, profile?.id, profile?.display_name, user?.user_metadata?.display_name, locale]);
 
-  const systemUnreadCount = getUnreadNotificationCount(notifications);
-  const unreadCount = systemUnreadCount + pendingPaymentNotifications.length;
+  const unreadCount = getUnreadNotificationCount(notifications);
 
   useEffect(() => {
     void fetchNotifications();
@@ -497,7 +451,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
               >
                 <Bell className="h-4 w-4" />
                 {unreadCount > 0 && (
-                  <span className="absolute -right-0.5 -top-0.5 flex h-3 w-3">
+                  <span aria-hidden="true" data-notification-unread-badge className="absolute -right-0.5 -top-0.5 flex h-3 w-3">
                     <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-75" />
                     <span className="relative inline-flex h-3 w-3 rounded-full bg-rose-500 ring-2 ring-surface" />
                   </span>
@@ -590,7 +544,7 @@ export function Header({ activePage, onNavigate, neoSingleBill = false, onShare,
                       notifications.map((notification, index) => {
                         const notifType = notification.type as string;
 
-                        const localizedText = getLocalizedNotificationText(notification);
+                        const localizedText = notificationPresentation(notification, locale);
                         const currentIsToday = isToday(notification);
                         const showDateHeading = index === 0 || currentIsToday !== isToday(notifications[index - 1]);
                         return (

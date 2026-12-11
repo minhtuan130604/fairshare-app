@@ -609,7 +609,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
             saving={['queued', 'saving'].includes(store.cloudSaves?.[`${user.id}:${currentBill.id}`]?.status)}
           />
         ) : showEmptyTimelineCard && currentBill.mode === 'TIMELINE' ? (
-          <section className="card p-5 space-y-3 settlement-neo group-bills-empty-settlement" aria-label={t('settlementTitle', locale)}>
+          <section data-pip-guide="group-settlement" className="card p-5 space-y-3 settlement-neo group-bills-empty-settlement" aria-label={t('settlementTitle', locale)}>
             <h2 className="text-base font-semibold">{t('settlementTitle', locale)}</h2>
             <p className="text-sm text-ink-3">
               {locale === 'vi'
@@ -766,7 +766,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
 
   return (
     <>
-      <section className={`card p-5 space-y-4 settlement-neo${workspaceSummary != null ? " settlement-workspace" : ""}`}>
+      <section data-pip-guide="group-settlement" className={`card p-5 space-y-4 settlement-neo${workspaceSummary != null ? " settlement-workspace" : ""}`}>
 
         {/* TIÊU ĐỀ + NÚT THU GỌN / MỞ RỘNG */}
         <div className="flex flex-wrap items-start justify-between gap-3">

@@ -81,11 +81,12 @@ const AUTH_TEXT = {
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onSignIn?: () => void;
   initialMode?: 'login' | 'signup';
   switchAccountMode?: boolean;
 }
 
-export function AuthModal({ isOpen, onClose, initialMode = 'login', switchAccountMode = false }: AuthModalProps) {
+export function AuthModal({ isOpen, onClose, onSignIn, initialMode = 'login', switchAccountMode = false }: AuthModalProps) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [authView, setAuthView] = useState<'auth' | 'forgot' | 'check-email'>('auth');
   const [revealPassword, setRevealPassword] = useState(false);
@@ -179,6 +180,7 @@ export function AuthModal({ isOpen, onClose, initialMode = 'login', switchAccoun
     try {
       const { error: verifyError } = await supabase.auth.verifyOtp({ phone: formattedPhone, token: otp.trim(), type: 'sms' });
       if (verifyError) throw verifyError;
+      onSignIn?.();
       onClose();
       setPhoneStep('closed');
     } catch (err) {
@@ -210,6 +212,8 @@ export function AuthModal({ isOpen, onClose, initialMode = 'login', switchAccoun
     clearError();
     setSignupError('');
     setAcceptedTerms(false);
+    setPassword('');
+    setRevealPassword(false);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -222,7 +226,19 @@ export function AuthModal({ isOpen, onClose, initialMode = 'login', switchAccoun
       return;
     }
     const ok = mode === 'login' ? await signInWithEmail(email, password) : await signUpWithEmail(email, password, displayName, cleanUsername);
-    if (ok) onClose();
+    if (ok) {
+      if (mode === 'login') {
+        setPassword('');
+        onSignIn?.();
+        onClose();
+      } else {
+        setMode('login');
+        setAcceptedTerms(false);
+        setSignupError('');
+        setAuthView('auth');
+        setSignupError(copy.checkSub);
+      }
+    }
   };
 
   const handleResetEmail = async (e: FormEvent) => {

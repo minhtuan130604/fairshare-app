@@ -761,6 +761,7 @@ export function TimelineExpenseList() {
               type="button"
               onClick={handleAddFirstExpense}
               className="btn btn-primary mt-4 px-4 py-2 text-xs cursor-pointer"
+              data-pip-guide="group-add-expense"
             >
               <Plus className="h-4 w-4" />
               {t('addFirstExpense', locale)}
@@ -783,6 +784,7 @@ export function TimelineExpenseList() {
                   time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
                 })
               }
+              data-pip-guide="group-add-expense"
               className="btn btn-primary mt-5 w-full py-3 cursor-pointer"
             >
               <Plus className="h-4 w-4" />

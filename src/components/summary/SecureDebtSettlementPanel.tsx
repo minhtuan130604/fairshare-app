@@ -3,6 +3,7 @@ import { ArrowDownLeft, ArrowUpRight, Check, CheckCheck, RefreshCw, ShieldCheck 
 import { supabase } from '../../lib/supabase';
 import { paymentV2Preview, paymentV2Actions, paymentViewKey, paymentSnapshotMatches, paymentActionV2 } from '../../lib/paymentReviewV2';
 import { SecurePaymentDetails } from './SecurePaymentDetails';
+import { bounded, PERSISTENCE_TIMEOUT_MS } from '../../store/saveQueue';
 import { useAuthStore } from '../../store/useAuthStore';
 import { formatCurrency } from '../../utils/formatters';
 import type { BillSession } from '../../types/bill';
@@ -11,6 +12,7 @@ import {
   getPaymentSessionEpoch,
   subscribePaymentSession,
   readSecureLedger,
+  PAYMENT_LEDGER_TIMEOUT,
   writeSecurePayment,
   type SecureTransfer,
   type PaymentAction,
@@ -37,6 +39,8 @@ const copy = {
     report: 'Báo đã chuyển', cancel_report: 'Hủy báo chuyển',
     confirm: 'Xác nhận đã nhận', undo_confirmation: 'Hủy xác nhận',
     error: 'Không thể cập nhật thanh toán',
+    readTimeout: 'Không tải được sổ chuyển khoản trong thời gian chờ. Hãy thử làm mới.',
+    delayed: 'Phản hồi đang chậm, chưa rõ thao tác đã được ghi nhận chưa. Bạn có thể làm mới để kiểm tra.',
   },
   en: {
     title: 'Transfers', subtitle: 'Secure payment confirmations',
@@ -47,6 +51,8 @@ const copy = {
     report: 'Report sent', cancel_report: 'Cancel report',
     confirm: 'Confirm received', undo_confirmation: 'Undo confirmation',
     error: 'Payment update failed',
+    readTimeout: 'The transfer ledger took too long to load. Try refreshing.',
+    delayed: 'The response is taking longer than expected. Refresh to check whether the update was recorded.',
   },
   ru: {
     title: 'Переводы', subtitle: 'Безопасное подтверждение переводов',
@@ -57,6 +63,8 @@ const copy = {
     report: 'Отметить перевод', cancel_report: 'Отменить',
     confirm: 'Подтвердить получение', undo_confirmation: 'Отменить подтверждение',
     error: 'Не удалось обновить платёж',
+    readTimeout: 'Не удалось вовремя загрузить список переводов. Попробуйте обновить его.',
+    delayed: 'Ответ задерживается. Обновите список, чтобы проверить, сохранилось ли изменение.',
   },
   zh: {
     title: '转账', subtitle: '安全付款确认',
@@ -67,6 +75,8 @@ const copy = {
     report: '报告已转账', cancel_report: '撤销报告',
     confirm: '确认收款', undo_confirmation: '撤销确认',
     error: '付款更新失败',
+    readTimeout: '转账记录加载超时。请尝试刷新。',
+    delayed: '响应较慢，请刷新以查看本次操作是否已记录。',
   },
 } as const;
 
@@ -165,6 +175,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
+  const [writeDelayed, setWriteDelayed] = useState(false);
   const viewKey = paymentV2Preview ? paymentViewKey(bill) : null;
   const currentView = useRef({ viewKey, saving });
   currentView.current = { viewKey, saving };
@@ -204,7 +215,9 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
     } catch (err) {
       if (valid()) {
         setRows(null);
-        setError(paymentV2Preview ? copy[localeRef.current].error : (err instanceof Error ? err.message : copy[localeRef.current].error));
+        const message = copy[localeRef.current];
+        setError(err === PAYMENT_LEDGER_TIMEOUT ? message.readTimeout
+          : paymentV2Preview ? message.error : (err instanceof Error ? err.message : message.error));
       }
     } finally {
       if (valid()) setLoading(false);
@@ -297,8 +310,21 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
     const channel = channelRef.current;
     let failure = '';
     try {
-      if (paymentV2Preview) await writeSecurePayment(bill.id, row.key, action, viewerUserId, row.server?.revisionToken);
-      else await writeSecurePayment(bill.id, row.key, action, viewerUserId);
+      if (paymentV2Preview) {
+        await writeSecurePayment(bill.id, row.key, action, viewerUserId, row.server?.revisionToken);
+      } else {
+        const completion = writeSecurePayment(bill.id, row.key, action, viewerUserId);
+        const deadline = new Error('Payment response deadline exceeded');
+        try {
+          await bounded(completion, PERSISTENCE_TIMEOUT_MS, deadline);
+        } catch (error) {
+          if (error !== deadline) throw error;
+          if (owns()) setWriteDelayed(true);
+          // Keep writes disabled, but let the user reload the ledger while this
+          // transport settles. Reconcile from the server on late completion.
+          await completion;
+        }
+      }
       if (!owns()) return;
       if (channel && channelRef.current === channel) {
         void Promise.resolve(channel.send({
@@ -312,6 +338,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
         await refresh(true);
         if (owns()) {
           if (failure) setError(failure);
+          setWriteDelayed(false);
           setActing(false);
         }
       }
@@ -354,7 +381,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
         </div>
         <button
           type="button"
-          disabled={loading || acting}
+          disabled={loading || (acting && !writeDelayed)}
           onClick={() => { invalidateSecureLedger(bill.id); lastFetch.current = 0; void refresh(true); }}
           className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
         >
@@ -378,6 +405,11 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
             <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">{settledWords.subtitle}</p>
           </div>
         </div>
+      )}
+      {writeDelayed && (
+        <p role="status" className="mb-3 rounded-xl bg-pending-background p-3 text-sm text-pending-text">
+          {tr.delayed}
+        </p>
       )}
       {error && (
         <div role="alert" className="mb-3 rounded-xl border border-red-400/30 bg-red-500/5 p-3 text-sm text-red-600 dark:text-red-300">

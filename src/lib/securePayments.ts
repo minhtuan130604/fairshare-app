@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import { bounded } from '../store/saveQueue';
+import { bounded, PERSISTENCE_TIMEOUT_MS } from '../store/saveQueue';
 import { paymentV2Preview, paymentV2Actions, parsePaymentLedgerV2, type ServerPaymentSnapshot } from './paymentReviewV2';
 
 export type PaymentAction =
@@ -30,6 +30,8 @@ export interface SecureTransfer {
 const statuses: PaymentStatus[] = [
   'pending', 'reported', 'confirmed', 'legacy_locked'
 ];
+
+export const PAYMENT_LEDGER_TIMEOUT = new Error('Payment ledger request timed out');
 
 type LedgerFlight = { promise: Promise<SecureTransfer[]> };
 const pendingLedgerRequests = new Map<string, LedgerFlight>();
@@ -79,7 +81,7 @@ export async function readSecureLedger(billId: string, accountId?: string): Prom
   if (!accountId?.trim()) throw new Error('Authenticated account is required');
   const epoch = sessionEpoch;
   const revision = billRevisions.get(billId) ?? 0;
-  await verifySession(accountId, epoch);
+  await bounded(verifySession(accountId, epoch), PERSISTENCE_TIMEOUT_MS, PAYMENT_LEDGER_TIMEOUT);
   if (revision !== (billRevisions.get(billId) ?? 0)) throw new Error('Ledger request was invalidated');
   const key = ledgerCacheKey(billId, accountId);
   const existing = pendingLedgerRequests.get(key);
@@ -87,8 +89,11 @@ export async function readSecureLedger(billId: string, accountId?: string): Prom
   const cached = recentLedgers.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.rows;
   recentLedgers.delete(key);
-  const flight: LedgerFlight = { promise: fetchSecureLedger(billId, accountId).then(async rows => {
+  const request = fetchSecureLedger(billId, accountId).then(async rows => {
     await verifySession(accountId, epoch);
+    return rows;
+  });
+  const flight: LedgerFlight = { promise: bounded(request, PERSISTENCE_TIMEOUT_MS, PAYMENT_LEDGER_TIMEOUT).then(rows => {
     if (pendingLedgerRequests.get(key) !== flight) throw new Error('Ledger request was invalidated');
     recentLedgers.set(key, { rows, expiresAt: Date.now() + 5_000 });
     return rows;
@@ -103,7 +108,7 @@ export async function readSecureLedger(billId: string, accountId?: string): Prom
 async function fetchSecureLedger(billId: string, accountId: string): Promise<SecureTransfer[]> {
   if (!supabase) throw new Error('Supabase unavailable');
   const request = supabase.rpc(paymentV2Preview ? 'fairshare_get_payment_ledger_v2' : 'fairshare_get_payment_ledger', { p_bill_id: billId });
-  const { data, error } = paymentV2Preview ? await bounded(request) : await request;
+  const { data, error } = await request;
 
   if (error) throw error;
   if (paymentV2Preview) return parsePaymentLedgerV2(data, billId, accountId);
@@ -164,7 +169,8 @@ export async function writeSecurePayment(
   if (paymentLocks.has(key)) throw new Error('Payment operation already in progress');
   paymentLocks.add(key);
   try {
-    await verifySession(accountId, epoch);
+    // If the session check stalls, never dispatch a payment after its deadline.
+    await bounded(verifySession(accountId, epoch), PERSISTENCE_TIMEOUT_MS, new Error('Payment session check timed out'));
     const { data, error } = await supabase.rpc(paymentV2Preview ? 'fairshare_set_payment_status_v2' : 'fairshare_set_payment_status', {
       p_bill_id: billId, p_transfer_key: transferKey, p_action: action,
       ...(paymentV2Preview ? { p_revision_token: revisionToken } : {}),
@@ -177,7 +183,7 @@ export async function writeSecurePayment(
         (paymentV2Preview && result.revisionToken !== revisionToken)) {
       throw new Error('Invalid payment acknowledgement');
     }
-    await verifySession(accountId, epoch);
+    await bounded(verifySession(accountId, epoch));
   } finally {
     if (epoch === sessionEpoch) invalidateSecureLedger(billId);
     paymentLocks.delete(key);

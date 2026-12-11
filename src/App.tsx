@@ -1,7 +1,7 @@
 import { useActivityRecording } from './hooks/useActivityRecording';
 import { useShallow } from 'zustand/react/shallow';
 
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { HistoryPage } from './pages/HistoryPage';
 import { ProfilePage } from './pages/ProfilePage';
 
@@ -31,6 +31,7 @@ import './components/groupBills/GroupBillsScreen.css';
 
 import { WorkspaceContent, type WorkspaceTab } from './components/WorkspaceContent';
 import { WorkspaceLoading, WorkspaceInitError } from './components/layout/WorkspaceStartup';
+import { FirstSignInGuide } from './components/guide/PipGuide';
 import { WorkspaceSaveStatus } from './components/layout/WorkspaceSaveStatus';
 import { useOwnedBillRealtime } from './hooks/useOwnedBillRealtime';
 import { useWorkspaceBootstrap } from './hooks/useWorkspaceBootstrap';
@@ -45,6 +46,11 @@ const GuestTrial = lazy(() => import('./components/guest/GuestTrial').then(({ Gu
 const LegalPage = lazy(() => import('./pages/LegalPage').then(({ LegalPage }) => ({ default: LegalPage })));
 const ResetPasswordPage = lazy(() => import('./components/auth/ResetPasswordPage').then(({ ResetPasswordPage }) => ({ default: ResetPasswordPage })));
 const PublicBillPage = lazy(() => import('./pages/PublicBillPage').then(({ PublicBillPage }) => ({ default: PublicBillPage })));
+
+function signInPage(): ActivePage {
+  const params = new URLSearchParams(window.location.search);
+  return params.has('bill') || params.has('share') ? 'workspace' : 'home';
+}
 
 function AppContent() {
   useRealtimeBills();
@@ -73,7 +79,7 @@ function AppContent() {
     updateBillTitle: state.updateBillTitle,
   })));
 
-  const { user, isTransitioning } = useAuthStore();
+  const { user, session, isTransitioning } = useAuthStore();
   const userId = user?.id;
   const identityEpoch = captureIdentitySession().epoch;
   const { locale } = useLocale();
@@ -83,13 +89,28 @@ function AppContent() {
   const [isRouletteOpen, setIsRouletteOpen] = useState(false);
   const [isScanOpen, setIsScanOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<WorkspaceTab>('items');
-  const [activePage, setActivePage] = useState<ActivePage>('workspace');
+  const initialSignInPage = useRef<ActivePage>(signInPage());
+  const [activePage, setActivePage] = useState<ActivePage>(initialSignInPage.current);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
   const [isSwitchAccountOpen, setIsSwitchAccountOpen] = useState(false);
   const [guestTrialOpen, setGuestTrialOpen] = useState(false);
   const [isResetPasswordRoute, setIsResetPasswordRoute] = useState(
     () => new URLSearchParams(window.location.search).get('reset-password') === '1',
   );
+
+  const resetSignInNavigation = useCallback(() => {
+    setActivePage(initialSignInPage.current);
+    setMobileTab('items');
+    setIsSwitchAccountOpen(false);
+    setIsScanOpen(false);
+    setIsShareOpen(false);
+    setIsRouletteOpen(false);
+    setIsFeedbackOpen(false);
+    setGuestTrialOpen(false);
+  }, []);
+  useLayoutEffect(() => {
+    if (userId) resetSignInNavigation();
+  }, [userId, identityEpoch, resetSignInNavigation]);
 
   useOwnedBillRealtime(currentBill, userId);
   const { isAdminAccount, adminUserId, adminEpoch, bootstrapError, retryBootstrap } = useWorkspaceBootstrap(userId, identityEpoch, initializeNewBill);
@@ -164,6 +185,10 @@ function AppContent() {
     <>
       <AppShell activePage={activePage} onNavigate={handleNavigate} neoSingleBill={activePage === 'workspace' && (useNeoSingleBill || isTimelineViewer)} onShare={openShare} onNewBill={() => { void handleNewBill(); }}>
 
+      {activePage === 'workspace' && session?.user.id === userId && !versioned &&
+        !isBillReadOnly(currentBill, userId) && !isScanOpen && !isShareOpen && !isRouletteOpen && (
+          <FirstSignInGuide key={`${userId}:${identityEpoch}:${isTimelineViewer}`} kind={isTimelineViewer ? 'group' : 'single'} />
+        )}
       <WorkspaceSaveStatus saveStatus={saveStatus} isSyncing={isSyncing} locale={locale} />
 
       <MobileNav
@@ -194,7 +219,10 @@ function AppContent() {
 
         {activePage === 'analytics' && (
           <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-            <Suspense fallback={<p className="py-12 text-center text-ink-2">{t('loading', locale)}</p>}><SpendingAnalyticsDashboard /></Suspense>
+            <Suspense fallback={<p className="py-12 text-center text-ink-2">{t('loading', locale)}</p>}>
+              <SpendingAnalyticsDashboard />
+              {session?.user.id === userId && <FirstSignInGuide key={`${userId}:${identityEpoch}:reports`} kind="reports" />}
+            </Suspense>
           </main>
         )}
 
@@ -233,6 +261,7 @@ function AppContent() {
       <AuthModal
         isOpen={isSwitchAccountOpen}
         onClose={() => setIsSwitchAccountOpen(false)}
+        onSignIn={resetSignInNavigation}
         initialMode="login"
         switchAccountMode
       />

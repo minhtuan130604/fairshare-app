@@ -1,8 +1,56 @@
 import type { AppNotification } from '../store/useNotificationStore';
+import { localizedBillTitle } from '../utils/localizedBillTitle';
 import type { DisplayType, Locale } from './adminExpansionService';
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown): string | undefined => typeof v === 'string' && v.trim() ? v : undefined;
+const activityCopy = {
+  vi: {
+    shareTitle: 'Chia sẻ hóa đơn', transferTitle: 'Báo chuyển tiền', friendTitle: 'Lời mời kết bạn',
+    shared: (bill: string, sender?: string) => sender ? `${sender} đã chia sẻ “${bill}” với bạn.` : `Bạn được chia sẻ hóa đơn “${bill}”.`,
+    transfer: (bill: string) => `Có thành viên đã báo chuyển tiền cho hóa đơn “${bill}”.`,
+    friend: (sender?: string) => sender ? `${sender} muốn kết bạn với bạn.` : 'Bạn có lời mời kết bạn mới.',
+  },
+  en: {
+    shareTitle: 'Bill Shared', transferTitle: 'Transfer Reported', friendTitle: 'Friend request',
+    shared: (bill: string, sender?: string) => sender ? `${sender} shared “${bill}” with you.` : `“${bill}” was shared with you.`,
+    transfer: (bill: string) => `A member reported a transfer for “${bill}”.`,
+    friend: (sender?: string) => sender ? `${sender} sent you a friend request.` : 'You have a new friend request.',
+  },
+  ru: {
+    shareTitle: 'Доступ к счёту', transferTitle: 'Уведомление о переводе', friendTitle: 'Запрос в друзья',
+    shared: (bill: string, sender?: string) => sender ? `${sender} открывает вам доступ к счёту «${bill}».` : `Вам открыт доступ к счёту «${bill}».`,
+    transfer: (bill: string) => `Участник сообщил о переводе по счёту «${bill}».`,
+    friend: (sender?: string) => sender ? `${sender} отправил(а) вам запрос в друзья.` : 'У вас новый запрос в друзья.',
+  },
+  zh: {
+    shareTitle: '账单分享', transferTitle: '转账通知', friendTitle: '好友请求',
+    shared: (bill: string, sender?: string) => sender ? `${sender} 与你分享了账单「${bill}」。` : `账单「${bill}」已分享给你。`,
+    transfer: (bill: string) => `有成员报告了账单「${bill}」的转账。`,
+    friend: (sender?: string) => sender ? `${sender} 向你发送了好友请求。` : '你有一条新的好友请求。',
+  },
+} as const;
+
+// Older server rows include the bill title only in the generated Vietnamese sentence.
+const legacyBillTitle = /^(?:Bạn được chia sẻ hóa đơn|Có thành viên đã báo chuyển tiền cho hóa đơn) "([\s\S]*)"\.$/u;
+
+function activityText(n: AppNotification, locale: Locale, data: Record<string, unknown>, local: Record<string, unknown>) {
+  const copy = activityCopy[locale];
+  const sender = text(data.senderName);
+  const description = text(local.description);
+  if (n.type === 'friend_request') {
+    return { title: text(local.title) ?? copy.friendTitle, description: description ?? copy.friend(sender) };
+  }
+  if (n.type === 'bill_shared' || n.type === 'transfer_reported') {
+    const title = text(data.billTitle) ?? legacyBillTitle.exec(n.description)?.[1];
+    const bill = localizedBillTitle(title, locale);
+    return n.type === 'bill_shared'
+      ? { title: text(local.title) ?? copy.shareTitle, description: description ?? copy.shared(bill, sender) }
+      : { title: text(local.title) ?? copy.transferTitle, description: description ?? copy.transfer(bill) };
+  }
+  return null;
+}
+
 export function notificationPresentation(n: AppNotification, locale: Locale) {
   const data = object(n.data) ? n.data : {};
   const supportReply = n.type === 'support_reply';
@@ -12,10 +60,11 @@ export function notificationPresentation(n: AppNotification, locale: Locale) {
   const fallbackKey = typeof data.fallback_locale === 'string' && ['vi', 'en', 'ru', 'zh'].includes(data.fallback_locale) ? data.fallback_locale : '';
   const fallback = v2 && object(translations[fallbackKey]) ? translations[fallbackKey] : {};
   const display: DisplayType = v2 && ['standard', 'announcement', 'important', 'critical'].includes(String(data.display_type)) ? data.display_type as DisplayType : 'standard';
+  const activity = activityText(n, locale, data, local);
   return {
     v2, display,
-    title: supportReply ? notificationCopy[locale].supportReply : text(local.title) ?? text(fallback.title) ?? text(n.title) ?? '',
-    description: text(local.description) ?? text(fallback.description) ?? text(n.description) ?? '',
+    title: supportReply ? notificationCopy[locale].supportReply : activity?.title ?? text(local.title) ?? text(fallback.title) ?? text(n.title) ?? '',
+    description: activity?.description ?? text(local.description) ?? text(fallback.description) ?? text(n.description) ?? '',
     requiresAcknowledgment: v2 && display === 'critical' && data.requires_acknowledgment === true,
     artwork: supportReply ? null : `/mascots/pip-${display === 'important' || display === 'critical' ? 'guardian' : data.recipient_scope === 'selected' ? 'messenger' : 'broadcast'}.png`,
   };

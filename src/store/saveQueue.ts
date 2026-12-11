@@ -88,11 +88,15 @@ export class SaveQueue {
 }
 
 /** Bounds UI reads/waits; timeout says nothing about server commit/rollback. */
-export async function bounded<T>(request: PromiseLike<T>, timeoutMs = PERSISTENCE_TIMEOUT_MS): Promise<T> {
+export async function bounded<T>(
+  request: PromiseLike<T>,
+  timeoutMs = PERSISTENCE_TIMEOUT_MS,
+  timeoutError = new Error(UNKNOWN_WRITE),
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([Promise.resolve(request), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(UNKNOWN_WRITE)), timeoutMs);
+      timer = setTimeout(() => reject(timeoutError), timeoutMs);
     })]);
   } finally { clearTimeout(timer); }
 }

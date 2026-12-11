@@ -16,6 +16,7 @@ export interface AppNotification {
   createdAt: string;
   isRead: boolean;
   acknowledgedAt?: string | null;
+  serverIds?: string[];
   data?: {
     source?: unknown;
     fallback_locale?: unknown;
@@ -24,6 +25,8 @@ export interface AppNotification {
     recipient_scope?: unknown;
     requires_acknowledgment?: unknown;
     requestId?: string;
+    senderName?: string;
+    billTitle?: string;
     billId?: string;
     shareId?: string;
     messageId?: string;
@@ -42,7 +45,11 @@ function mergeNotifications(system: AppNotification[], derived: AppNotification[
     const key = typeof reference === 'string' && reference ? `${row.type}:${reference}` : '';
     const existing = byId.get(key);
     if (existing) {
-      byId.set(key, { ...existing, isRead: existing.isRead || row.isRead });
+      byId.set(key, {
+        ...existing,
+        isRead: existing.isRead || row.isRead,
+        serverIds: [...(existing.serverIds ?? []), row.id],
+      });
     } else {
       unmatched.push(row);
     }
@@ -200,7 +207,8 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
           isRead: Boolean(row.is_read) || readIds.has(row.id),
           data: row.data || undefined,
         }));
-        const others = get().notifications.filter(item => item.id.includes(':'));
+        const others = get().notifications.filter(item => item.id.includes(':'))
+          .map(item => ({ ...item, serverIds: undefined }));
         set({
           notifications: mergeNotifications(systemNotifications, others),
           isLoading: false,
@@ -274,15 +282,15 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       const readIds = getReadIds(user.id);
 
       const friendNotifications: AppNotification[] = (friendshipRows || []).map((row) => {
-        const sender = senderNames.get(String(row.user_id).toLowerCase()) || 'Bạn mới';
+        const sender = senderNames.get(String(row.user_id).toLowerCase());
         return {
           id: `friend_request:${row.id}`,
           type: 'friend_request',
           title: 'Lời mời kết bạn mới',
-          description: `${sender} muốn kết bạn với bạn`,
+          description: `${sender || 'Bạn mới'} muốn kết bạn với bạn`,
           createdAt: row.created_at || new Date().toISOString(),
           isRead: readIds.has(`friend_request:${row.id}`),
-          data: { requestId: row.id },
+          data: { requestId: row.id, senderName: sender ?? undefined },
         };
       });
 
@@ -298,7 +306,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
           description: `${sender || 'Bạn bè'} đã chia sẻ “${bill.title || 'Hóa đơn'}” với bạn`,
           createdAt: row.created_at || new Date().toISOString(),
           isRead: readIds.has(notificationId),
-          data: { billId: bill.id || row.bill_id },
+          data: { billId: bill.id || row.bill_id, senderName: sender ?? undefined, billTitle: bill.title },
         }];
       });
 
@@ -424,11 +432,13 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     const user = useAuthStore.getState().user;
     if (!user || get().ownerId !== user.id) return;
     const ids = getReadIds(user.id);
+    const notification = get().notifications.find(row => row.id === notificationId);
+    if (!notification) return;
+    const serverIds = notification.serverIds ?? (notificationId.includes(':') ? [] : [notificationId]);
     ids.add(notificationId);
+    serverIds.forEach(id => ids.add(id));
     saveReadIds(user.id, ids);
-    if (!notificationId.includes(':')) {
-      void persistRead(user.id, [notificationId]);
-    }
+    void persistRead(user.id, serverIds);
     set({
       notifications: get().notifications.map((notification) =>
         notification.id === notificationId ? { ...notification, isRead: true } : notification
@@ -440,9 +450,15 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     const user = useAuthStore.getState().user;
     if (!user || get().ownerId !== user.id) return;
     const ids = getReadIds(user.id);
-    const unreadRows = get().notifications.filter(n => !n.isRead && !n.id.includes(':'));
-    void persistRead(user.id, unreadRows.map(n => n.id));
-    get().notifications.forEach((notification) => ids.add(notification.id));
+    const serverIds = new Set<string>();
+    for (const notification of get().notifications) {
+      ids.add(notification.id);
+      for (const id of notification.serverIds ?? (notification.id.includes(':') ? [] : [notification.id])) {
+        ids.add(id);
+        if (!notification.isRead) serverIds.add(id);
+      }
+    }
+    void persistRead(user.id, [...serverIds]);
     saveReadIds(user.id, ids);
     set({
       notifications: get().notifications.map((notification) => ({ ...notification, isRead: true })),

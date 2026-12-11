@@ -260,6 +260,7 @@ export function SingleBillPresentation(
             type="button"
             className="single-bill-link"
             onClick={onOpenMembers}
+            data-pip-guide="single-members"
             disabled={readOnly}
           >
             <Users size={14} aria-hidden="true" />
@@ -451,6 +452,7 @@ export function SingleBillPresentation(
                 <button
                   type="button"
                   className="btn single-bill-scan-action"
+                  data-pip-guide="single-scan"
                   onClick={onScanReceipt}
                 >
                   <ScanLine
@@ -463,6 +465,7 @@ export function SingleBillPresentation(
                 <button
                   type="button"
                   className="btn single-bill-add-action"
+                  data-pip-guide="single-add"
                   onClick={onOpenAddItem}
                 >
                   <Plus
@@ -536,7 +539,7 @@ export function SingleBillPresentation(
   {itemList}
 </div>
 
-<div className="single-bill-rounding-action" hidden={readOnly}>
+<div className="single-bill-rounding-action mt-3" hidden={readOnly}>
   <button
     type="button"
     className="btn btn-secondary"
@@ -553,7 +556,7 @@ export function SingleBillPresentation(
           SETTLEMENT
       ========================================== */}
 
-      <section className="single-bill-settlement">
+      <section className="single-bill-settlement" data-pip-guide="single-settlement">
         {ready ? (
           renderSettlement(summary)
         ) : (

@@ -93,7 +93,7 @@
   .group-bills-neo .workspace-summary > .settlement-neo {
     border-radius: 16px;
   }
-  .group-bills-neo .workspace-entry > .group-bills-roulette {
+  .group-bills-neo .workspace-summary > .group-bills-roulette {
     width: auto;
     max-width: 100%;
     justify-self: start;

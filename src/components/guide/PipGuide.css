@@ -1,0 +1,26 @@
+.pip-guide__dialog {
+  position: fixed; left: 12px; top: 12px; margin: 0; padding: 0; border: 0;
+  width: min(360px, calc(100% - 24px)); max-height: calc(100dvh - 24px);
+  border-radius: 18px; background: transparent; color: var(--fs-text-primary);
+  overscroll-behavior: contain;
+}
+.pip-guide__dialog::backdrop { background: transparent; }
+.pip-guide__target { position: relative; z-index: 1001; box-shadow: 0 0 0 3px var(--fs-primary), 0 0 0 9999px rgb(5 12 28 / .7); border-radius: 12px; }
+@media (max-width: 600px) { .pip-guide__dialog { width: min(360px, calc(100% - 24px)); } .pip-guide__target { box-shadow: 0 0 0 3px var(--fs-primary), 0 0 0 9999px rgb(5 12 28 / .7); } }
+/* Settlement cards override the generic guide shadow in dark mode and empty desktop layouts.
+   Restore the spotlight only while the group settlement is the active target. */
+.pip-guide__target.settlement-neo[data-pip-guide="group-settlement"] {
+  box-shadow: 0 0 0 3px var(--fs-primary), 0 0 0 9999px rgb(5 12 28 / .7);
+}
+.pip-guide__card {
+  box-sizing: border-box; padding: 16px;
+  border: 1px solid var(--fs-border); border-radius: inherit; background: var(--fs-surface);
+}
+.pip-guide__mascot { float: right; width: 65px; height: 65px; margin-inline-start: 10px; }
+.pip-guide__progress { color: var(--fs-primary); font-size: 12px; font-weight: 750; margin: 0 0 5px; }
+.pip-guide__card h2 { font-size: 18px; line-height: 1.3; font-weight: 750; margin: 0 0 5px; }
+.pip-guide__card > p:not(.pip-guide__progress) { font-size: 14px; line-height: 1.45; color: var(--fs-text-secondary); margin: 0; }
+.pip-guide__actions { clear: both; display: flex; align-items: center; gap: 8px; padding-top: 12px; }
+.pip-guide__actions button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 44px; min-width: 44px; padding: 0 10px; border-radius: 10px; font-size: 13px; font-weight: 650; }
+.pip-guide__actions button:first-child { margin-inline-end: auto; }
+.pip-guide__actions .pip-guide__next { background: var(--accent); color: var(--accent-ink); padding-inline: 13px; }

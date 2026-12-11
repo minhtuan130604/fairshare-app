@@ -641,7 +641,7 @@ export function SpendingAnalyticsDashboard() {
       </header>
 
       {hasVersionedHistory && <p role="status">{FINANCIAL_REPORT_NOTICE[locale]}</p>}
-      <div className="analytics-v3__controls" role="group" aria-label={reportsCopy.more}>
+      <div className="analytics-v3__controls" data-pip-guide="reports-period" role="group" aria-label={reportsCopy.more}>
         {(['week', 'month', 'year'] as const).map(mode => (
           <button type="button" key={mode} aria-pressed={filterMode === mode}
             className={filterMode === mode ? 'is-active' : ''}
@@ -651,13 +651,13 @@ export function SpendingAnalyticsDashboard() {
         ))}
       </div>
 
-      <div className="analytics-v3__period-nav">
+      <div className="analytics-v3__period-nav" data-pip-guide="reports-period">
         <button type="button" aria-label="Previous period" onClick={handlePrev}><ChevronLeft size={17}/></button>
         <span>{timeLabel}</span>
         <button type="button" aria-label="Next period" onClick={handleNext}><ChevronRight size={17}/></button>
       </div>
 
-      <article className="analytics-v3__share">
+      <article className="analytics-v3__share" data-pip-guide="reports-total">
         <div className="analytics-v3__share-top">
           <div><span className="analytics-v3__eyebrow muted">{reportsCopy.share} · {timeLabel}</span></div>
           {availableCurrencies.length>1 && <div className="analytics-v3__currency-select" role="group" aria-label="Currency">
@@ -686,7 +686,7 @@ export function SpendingAnalyticsDashboard() {
       </article>
 
       <div className="analytics-v3__details">
-      <section className="analytics-v3__detail-section">
+      <section className="analytics-v3__detail-section" data-pip-guide="reports-category">
       <div className="analytics-v3__section-heading"><h3>{reportsCopy.where}</h3>
         {activeBreakdown && activeBreakdown.categories.length>0 && <button type="button" className="analytics-v3__view-all" onClick={()=>setShowCategoryDetail(true)}>{reportsCopy.viewAll}<ChevronRight size={14}/></button>}
       </div>

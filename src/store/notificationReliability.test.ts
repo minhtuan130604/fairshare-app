@@ -483,6 +483,23 @@ describe('P3.0B.1-B notification read reliability', () => {
     check();
   });
 
+  it('persists read status for the server row behind a merged shared bill', async () => {
+    cloud.readWrite.mockClear();
+    cloud.terminal.mockImplementation((table: string) => Promise.resolve({
+      error: null,
+      data: table === 'bill_shares' ? [{ id: 'share', bill: { id: 'bill', title: 'Trip' } }]
+        : table === 'notifications'
+          ? [{ id: 'stored-share', type: 'bill_shared', data: { shareId: 'share' }, is_read: false }]
+          : [],
+    }));
+    await useNotificationStore.getState().fetchNotifications();
+    useNotificationStore.getState().markAsRead('bill_shared:share');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cloud.readWrite).toHaveBeenCalledWith(expect.objectContaining({ ids: ['stored-share'], owner: 'user-a' }));
+    await useNotificationStore.getState().fetchNotifications(true);
+    expect(useNotificationStore.getState().notifications[0].isRead).toBe(true);
+  });
+
   it('keeps notifications with neutral names after identity failure and retries enrichment', async () => {
     const sender = '11111111-1111-4111-8111-111111111111';
     cloud.terminal.mockImplementation((table: string) => Promise.resolve({

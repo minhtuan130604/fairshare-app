@@ -49,8 +49,21 @@ vi.mock('./appInitialization', () => ({
 
 vi.mock('./components/layout/OnboardingGuide', () => ({ OnboardingGuide: () => null }));
 vi.mock('./components/layout/EmptyBillState', () => ({ EmptyBillState: () => null }));
-vi.mock('./components/layout/AppShell', () => ({ AppShell: ({ children }: any) => children }));
+vi.mock('./components/layout/AppShell', () => ({
+  AppShell: ({ children, onNavigate }: any) => <>
+    <button onClick={() => onNavigate('profile')}>Open profile</button>
+    <button onClick={() => onNavigate('workspace')}>test workspace</button>
+    <button onClick={() => onNavigate('analytics')}>Open reports</button>
+    {children}
+  </>,
+}));
 vi.mock('./components/layout/Footer', () => ({ Footer: () => null }));
+vi.mock('./components/analytics/SpendingAnalyticsDashboard', () => ({
+  SpendingAnalyticsDashboard: () => <div data-testid="reports-dashboard" />,
+}));
+vi.mock('./components/guide/PipGuide', () => ({
+  FirstSignInGuide: ({ kind }: { kind: string }) => <div data-guide-kind={kind} />,
+}));
 vi.mock('./components/layout/SupportWidget', () => ({ SupportWidget: () => null }));
 vi.mock('./components/layout/BillControls', () => ({ BillControls: () => null }));
 vi.mock('./components/layout/MobileNav', () => ({ MobileNav: () => null }));
@@ -71,10 +84,10 @@ vi.mock('./components/summary/ShareModal', () => ({ ShareModal: () => null }));
 vi.mock('./components/summary/LuckyRouletteModal', () => ({ LuckyRouletteModal: () => null }));
 vi.mock('./components/summary/SecureDebtSettlementPanel', () => ({ SecureDebtSettlementPanel: () => null }));
 vi.mock('./components/summary/PrivateBillQrArchive', () => ({ PrivateBillQrArchive: () => null }));
-vi.mock('./pages/HomePage', () => ({ HomePage: () => null }));
+vi.mock('./pages/HomePage', () => ({ HomePage: () => <div data-testid="account-home" /> }));
 vi.mock('./pages/HistoryPage', () => ({ HistoryPage: () => null }));
 vi.mock('./pages/GroupsPage', () => ({ GroupsPage: () => null }));
-vi.mock('./pages/ProfilePage', () => ({ ProfilePage: () => null }));
+vi.mock('./pages/ProfilePage', () => ({ ProfilePage: () => <div data-testid="account-profile" /> }));
 vi.mock('./pages/LegalPage', () => ({ LegalPage: () => null }));
 
 import App from './App';
@@ -349,6 +362,7 @@ describe('P3.0C-A.1 realtime ownership', () => {
    setSession(bill);
    host = document.createElement('div'); document.body.append(host); root = createRoot(host);
    await act(async () => { root!.render(<App />); });
+   await act(async () => [...host!.querySelectorAll('button')].find(button => button.textContent === 'test workspace')!.click());
    expect(host.querySelector('[data-financial-preview="v2"]')).not.toBeNull();
    const callback = handlerFor(bill.id);
    expect(callback).toBeTypeOf('function');
@@ -380,3 +394,43 @@ describe('P3.0C-A.1 realtime ownership', () => {
      expect(useBillStore.getState().currentBill).toEqual(bill);
    }
  });
+
+it('returns to Home when switching accounts from Profile', async () => {
+  const nextOwner = { id: 'another-owner', email: 'another@example.test', user_metadata: {} };
+  setSession(baselineBill({ id: 'before-switch', user_id: owner.id }));
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<App />));
+  await act(async () => [...host!.querySelectorAll('button')].find(button => button.textContent === 'Open profile')!.click());
+  expect(host.querySelector('[data-testid="account-profile"]')).not.toBeNull();
+
+  await act(async () => {
+    useAuthStore.setState({ user: nextOwner as never });
+    applyRemoteBillUpdate(() => ({ currentBill: baselineBill({ id: 'after-switch', user_id: nextOwner.id }) }));
+  });
+
+  expect(host.querySelector('[data-testid="account-home"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="account-profile"]')).toBeNull();
+});
+
+it('mounts the reports guide on the spending dashboard and removes it when leaving', async () => {
+  setSession(baselineBill({ id: 'report-guide-bill', user_id: owner.id }));
+  useAuthStore.setState({ session: { user: owner } as never });
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  try {
+    await act(async () => root!.render(<App />));
+    expect(host.querySelector('[data-guide-kind="reports"]')).toBeNull();
+
+    await act(async () => [...host!.querySelectorAll('button')].find(button => button.textContent === 'Open reports')!.click());
+    expect(host.querySelector('[data-testid="reports-dashboard"]')).not.toBeNull();
+    expect(host.querySelector('[data-guide-kind="reports"]')).not.toBeNull();
+
+    await act(async () => [...host!.querySelectorAll('button')].find(button => button.textContent === 'Open profile')!.click());
+    expect(host.querySelector('[data-guide-kind="reports"]')).toBeNull();
+  } finally {
+    await act(async () => useAuthStore.setState({ session: null }));
+  }
+});

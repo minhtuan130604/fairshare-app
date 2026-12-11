@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { PERSISTENCE_TIMEOUT_MS } from '../../store/saveQueue';
 import type { BillSession } from '../../types/bill';
 
 const { readSecureLedger, writeSecurePayment, invalidateSecureLedger, authState, transport } = vi.hoisted(() => ({
@@ -105,6 +106,31 @@ describe('SecureDebtSettlementPanel lifecycle', () => {
     await act(async () => { callback(event); await vi.advanceTimersByTimeAsync(1000); });
     expect(readSecureLedger).toHaveBeenCalledTimes(reads);
     expect(transport.removeChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the user refresh while a delayed write remains locked and reconciles its late response', async () => {
+    vi.useFakeTimers();
+    let resolveMutation!: () => void;
+    writeSecurePayment.mockImplementationOnce(() => new Promise<void>(resolve => { resolveMutation = resolve; }));
+    await renderPanel(bill('bill-a'));
+
+    await act(async () => buttonByText('Report sent').click());
+    expect(buttonByText('Refresh').disabled).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(PERSISTENCE_TIMEOUT_MS));
+    expect(text()).toContain('The response is taking longer than expected');
+    expect(buttonByText('Refresh').disabled).toBe(false);
+    expect(buttonByText('Report sent').disabled).toBe(true);
+
+    await act(async () => buttonByText('Refresh').click());
+    expect(text()).toContain('The response is taking longer than expected');
+    expect(writeSecurePayment).toHaveBeenCalledTimes(1);
+    expect(transport.send).not.toHaveBeenCalled();
+
+    readSecureLedger.mockResolvedValue([transfer('confirmed')]);
+    await act(async () => resolveMutation());
+    expect(text()).not.toContain('The response is taking longer than expected');
+    expect(text()).toContain('Your transfers are confirmed!');
+    expect(transport.send).toHaveBeenCalledTimes(1);
   });
 
   it('ignores late mutation completion after the account changes', async () => {

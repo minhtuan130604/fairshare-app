@@ -66,6 +66,7 @@ const NETWORK_ERROR =
 
 const PBKDF2_ITERATIONS = 120_000;
 const AUTH_TRANSITION_MS = 700;
+let signupTransitionActive = false;
 
 /**
  * Chuyển lỗi thành thông báo có thể hiển thị cho người dùng.
@@ -640,6 +641,7 @@ updatePassword: async (newPassword) => {
     return false;
   }
 
+  signupTransitionActive = true;
   try {
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
@@ -662,12 +664,18 @@ updatePassword: async (newPassword) => {
         isLoading: false,
         error: error.message,
       });
+      signupTransitionActive = false;
       return false;
     }
 
-    // Nếu Supabase tự tạo phiên, đăng xuất phiên hiện tại.
-    // Tài khoản vừa đăng ký vẫn được giữ trong Supabase.
+    // Signup can create a session we deliberately sign out of before the
+    // user ever enters the workspace. Transfer its guide to the next login.
     if (data.session) {
+      try {
+        await bounded(supabase.rpc('fairshare_release_signup_guide_session'), 3000);
+      } catch {
+        // Onboarding must not block registration or the signup sign-out.
+      }
       const { error: signOutError } =
         await supabase.auth.signOut({ scope: 'local' });
 
@@ -677,6 +685,7 @@ updatePassword: async (newPassword) => {
           error:
             'Tài khoản đã được tạo nhưng chưa thể đăng xuất tự động. Vui lòng thử lại.',
         });
+        signupTransitionActive = false;
         return false;
       }
     }
@@ -688,6 +697,7 @@ updatePassword: async (newPassword) => {
       isLoading: false,
       error: null,
     });
+    signupTransitionActive = false;
 
     return true;
   } catch (error: unknown) {
@@ -695,6 +705,7 @@ updatePassword: async (newPassword) => {
       isLoading: false,
       error: getErrorMessage(error),
     });
+    signupTransitionActive = false;
     return false;
   }
 },
@@ -855,6 +866,7 @@ if (isSupabaseConfigured && supabase) {
   let authEventGeneration = 0;
   supabase.auth.onAuthStateChange((event, session) => {
     authEventGeneration++;
+    if (signupTransitionActive) return;
     // 1. Người dùng mở liên kết khôi phục mật khẩu từ email.
     if (event === 'PASSWORD_RECOVERY' || (hasRecoveryParam() && session?.user)) {
       if (authTransitionTimeout !== undefined) {

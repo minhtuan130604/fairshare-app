@@ -69,7 +69,7 @@ const testState = vi.hoisted(() => {
 
 const billState = {
   theme: 'light', currentBill: { id: 'bill-1', title: 'Test bill', mode: 'SINGLE', isSharedBill: false },
-  history: [], loadBillFromHistory: vi.fn(), toggleTheme: vi.fn(),
+  history: [] as Array<{ id: string; transfer_confirmations: Record<string, { payerConfirmed: boolean }> }>, loadBillFromHistory: vi.fn(), toggleTheme: vi.fn(),
 };
 const profileState = { profile: { id: 'user-a', display_name: 'User A', avatar_url: null } };
 
@@ -342,4 +342,27 @@ it('labels today and earlier notifications by the local calendar day', async () 
   expect(headings.map(heading => heading.textContent)).toEqual(['Today · Dec 9', 'Previously']);
   expect(headings[0].nextElementSibling?.textContent).toContain('today');
   expect(headings[1].nextElementSibling?.textContent).toContain('yesterday');
+});
+
+it('shows the red dot only for unread notifications, even with a pending transfer', async () => {
+  billState.history = [{ id: 'legacy-bill', transfer_confirmations: { 'payer>user-a:25': { payerConfirmed: true } } }];
+  try {
+    await act(async () => {
+      root!.render(<Header activePage="home" onNavigate={vi.fn()} />);
+      await flush();
+    });
+    const badge = () => host!.querySelector('[data-notification-unread-badge]');
+    expect(badge()).toBeNull();
+    await act(async () => {
+      useNotificationStore.setState({
+        ownerId: 'user-a',
+        notifications: [{ id: 'new-transfer', type: 'transfer_reported', title: '', description: '', isRead: false, createdAt: new Date().toISOString() }],
+      });
+    });
+    expect(badge()).not.toBeNull();
+    await act(async () => useNotificationStore.getState().markAllAsRead());
+    expect(badge()).toBeNull();
+  } finally {
+    billState.history = [];
+  }
 });

@@ -5,7 +5,6 @@ import { t, type Locale } from '../hooks/useLocale';
 import { isBillReadOnly, type BillSession } from '../types/bill';
 import { exportBillToCsv } from '../utils/exportCsv';
 import { buildFinancialViewModel } from '../utils/financialViewModel';
-import { OnboardingGuide } from './layout/OnboardingGuide';
 import { EmptyBillState } from './layout/EmptyBillState';
 import { SingleBillWorkspace } from './singleBill/SingleBillWorkspace';
 import { GroupBillsOverview } from './groupBills/GroupBillsOverview';
@@ -96,7 +95,6 @@ export function WorkspaceContent({ currentBill, userId, identityEpoch, locale, v
         <SingleBillWorkspace key={currentBill.id} onScan={openScan} onShare={openShare}
           onRoulette={openRoulette} onProfile={onProfile} />
       </> : <>
-      {!isTimelineViewer && <OnboardingGuide />}
       {!isTimelineViewer && <section className="mb-3 mt-4">
         <p className="text-[10px] font-bold tracking-[0.16em] text-accent">
           {workspaceCopy.workspace}
@@ -136,9 +134,6 @@ export function WorkspaceContent({ currentBill, userId, identityEpoch, locale, v
           {isTimelineViewer ? (
             <>
               <TimelineExpenseList />
-              <button type="button" className="group-bills-roulette" onClick={openRoulette}>
-                <Dices size={18} aria-hidden="true" /> {t('rouletteTitle', locale)}
-              </button>
             </>
           ) : (
             <>
@@ -187,6 +182,9 @@ export function WorkspaceContent({ currentBill, userId, identityEpoch, locale, v
         {/* Timeline: settlement remains visible; full receipt and breakdown live in Share & Export. */}
         <div className="workspace-summary min-w-0 space-y-4">
           {!isTimelineViewer && <LiveReceiptCard />}
+          {isTimelineViewer && <button type="button" className="group-bills-roulette" onClick={openRoulette}>
+            <Dices size={18} aria-hidden="true" /> {t('rouletteTitle', locale)}
+          </button>}
           {desktopWorkspace && <DebtSettlementFlow showEmptyTimelineCard={isTimelineViewer} />}
           {!isTimelineViewer && <ActionButtons onShare={openShare} onRoulette={openRoulette} />}
         </div>
@@ -196,11 +194,11 @@ export function WorkspaceContent({ currentBill, userId, identityEpoch, locale, v
       {isTimelineViewer ? (
         <div className="group-bills-mobile-flow mt-4 space-y-4 lg:hidden">
           <TimelineExpenseList />
+          <button type="button" className="group-bills-roulette" onClick={openRoulette}>
+            <Dices size={18} aria-hidden="true" /> {t('rouletteTitle', locale)}
+          </button>
           <div className="workspace-summary space-y-4">
-            {!desktopWorkspace && <DebtSettlementFlow />}
-            <button type="button" className="group-bills-roulette" onClick={openRoulette}>
-              <Dices size={18} aria-hidden="true" /> {t('rouletteTitle', locale)}
-            </button>
+            {!desktopWorkspace && <DebtSettlementFlow showEmptyTimelineCard={isTimelineViewer} />}
           </div>
         </div>
       ) : (

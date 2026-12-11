@@ -109,7 +109,11 @@ async function type(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
-async function mountApp() { await act(async () => root.render(<LocaleProvider><App /></LocaleProvider>)); }
+vi.mock('./pages/HomePage', () => ({ HomePage: () => null }));
+async function mountApp() {
+  await act(async () => root.render(<LocaleProvider><App /></LocaleProvider>));
+  await click(button('test workspace'));
+}
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks(); localStorage.clear(); localStorage.setItem('app-locale', 'en');
@@ -499,6 +503,7 @@ it('account changes close profile editing and never reuse the previous account d
   expect(host.textContent).not.toContain('Previous account draft');
 
   // The old profile remains in the store until the new account profile arrives.
+  await click(button('test profile'));
   await click(editTrigger());
   expect(name()).not.toBeNull();
   expect(name()!.value).toBe('');
@@ -551,6 +556,7 @@ it('late profile save completion cannot close or update the new account dialog',
     useProfileStore.setState({ profile: { id: 'other-owner', display_name: 'Other account', bank_name: '', account_number: '', account_holder: '' } });
   });
   expect(dialog()).toBeNull();
+  await click(button('test profile'));
   await click(editTrigger());
   expect(name()!.value).toBe('Other account');
 
