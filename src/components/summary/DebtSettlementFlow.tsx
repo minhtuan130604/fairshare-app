@@ -36,7 +36,7 @@ import { useLocale, t } from '../../hooks/useLocale';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { supabase } from '../../lib/supabase';
-import { getAccountIdentities } from '../../lib/accountIdentity';
+import { captureIdentitySession, getAccountIdentities } from '../../lib/accountIdentity';
 import { isBillReadOnly, type Member } from '../../types/bill';
 import { isValidUUID } from '../../utils/isValidUUID';
 import { getPreviewPaymentState, resolvePreviewViewer } from '../singleBill/previewState';
@@ -124,20 +124,23 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
     .filter((id: unknown): id is string => typeof id === 'string' && isValidUUID(id));
   const profileIdentityKey = Array.from(new Set(profileIdsKey)).sort().join(',');
 
-  const lookupKey = JSON.stringify([user?.id, currentBill?.id, profileIdentityKey]);
+  const ownedPresentationId = user?.id && currentBill?.user_id === user.id && !currentBill.isSharedBill
+    ? currentBill.id : undefined;
+  const lookupKey = JSON.stringify([user?.id, currentBill?.id, profileIdentityKey, ownedPresentationId]);
   const profileLookup = useMemo(() => identityState.key === lookupKey ? identityState.lookup : {}, [identityState, lookupKey]);
   useEffect(() => {
     let cancelled = false;
     if (!user?.id || !supabase || !profileIdentityKey) return;
-    void getAccountIdentities(profileIdentityKey.split(','))
+    const session = captureIdentitySession();
+    void getAccountIdentities(profileIdentityKey.split(','), ownedPresentationId)
       .then(rows => {
-        if (!cancelled && useAuthStore.getState().user?.id === user.id) {
+        if (!cancelled && session.current() && session.owner === user.id) {
           setIdentityState({ key: lookupKey, lookup: Object.fromEntries(rows.map(row => [row.id, row])) });
         }
       })
-      .catch(() => { if (!cancelled) setIdentityState({ key: lookupKey, lookup: {} }); });
+      .catch(() => { if (!cancelled && session.current()) setIdentityState({ key: lookupKey, lookup: {} }); });
     return () => { cancelled = true; };
-  }, [lookupKey, profileIdentityKey, user?.id]);
+  }, [lookupKey, profileIdentityKey, ownedPresentationId, user?.id]);
 
   const [activeQr, setActiveQr] = useState<ActiveQrData | null>(null);
   const [missingInfoModal, setMissingInfoModal] = useState<MissingInfoData | null>(null);

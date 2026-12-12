@@ -80,3 +80,30 @@ describe('account identity RPC', () => {
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 });
+
+
+it('reuses only a recent owned-bill presentation read; normal reads stay fresh', async () => {
+  mocks.rpc.mockReturnValue(response([{ id: id(2), display_name: 'Friend' }]));
+  await getAccountIdentities([id(3), id(2)], 'bill-a');
+  await getAccountIdentities([id(2), id(3)], 'bill-a');
+  expect(mocks.rpc).toHaveBeenCalledTimes(1);
+  await getAccountIdentities([id(2), id(3)]);
+  await getAccountIdentities([id(2), id(3)], 'bill-b');
+  expect(mocks.rpc).toHaveBeenCalledTimes(3);
+  mocks.setUser(id(3));
+  mocks.setUser(id(1));
+  await getAccountIdentities([id(2), id(3)], 'bill-a');
+  expect(mocks.rpc).toHaveBeenCalledTimes(4);
+});
+
+it('expires presentation reads and never caches failed reads', async () => {
+  const time = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    mocks.rpc.mockRejectedValueOnce(new Error('offline')).mockReturnValue(response([{ id: id(2) }]));
+    await expect(getAccountIdentities([id(2)], 'bill')).rejects.toThrow('offline');
+    await getAccountIdentities([id(2)], 'bill');
+    time.mockReturnValue(16001);
+    await getAccountIdentities([id(2)], 'bill');
+    expect(mocks.rpc).toHaveBeenCalledTimes(3);
+  } finally { time.mockRestore(); }
+});

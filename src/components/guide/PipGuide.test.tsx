@@ -3,8 +3,14 @@ import { act, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { calculateGuidePlacement, FirstSignInGuide } from './PipGuide';
+import type { GuideKind } from './pipGuideCopy';
+import { deferred } from '../../test/fixtures/persistence';
 
-const { rpc } = vi.hoisted(() => ({ rpc: vi.fn() }));
+const { rpc, identity } = vi.hoisted(() => ({ rpc: vi.fn(), identity: { owner: 'owner-a', epoch: 0 } }));
+vi.mock('../../lib/accountIdentity', () => ({ captureIdentitySession: () => {
+  const { owner, epoch } = identity;
+  return { owner, epoch, current: () => identity.owner === owner && identity.epoch === epoch };
+} }));
 vi.mock('../../lib/supabase', () => ({ supabase: { rpc } }));
 vi.mock('../../hooks/useLocale', () => ({ useLocale: () => ({ locale: 'en' }) }));
 vi.mock('../ui/PipCoverageArt', () => ({ PipCoverageArt: () => null }));
@@ -13,6 +19,13 @@ const reactEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRO
 let priorAct: boolean | undefined;
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
+const renderGuide = (kind: GuideKind, key: string | number = kind) =>
+  act(async () => root.render(<FirstSignInGuide kind={kind} key={key} />));
+const pendingClaim = () => {
+  const pending = deferred<{ data: boolean; error: null }>();
+  rpc.mockReturnValueOnce(pending.promise).mockResolvedValue({ data: false, error: null });
+  return pending;
+};
 
 beforeEach(() => {
   priorAct = reactEnvironment.IS_REACT_ACT_ENVIRONMENT;
@@ -21,6 +34,8 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   rpc.mockReset();
+  identity.owner = 'owner-a';
+  identity.epoch++;
 });
 
 const targetRect = (left: number, top: number, width: number, height: number) => ({ left, top, right: left + width, bottom: top + height, width, height });
@@ -51,32 +66,68 @@ it('opens once after the server claim and offers no button to reopen it', async 
   expect(host.querySelector('dialog, button')).toBeNull();
 });
 
-it('keeps the guide absent for a returning session or a failed claim', async () => {
-  rpc.mockResolvedValueOnce({ data: false, error: null }).mockRejectedValueOnce(new Error('offline'));
-  await act(async () => root.render(<FirstSignInGuide kind="single" key="returning" />));
-  expect(host.querySelector('dialog, button')).toBeNull();
-  await act(async () => root.render(<FirstSignInGuide kind="single" key="offline" />));
-  expect(host.querySelector('dialog, button')).toBeNull();
+it('keeps returning guides absent across repeated workspace remounts', async () => {
+  rpc.mockResolvedValue({ data: false, error: null });
+  for (let i = 0; i < 20; i++) {
+    await renderGuide(i % 2 ? 'group' : 'single', i);
+    expect(host.querySelector('dialog, button')).toBeNull();
+  }
+  expect(rpc.mock.calls.map(([, params]) => params)).toEqual([{ p_kind: 'single' }, { p_kind: 'group' }]);
+});
+
+it('retries a transient failure on a later mount', async () => {
+  rpc.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ data: true, error: null });
+  await renderGuide('single', 'offline');
+  expect(host.querySelector('dialog')).toBeNull();
+  await renderGuide('single', 'retry');
+  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('dialog')).not.toBeNull();
+});
+
+it('retains a pending claim until its guide can be displayed, then consumes it once', async () => {
+  const pending = pendingClaim();
+  await renderGuide('single', 'first');
+  await renderGuide('single', 'pending-remount');
+  await renderGuide('group', 'group');
+  await act(async () => { pending.resolve({ data: true, error: null }); });
+  expect(host.querySelector('dialog')).toBeNull();
+  await renderGuide('single', 'return');
+  expect(host.querySelector('dialog h2')?.textContent).toBe('Scan a receipt');
+  await renderGuide('single', 'again');
+  expect(host.querySelector('dialog')).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it('does not deliver an old account claim after A to B to A', async () => {
+  const pending = pendingClaim();
+  await renderGuide('single', 'old-a');
+  identity.owner = 'owner-b'; identity.epoch++;
+  await renderGuide('single', 'b');
+  identity.owner = 'owner-a'; identity.epoch++;
+  await renderGuide('single', 'new-a');
+  await act(async () => { pending.resolve({ data: true, error: null }); });
+  expect(host.querySelector('dialog')).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(3);
 });
 
 it('requests and renders the group guide separately from the single bill', async () => {
   rpc.mockResolvedValue({ data: true, error: null });
-  await act(async () => root.render(<FirstSignInGuide key="single" kind="single" />));
-  await act(async () => root.render(<FirstSignInGuide key="group" kind="group" />));
+  await renderGuide('single', 'single');
+  await renderGuide('group', 'group');
   expect(rpc.mock.calls.map(([, params]) => params)).toEqual([{ p_kind: 'single' }, { p_kind: 'group' }]);
   expect(host.querySelector('dialog h2')?.textContent).toBe('Add group members');
 });
 
 it('requests the spending report guide and displays report-specific steps', async () => {
   rpc.mockResolvedValue({ data: true, error: null });
-  await act(async () => root.render(<FirstSignInGuide kind="reports" />));
+  await renderGuide('reports');
   expect(rpc).toHaveBeenCalledExactlyOnceWith('fairshare_claim_first_sign_in_bill_guide', { p_kind: 'reports' });
   expect(host.querySelector('dialog h2')?.textContent).toBe('Choose a period');
 });
 
 it('keeps the empty group guide open while its CTA renders after the first frame', async () => {
   rpc.mockResolvedValue({ data: true, error: null });
-  await act(async () => root.render(<FirstSignInGuide kind="group" />));
+  await renderGuide('group');
   expect(host.querySelector('dialog h2')?.textContent).toBe('Add group members');
   const members = document.createElement('button');
   members.dataset.pipGuide = 'group-members';
@@ -98,7 +149,7 @@ it('walks the group marker contract without changing steps on its own', async ()
     document.body.append(element);
     return element;
   });
-  await act(async () => root.render(<FirstSignInGuide kind="group" />));
+  await renderGuide('group');
   expect(host.querySelector('dialog h2')?.textContent).toBe('Add group members');
   await act(async () => new Promise(resolve => window.setTimeout(resolve, 1200)));
   expect(host.querySelector('dialog h2')?.textContent).toBe('Add group members');
@@ -111,7 +162,7 @@ it('walks the group marker contract without changing steps on its own', async ()
 
 it('does not close when a group target is temporarily unavailable', async () => {
   rpc.mockResolvedValue({ data: true, error: null });
-  await act(async () => root.render(<FirstSignInGuide kind="group" />));
+  await renderGuide('group');
   await act(async () => new Promise(resolve => window.setTimeout(resolve, 1200)));
   expect(host.querySelector('dialog')).not.toBeNull();
   expect(host.querySelector('dialog h2')?.textContent).toBe('Add group members');

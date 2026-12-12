@@ -937,7 +937,9 @@ export const useBillStore = create<BillState>()(
         loadGeneration++;
         set(state => ({
           currentBill: next,
-          history: isValidHistoryBill(previous) ? withBillInHistory(state, previous) : state.history,
+          // An already archived immutable snapshot needs no new history write.
+          history: state.history.includes(previous) || !isValidHistoryBill(previous)
+            ? state.history : withBillInHistory(state, previous),
           workspaceDrafts: { ...state.workspaceDrafts, [previousMode]: previous, [mode]: next },
         }));
         return { status: 'saved', billId: next.id };
@@ -2344,14 +2346,20 @@ useBillStore.subscribe((state, previous) => {
   billMutationRevision++;
   const owner = useAuthStore.getState().user?.id;
   if (!owner) return;
-  const changed = state.history.filter(bill => {
+  const previousHistory = state.history === previous.history ? null : new Map<string, BillSession>();
+  if (previousHistory) {
+    for (const bill of previous.history) {
+      if (!previousHistory.has(bill.id)) previousHistory.set(bill.id, bill);
+    }
+  }
+  const changed = previousHistory ? state.history.filter(bill => {
     // List projections must never enter dirtyBills/SaveQueue: they intentionally
     // omit avatar, banking and payment-media fields from the authoritative bill.
     if ((bill as BillSession & { __historyProjection?: boolean }).__historyProjection) return false;
-    const old = previous.history.find(candidate => candidate.id === bill.id);
-    return !old || billSaveRevision(old) !== billSaveRevision(bill);
-  });
-  if (state.currentBill && previous.currentBill?.id === state.currentBill.id &&
+    const old = previousHistory.get(bill.id);
+    return !old || (old !== bill && billSaveRevision(old) !== billSaveRevision(bill));
+  }) : [];
+  if (state.currentBill && state.currentBill !== previous.currentBill && previous.currentBill?.id === state.currentBill.id &&
       billSaveRevision(state.currentBill) !== billSaveRevision(previous.currentBill)) changed.push(state.currentBill);
   for (const bill of changed) {
     if (!isVersionedBill(bill) && !bill.isSharedBill && (!bill.user_id || bill.user_id === owner)) dirtyBills.set(owner + ':' + bill.id, JSON.parse(billSaveRevision(bill)));

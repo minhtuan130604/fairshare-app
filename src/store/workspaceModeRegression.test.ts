@@ -165,3 +165,28 @@ describe('P10.2K independent bill workspaces', () => {
    expect(useBillStore.getState().currentBill?.calculationVersion).toBeUndefined();
    expect(useBillStore.getState().history.find(b => b.id === versioned.id)).toEqual(versioned);
  });
+
+
+it('rapid alternating mode changes keep both bill IDs and committed contents', async () => {
+  const state = useBillStore.getState();
+  state.initializeNewBill('SINGLE');
+  state.updateBillTitle('Single retained');
+  const singleId = useBillStore.getState().currentBill!.id;
+  await state.switchWorkspaceMode('TIMELINE');
+  state.updateBillTitle('Group retained');
+  state.addExpense();
+  const group = useBillStore.getState().currentBill!;
+  const groupId = group.id;
+  const archived = useBillStore.getState().history;
+  for (let i = 0; i < 20; i++) {
+    const mode = i % 2 ? 'TIMELINE' : 'SINGLE';
+    const pending = state.switchWorkspaceMode(mode);
+    expect(useBillStore.getState().currentBill?.id).toBe(mode === 'SINGLE' ? singleId : groupId);
+    expect((await pending).status).toBe('saved');
+  }
+  expect(useBillStore.getState().currentBill?.expenses).toEqual(group.expenses);
+  expect(useBillStore.getState().workspaceDrafts.SINGLE?.title).toBe('Single retained');
+  expect(useBillStore.getState().workspaceDrafts.TIMELINE?.title).toBe('Group retained');
+  expect(useBillStore.getState().history).toBe(archived);
+  await new Promise(resolve => setTimeout(resolve, 10));
+});

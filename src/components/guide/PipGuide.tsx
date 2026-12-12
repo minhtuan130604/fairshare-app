@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { useLocale } from '../../hooks/useLocale';
 import { supabase } from '../../lib/supabase';
+import { captureIdentitySession } from '../../lib/accountIdentity';
 import { bounded } from '../../store/saveQueue';
 import { PipCoverageArt } from '../ui/PipCoverageArt';
 import { guideCopy, type GuideKind } from './pipGuideCopy';
@@ -27,16 +28,48 @@ export function calculateGuidePlacement(target: GuideRect, dialog: Pick<GuideRec
   return { left: Math.min(maxLeft, Math.max(VIEWPORT_PADDING, target.left)), top: target.top > viewport.height / 2 ? VIEWPORT_PADDING : maxTop, width, height, fallback: true };
 }
 
+// App intentionally remounts this component when the workspace changes. Keep
+// server claim results outside that lifecycle, but never across identity epochs.
+type GuideClaim = { request: Promise<boolean>; delivered: boolean };
+const guideClaims = new Map<GuideKind, GuideClaim>();
+let guideScope = '';
+
 export function FirstSignInGuide({ kind }: { kind: GuideKind }) {
-  const request = useRef<Promise<boolean> | null>(null);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
-    if (!supabase || typeof HTMLDialogElement.prototype.show !== 'function') return;
-    request.current ??= bounded(supabase.rpc('fairshare_claim_first_sign_in_bill_guide', { p_kind: kind }))
-      .then(({ data, error }) => !error && data === true, () => false);
+    const session = captureIdentitySession();
+    const client = supabase;
+    if (!session.owner || !client || typeof HTMLDialogElement.prototype.show !== 'function') return;
+    const scope = `${session.owner}:${session.epoch}`;
+    if (guideScope !== scope) {
+      guideClaims.clear();
+      guideScope = scope;
+    }
+    let entry = guideClaims.get(kind);
+    if (!entry) {
+      const request = Promise.resolve().then(async () => {
+        if (!session.current()) return false;
+        const { data, error } = await bounded(client.rpc('fairshare_claim_first_sign_in_bill_guide', { p_kind: kind }));
+        if (error || typeof data !== 'boolean') throw error || new Error('Invalid guide claim');
+        return data;
+      });
+      const created: GuideClaim = { request, delivered: false };
+      guideClaims.set(kind, created);
+      // A failure is not proof that the guide was already claimed. Permit a
+      // later mount to retry without polling or repeating successful claims.
+      void request.catch(() => {
+        if (guideClaims.get(kind) === created) guideClaims.delete(kind);
+      });
+      entry = created;
+    }
+    const claim = entry;
     let active = true;
-    void request.current.then(claimed => { if (claimed && active) setOpen(true); });
+    void claim.request.then(claimed => {
+      if (!claimed || !active || !session.current() || claim.delivered) return;
+      claim.delivered = true;
+      setOpen(true);
+    }, () => {});
     return () => { active = false; };
   }, [kind]);
 
@@ -105,7 +138,7 @@ function PipGuide({ kind, onClose }: { kind: GuideKind; onClose: () => void }) {
       attempts += 1;
       retryTimer = window.setTimeout(positionWhenReady, 50);
     };
-    const frame = requestAnimationFrame(() => requestAnimationFrame(positionWhenReady));
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(positionWhenReady); });
     window.addEventListener('resize', positionGuide);
     window.addEventListener('scroll', positionGuide, true);
     return () => {
