@@ -7,6 +7,8 @@ import { isBillReadOnly, type BillSession, type BillExpense, type BillMode, type
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from './useAuthStore';
 import { SaveQueue, bounded } from './saveQueue';
+import { bindLegacyDraft, createLegacyBrowserMutationClient } from '../lib/legacyMutationClient';
+import { createLegacyMutationWorkspace, mergeIndependentLegacyAdditions } from '../lib/legacyMutationWorkspace';
 import { createFinancialSaveClient, type FinancialSaveRequest, type FinancialSaveOutcome } from '../lib/financialSaveClient';
 import { enqueueFinancialSave } from './financialSaveQueue';
 import { financialSaveRecovery, notifyFinancialRecoveryChange, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline, type FinancialRecoveryEntry, type VersionedSaveBaseline } from '../lib/financialSaveRecovery';
@@ -46,6 +48,8 @@ interface BillState {
   cloudSaves: Record<string, BillSaveState>;
   currentBill: BillSession | null;
   history: BillSession[];
+  // Staging CAS: confirmed cloud history is separate from editable local drafts.
+  recordedHistory: BillSession[] | null;
   historyFetchState: HistoryFetchState;
   savedGroups: MemberGroup[];
   sharedBills: (BillSession & { sharedBy?: string; shareId?: string; isSharedBill?: boolean })[];
@@ -108,7 +112,7 @@ interface BillState {
   deleteBillFromHistory: (billId: string) => Promise<boolean>;
   // Cloud Sync
   fetchUserBills: (force?: boolean) => Promise<boolean>;
-  saveBillToCloud: (bill?: BillSession) => Promise<BillSaveResult>;
+  saveBillToCloud: (bill?: BillSession, retryLegacy?: boolean) => Promise<BillSaveResult>;
   editVersionedBill: (expected: BillSession, edit: FinancialEdit) => Promise<FinancialSaveOutcome | null>;
   saveVersionedBill: (request: FinancialSaveRequest) => Promise<FinancialSaveOutcome>;
   readVersionedSaveBaseline: (billId: string) => Promise<VersionedSaveBaseline | null>;
@@ -194,7 +198,7 @@ const getCurrentUserMember = (): Member => {
 };
 
 const createEmptyBill = (mode: BillMode = 'SINGLE'): BillSession => ({
-  id: generateId(),
+  id: createWorkspaceBillId(),
   title: '',
   date: new Date().toISOString(),
   currency: readDefaultCurrency(),
@@ -256,6 +260,246 @@ const OWNED_DELETE_BUSY = 'Bill has pending local changes or a cloud operation; 
 const OWNED_DELETE_CONFLICT = 'Cloud deletion confirmed; newer local edits retained. Review before deleting again.';
 // Independent opt-in. The legacy autosave and mutation guards remain in place.
 const versionedSaveEnabled = import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true';
+// The build guard rejects this flag outside approved financial-staging.
+const legacyCasEnabled = import.meta.env.VITE_LEGACY_CAS_R22 === 'true' &&
+  import.meta.env.MODE === 'financial-staging' && !versionedSaveEnabled;
+const legacyClient = createLegacyBrowserMutationClient({
+  enabled: legacyCasEnabled,
+  session: () => ({ owner: useAuthStore.getState().user?.id ?? null, epoch: saveSession }),
+  rpc: async (name, args) => {
+    if (!supabase) throw new Error('Supabase unavailable');
+    return await supabase.rpc(name, args);
+  },
+});
+const legacyFullColumns = 'id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers,legacy_save_revision_token';
+async function readLegacyOwnedRow(owner: string, id: string) {
+  if (!supabase) throw new Error('Supabase unavailable');
+  const { data, error } = await bounded(supabase.from('bills').select(legacyFullColumns)
+    .eq('user_id', owner).eq('id', id).maybeSingle());
+  if (error) throw error;
+  if (data && (data.id !== id || data.user_id !== owner)) throw new Error('Invalid owned row');
+  return data;
+}
+const legacyWorkspace = createLegacyMutationWorkspace(legacyClient, readLegacyOwnedRow);
+function createWorkspaceBillId() {
+  const id = generateId();
+  if (legacyCasEnabled) {
+    const owner = useAuthStore.getState().user?.id;
+    if (owner) legacyWorkspace.markNew(owner, id);
+  }
+  return id;
+}
+export function readActiveLegacyMutationRecovery(billId: string) {
+  if (!legacyCasEnabled) return null;
+  const owner = useAuthStore.getState().user?.id;
+  const bill = useBillStore.getState().currentBill;
+  if (!owner || !bill || bill.id !== billId || !fullLegacyLocal(bill, owner)) return null;
+  return legacyClient.inspect(billId);
+}
+const fullLegacyLocal = (bill: BillSession | null | undefined, owner: string): bill is BillSession => Boolean(
+  bill && !isVersionedBill(bill) && !bill.isSharedBill && (!bill.user_id || bill.user_id === owner) &&
+  !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection);
+const legacyLocalComparable = (bill: BillSession, owner: string) => {
+  const { transfer_confirmations: _confirmations, settled_transfers: _settled, ...document } = bill;
+  return JSON.stringify(JSON.parse(billSaveRevision({ ...document, title: document.title || 'Hóa đơn', user_id: owner, isSharedBill: false, shareId: undefined })), (_key, value: unknown) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value);
+};
+// Read-only cloud preview and explicit recovery actions. No new token is
+// attached to a differing draft; only the cloud document itself may adopt it.
+function legacyCloudDocument(row: NonNullable<Awaited<ReturnType<typeof readLegacyOwnedRow>>>, owner: string): BillSession {
+  const raw = row.data as BillSession;
+  if (!raw || raw.id !== row.id || raw.title !== row.title || !Array.isArray(raw.items) || !Array.isArray(raw.members) || !fullLegacyLocal(raw, owner)) {
+    throw new Error('Invalid owned cloud document');
+  }
+  return { ...raw, id: row.id, user_id: owner, isSharedBill: false, shareId: undefined,
+    mode: raw.expenses?.length ? 'TIMELINE' : (raw.mode || 'SINGLE'),
+    transfer_confirmations: row.transfer_confirmations ?? raw.transfer_confirmations ?? {},
+    settled_transfers: row.settled_transfers ?? raw.settled_transfers ?? [] };
+}
+function activeLegacyContext(expected: BillSession) {
+  const owner = useAuthStore.getState().user?.id;
+  const session = saveSession;
+  const state = useBillStore.getState();
+  if (!legacyCasEnabled || !owner || state.currentBill !== expected || !fullLegacyLocal(expected, owner) ||
+      !allowPersistenceWrites || state.persistenceHydration !== 'ready' || !persistenceOwnerMatches(state.persistenceOwner, owner)) return null;
+  const key = ownedDeleteKey(owner, expected.id);
+  const valid = () => {
+    const current = useBillStore.getState();
+    return sessionValid(session, owner) && current.currentBill === expected && allowPersistenceWrites &&
+      current.persistenceHydration === 'ready' && persistenceOwnerMatches(current.persistenceOwner, owner) &&
+      !saveQueue.busy(key) && !ownedDeleteBlocked(key);
+  };
+  return { owner, key, valid };
+}
+// Only a preview produced by this tab's authorized full-row read can be used
+// for a confirmed resolution. A changed token requires another comparison.
+const legacyPreviewRevisions = new WeakMap<BillSession, string>();
+export async function readActiveLegacyCloudPreview(expected: BillSession): Promise<BillSession | null> {
+  const ctx = activeLegacyContext(expected);
+  if (!ctx || !ctx.valid()) throw new Error('Cloud preview unavailable');
+  const row = await readLegacyOwnedRow(ctx.owner, expected.id);
+  if (!ctx.valid()) throw new Error('Cloud preview expired');
+  const cloud = row ? legacyCloudDocument(row, ctx.owner) : null;
+  if (cloud && row) {
+    if (typeof row.legacy_save_revision_token !== 'string') throw new Error('Invalid cloud preview revision');
+    legacyPreviewRevisions.set(cloud, row.legacy_save_revision_token);
+    rememberRecordedLegacyBill(cloud);
+  }
+  return cloud;
+}
+function rememberRecordedLegacyBill(bill: BillSession) {
+  // Invalidate a list request started before this verified full-row read.
+  billAcknowledgementRevision++;
+  hydrate(() => useBillStore.setState(state => ({
+    recordedHistory: withBillInHistory({ history: state.recordedHistory ?? [] }, bill),
+  })));
+}
+export function hasLegacyHistoryRecovery(billId: string): boolean {
+  return legacyCasEnabled && Boolean(useAuthStore.getState().user?.id) && legacyWorkspace.hasRecovery(billId);
+}
+function installLegacyCloudDocument(owner: string, bill: BillSession) {
+  rememberRecordedLegacyBill(bill);
+  const key = ownedDeleteKey(owner, bill.id);
+  dirtyBills.delete(key);
+  persistedBillFingerprints.set(key, billSaveRevision(bill));
+  billMutationRevision++;
+  loadGeneration++;
+  hydrate(() => useBillStore.setState(state => {
+    const cloudSaves = { ...state.cloudSaves };
+    delete cloudSaves[key];
+    return { currentBill: bill, history: withBillInHistory(state, bill), cloudSaves, cloudSave: null, syncError: null,
+      workspaceDrafts: Object.fromEntries(Object.entries(state.workspaceDrafts).map(([mode, draft]) => [mode, draft?.id === bill.id ? bill : draft])) };
+  }));
+}
+type LegacyResolutionContext = NonNullable<ReturnType<typeof activeLegacyContext>>;
+async function readLegacyResolution(ctx: LegacyResolutionContext, id: string, viewed?: BillSession) {
+  const row = await readLegacyOwnedRow(ctx.owner, id);
+  if (!row || !ctx.valid()) return null;
+  const cloud = legacyCloudDocument(row, ctx.owner);
+  if (viewed && (legacyPreviewRevisions.get(viewed) !== row.legacy_save_revision_token || billSaveRevision(cloud) !== billSaveRevision(viewed))) return null;
+  return { row, cloud };
+}
+async function bindLegacyResolution(ctx: LegacyResolutionContext, row: NonNullable<Awaited<ReturnType<typeof readLegacyOwnedRow>>>, entry: ReturnType<typeof legacyClient.inspect>) {
+  // Validate the full raw row before dismissing anything.
+  if (!ctx.valid()) return false;
+  bindLegacyDraft(ctx.owner, row.id, row, row.data);
+  if (entry && !await legacyClient.dismissRejected(row.id, JSON.parse(entry.request.body).p_request, true)) return false;
+  if (!ctx.valid() || legacyClient.inspect(row.id)) return false;
+  legacyWorkspace.bind(ctx.owner, row);
+  return true;
+}
+/** Only an explicitly confirmed terminal rejection (or no retained operation)
+ * may be discarded. Pending/acknowledged requests are never erased here. */
+export async function acceptActiveLegacyCloudVersion(expected: BillSession, viewed?: BillSession): Promise<boolean> {
+  const ctx = activeLegacyContext(expected);
+  if (!ctx || !ctx.valid()) return false;
+  try {
+    const entry = legacyClient.inspect(expected.id);
+    if (entry && entry.status !== 'conflict' && entry.status !== 'rejected') return false;
+    const resolution = await readLegacyResolution(ctx, expected.id, viewed);
+    if (!resolution || !await bindLegacyResolution(ctx, resolution.row, entry) || !ctx.valid()) return false;
+    installLegacyCloudDocument(ctx.owner, resolution.cloud);
+    return true;
+  } catch { return false; }
+}
+/** A merge proposal is available only when the original loaded baseline still
+ * exists in this session and both sides only added separate items. */
+export function previewActiveLegacyMerge(expected: BillSession, cloud: BillSession): BillSession | null {
+  const ctx = activeLegacyContext(expected);
+  if (!ctx || !ctx.valid() || !legacyPreviewRevisions.has(cloud)) return null;
+  try {
+    const base = legacyWorkspace.conflictBaseline(ctx.owner, expected.id);
+    if (!base) return null;
+    const merged = mergeIndependentLegacyAdditions(legacyCloudDocument(base, ctx.owner), expected, cloud);
+    return merged && Number.isFinite(createBillSummary(merged).total) ? merged : null;
+  } catch { return null; }
+}
+/** Explicitly confirm a reviewed merge, then CAS against the same cloud
+ * document. A later cloud edit cannot be overwritten by this operation. */
+export async function mergeActiveLegacyDraft(expected: BillSession, viewed: BillSession): Promise<boolean> {
+  const ctx = activeLegacyContext(expected);
+  if (!ctx || !ctx.valid()) return false;
+  try {
+    const entry = legacyClient.inspect(expected.id);
+    if (entry?.status !== 'conflict') return false;
+    const resolution = await readLegacyResolution(ctx, expected.id, viewed);
+    if (!resolution) return false;
+    const merged = previewActiveLegacyMerge(expected, viewed);
+    if (!merged || !Number.isFinite(createBillSummary(merged).total)) return false;
+    if (!await bindLegacyResolution(ctx, resolution.row, entry) || !ctx.valid()) return false;
+    rememberRecordedLegacyBill(resolution.cloud);
+    persistedBillFingerprints.delete(ctx.key);
+    dirtyBills.set(ctx.key, merged);
+    billMutationRevision++;
+    loadGeneration++;
+    hydrate(() => useBillStore.setState(state => ({ currentBill: merged, history: withBillInHistory(state, merged),
+      workspaceDrafts: { ...state.workspaceDrafts, SINGLE: merged }, cloudSave: null, syncError: null })));
+    return (await useBillStore.getState().saveBillToCloud(merged)).status === 'saved';
+  } catch { return false; }
+}
+/** One bounded reconnect attempt for an active retained SAVE. Never retry a
+ * delete or terminal conflict, and only advance newer edits after own exact ack. */
+export async function resumeActiveLegacySave(): Promise<void> {
+  const bill = useBillStore.getState().currentBill;
+  if (!bill || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+  const ctx = activeLegacyContext(bill);
+  if (!ctx || !ctx.valid()) return;
+  try {
+    const entry = legacyClient.inspect(bill.id);
+    if (!entry || !['pending', 'acknowledged'].includes(entry.status) || JSON.parse(entry.request.body).p_action !== 'save') return;
+    const result = await useBillStore.getState().saveBillToCloud(bill, true);
+    if (result.error === 'Previous save confirmed; newer local changes retained. Save again.' &&
+        ctx.valid() && !legacyClient.inspect(bill.id)) {
+      await useBillStore.getState().saveBillToCloud(bill);
+    }
+  } catch { /* Leave the retained operation available for manual recovery. */ }
+}
+/** Explicit fork: the original draft/outbox is not dismissed or overwritten.
+ * Reset legacy settlement metadata for the new independent bill. */
+export async function copyActiveLegacyDraft(expected: BillSession): Promise<boolean> {
+  const ctx = activeLegacyContext(expected);
+  if (!ctx || !ctx.valid()) return false;
+  try {
+    const copy: BillSession = { ...JSON.parse(billSaveRevision(expected)), id: crypto.randomUUID(), user_id: ctx.owner,
+      isSharedBill: false, shareId: undefined, sharedBy: undefined, transfer_confirmations: {}, settled_transfers: [] };
+    if (!isValidHistoryBill(copy) || !ctx.valid()) return false;
+    legacyWorkspace.markNew(ctx.owner, copy.id);
+    billMutationRevision++;
+    loadGeneration++;
+    hydrate(() => useBillStore.setState(state => ({ currentBill: copy,
+      history: withBillInHistory({ history: withBillInHistory(state, expected) }, copy),
+      workspaceDrafts: { ...state.workspaceDrafts, [copy.mode || 'SINGLE']: copy }, cloudSave: null, syncError: null })));
+    return (await useBillStore.getState().saveBillToCloud(copy)).status === 'saved';
+  } catch { return false; }
+}
+/** Reconnect/Realtime may refresh a known clean active snapshot, never a draft
+ * with an unresolved outbox, queued write or unknown hydration baseline. */
+export async function refreshCleanActiveLegacyBill(): Promise<void> {
+  const bill = useBillStore.getState().currentBill;
+  if (!bill) return;
+  const ctx = activeLegacyContext(bill);
+  if (!ctx) return;
+  const knownClean = () => legacyWorkspace.bound(ctx.owner, bill.id) &&
+    persistedBillFingerprints.get(ctx.key) === billSaveRevision(bill);
+  const clean = () => ctx.valid() && !dirtyBills.has(ctx.key) && !legacyWorkspace.hasRecovery(bill.id) &&
+    (knownClean() || !legacyWorkspace.bound(ctx.owner, bill.id));
+  if (!isValidHistoryBill(bill) || !clean()) return;
+  try {
+    const row = await readLegacyOwnedRow(ctx.owner, bill.id);
+    if (!clean()) return;
+    const cloud = row ? legacyCloudDocument(row, ctx.owner) : null;
+    // A restored but unbound draft may only adopt a token when it still
+    // exactly matches the cloud. Never silently rebase a differing draft.
+    if (!row || !cloud || (!knownClean() && legacyLocalComparable(bill, ctx.owner) !== legacyLocalComparable(cloud, ctx.owner))) {
+      useBillStore.setState({ syncError: 'Cloud bill has changed; local draft retained.' });
+      return;
+    }
+    legacyWorkspace.bind(ctx.owner, row);
+    if (billSaveRevision(cloud) !== billSaveRevision(bill)) installLegacyCloudDocument(ctx.owner, cloud);
+    else persistedBillFingerprints.set(ctx.key, billSaveRevision(bill));
+  } catch { /* A failed read must never replace a local document. */ }
+}
 // A corrupted/unreadable recovery record is also a reason not to replace a
 // local versioned snapshot with a remote projection.
 function hasVersionedRecoveryId(owner: string, billId: string): boolean {
@@ -329,6 +573,7 @@ function removeOwnedBillLocally(billId: string, owner?: string) {
     if (key) delete cloudSaves[key];
     return {
       history: state.history.filter(bill => bill.id !== billId),
+      recordedHistory: state.recordedHistory?.filter(bill => bill.id !== billId) ?? null,
       currentBill, workspaceDrafts, cloudSaves,
       cloudSave: state.cloudSave?.billId === billId ? null : state.cloudSave,
       syncError: null,
@@ -343,6 +588,7 @@ function removeOwnedBillLocally(billId: string, owner?: string) {
  * refresh in that case. No extra HTTP request is made on the accepted path.
  */
 export function applyInactiveOwnedBillRealtime(event: unknown, ownerId: string): boolean {
+  if (legacyCasEnabled) return false;
   if (!event || typeof event !== 'object') return false;
   const row = (event as { new?: unknown }).new;
   if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
@@ -446,6 +692,7 @@ export const useBillStore = create<BillState>()(
       currentBill: null,
       workspaceDrafts: {},
       history: [],
+      recordedHistory: null,
       historyFetchState: 'idle',
       savedGroups: [],
       sharedBills: [],
@@ -1517,6 +1764,25 @@ export const useBillStore = create<BillState>()(
         }
         const bill = history.find((b) => b.id === billId)
           || sharedBills.find((b) => b.id === billId || b.shareId === billId);
+        if (legacyCasEnabled && owner && !bill?.isSharedBill && legacyWorkspace.hasRecovery(billId)) {
+          const local = [get().currentBill, ...Object.values(get().workspaceDrafts), bill]
+            .find(candidate => fullLegacyLocal(candidate, owner) && candidate.id === billId);
+          if (local) hydrate(() => set({ currentBill: local }));
+          else {
+            // A retained save is full content, not a lossy History projection.
+            // Never replace a newer complete local draft with the outbox.
+            try {
+              const entry = legacyClient.inspect(billId);
+              const request = entry && JSON.parse(entry.request.body);
+              if (request?.p_action === 'save' && request.p_data && valid()) {
+                const restored = request.p_data as BillSession;
+                hydrate(() => set(state => ({ currentBill: restored, history: withBillInHistory(state, restored) })));
+              }
+            } catch { /* Corrupt storage stays untouched. */ }
+          }
+          set({ syncError: 'Previous cloud operation unresolved; local draft retained. Use History sync to retry the same save.' });
+          return;
+        }
         if (owner && !bill?.isSharedBill && hasVersionedRecoveryId(owner, billId)) {
           const candidates = [get().currentBill, bill];
           const local = candidates.find((candidate): candidate is BillSession => Boolean(candidate &&
@@ -1540,6 +1806,7 @@ export const useBillStore = create<BillState>()(
         // History rows from fairshare_list_history_light are financial projections.
         // Never open or save a projection as if it were the complete bill.
         if (bill && !bill.isSharedBill && (!bill.user_id || bill.user_id === owner) && !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection &&
+            (!legacyCasEnabled || isVersionedBill(bill)) &&
             (!versionedSaveEnabled || !isVersionedBill(bill) || Boolean(owner && hasVersionedRecovery(owner, bill)))) {
           const userId = useAuthStore.getState().user?.id;
           const ownerId = bill.user_id || (history.some((item) => item.id === bill.id) ? userId : undefined);
@@ -1566,9 +1833,12 @@ export const useBillStore = create<BillState>()(
           let data: any;
           let shareId: string | undefined;
           if (!bill?.isSharedBill) {
-            const { data: ownedBill, error: ownedError } = await bounded(supabase.from('bills')
-              .select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers')
-              .eq('user_id', user.id).eq('id', billId).maybeSingle());
+            const query = supabase.from('bills');
+            // Keep each select literal separate for Supabase's type-level parser.
+            const { data: ownedBill, error: ownedError } = legacyCasEnabled
+              ? await bounded(query.select(legacyFullColumns).eq('user_id', user.id).eq('id', billId).maybeSingle())
+              : await bounded(query.select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers')
+                .eq('user_id', user.id).eq('id', billId).maybeSingle());
             if (!valid()) return;
             if (ownedError) throw ownedError;
             if (ownedBill && ownedBill.user_id !== user.id) throw new Error('Invalid owned bill response');
@@ -1619,8 +1889,26 @@ export const useBillStore = create<BillState>()(
             transfer_confirmations: data.user_id === user.id ? (data.transfer_confirmations ?? raw.transfer_confirmations ?? {}) : {},
             settled_transfers: data.user_id === user.id ? (data.settled_transfers ?? raw.settled_transfers ?? []) : [],
           };
+          if (legacyCasEnabled && fullLegacyLocal(loadedBill, user.id)) {
+            rememberRecordedLegacyBill(loadedBill);
+            // A restored full local draft is not assumed to be clean. Never
+            // attach a newer cloud token to a differing local document.
+            const local = [get().currentBill, bill, ...Object.values(get().workspaceDrafts)]
+              .find(candidate => fullLegacyLocal(candidate, user.id) && candidate.id === loadedBill.id);
+            if (local && legacyLocalComparable(local, user.id) !== legacyLocalComparable(loadedBill, user.id) &&
+                persistedBillFingerprints.get(ownedDeleteKey(user.id, local.id)) !== billSaveRevision(local)) {
+              hydrate(() => set({ currentBill: local, syncError: 'Cloud bill has changed; local draft retained.' }));
+              return;
+            }
+            legacyWorkspace.bind(user.id, data);
+            persistedBillFingerprints.set(ownedDeleteKey(user.id, loadedBill.id), billSaveRevision(loadedBill));
+          }
           hydrate(() => set((state) => ({
             currentBill: loadedBill,
+            ...(legacyCasEnabled && !loadedBill.isSharedBill ? {
+              workspaceDrafts: Object.fromEntries(Object.entries(state.workspaceDrafts)
+                .map(([mode, draft]) => [mode, draft?.id === loadedBill.id ? loadedBill : draft])),
+            } : {}),
             history: loadedBill.isSharedBill ? state.history : withBillInHistory(state, loadedBill),
             sharedBills: loadedBill.isSharedBill
               ? [{ ...loadedBill, sharedBy: state.sharedBills.find(b => b.id === loadedBill.id)?.sharedBy }, ...state.sharedBills.filter(b => b.id !== loadedBill.id)]
@@ -1756,6 +2044,12 @@ export const useBillStore = create<BillState>()(
                 !protectedBills.some(protectedBill => protectedBill.id === bill.id)) protectedBills.push(bill);
           }
           const conflict = protectedBills.length > 0;
+          if (legacyCasEnabled) {
+            for (const bill of [local.currentBill, ...Object.values(local.workspaceDrafts), ...local.history]) {
+              if (fullLegacyLocal(bill, user.id) && isValidHistoryBill(bill) &&
+                  !protectedBills.some(protectedBill => protectedBill.id === bill.id)) protectedBills.push(bill);
+            }
+          }
           const protectedIds = new Set(protectedBills.map(bill => bill.id));
           // A concurrent list read is not a deletion acknowledgement. Keep the
           // previous local row until the owner-scoped delete actually settles.
@@ -1791,6 +2085,7 @@ export const useBillStore = create<BillState>()(
           if (get().sharedBills.some(bill => !receivedShareIds.has(bill.shareId))) billMutationRevision++;
           hydrate(() => set({
             history: safeHistory,
+            recordedHistory: legacyCasEnabled ? myBills : null,
             historyFetchState: 'success',
             syncError: conflict ? 'Cloud refresh conflicted with unsaved local changes; local data retained.' : null,
             sharedBills: sharedBillsList,
@@ -1950,7 +2245,7 @@ export const useBillStore = create<BillState>()(
         return result;
       },
 
-      saveBillToCloud: async (billToSave?: BillSession): Promise<BillSaveResult> => {
+      saveBillToCloud: async (billToSave?: BillSession, retryLegacy = false): Promise<BillSaveResult> => {
         const targetBill = billToSave || get().currentBill;
         const user = useAuthStore.getState().user;
         if (!user || !supabase || !targetBill || targetBill.isSharedBill || (targetBill.user_id && targetBill.user_id !== user.id)) return { status: 'skipped' };
@@ -1970,8 +2265,10 @@ export const useBillStore = create<BillState>()(
         const identity = { ownerId: user.id, billId: cleanBill.id, revision };
         const requestId = ++saveRequestId;
         const session = saveSession;
-        const valid = () => sessionValid(session, user.id);
-        if (!saveQueue.busy(key) && persistedBillFingerprints.get(key) === revision) {
+        const valid = () => sessionValid(session, user.id) && (!legacyCasEnabled ||
+          (allowPersistenceWrites && get().persistenceHydration === 'ready' && persistenceOwnerMatches(get().persistenceOwner, user.id)));
+        if (!saveQueue.busy(key) && persistedBillFingerprints.get(key) === revision &&
+            (!legacyCasEnabled || (legacyWorkspace.bound(user.id, cleanBill.id) && !legacyWorkspace.hasRecovery(cleanBill.id)))) {
           if (dirtyBills.has(key) && billSaveRevision(dirtyBills.get(key)!) === revision) dirtyBills.delete(key);
           return { ...identity, status: 'saved' };
         }
@@ -2000,7 +2297,23 @@ export const useBillStore = create<BillState>()(
 
               // Legacy embedded images must survive edits until a verified Storage migration.
               const persistedData = cleanBill;
-              // Realtime can deliver our own UPDATE before this RPC resolves.
+              if (legacyCasEnabled) {
+                // The queue owns the physical write lane, including readback.
+                const latest = dirtyBills.get(key);
+                if (!valid() || (latest && billSaveRevision(latest) !== revision)) {
+                  return { error: { message: 'Newer local changes retained; stale save stopped.' } };
+                }
+                // A retained request can be acknowledged while the editor has
+                // newer content. Invalidate the previous fingerprint before
+                // dispatch; only a verified latest save may restore it.
+                persistedBillFingerprints.delete(key);
+                const draft = { ...persistedData, title: persistedData.title || 'Hóa đơn' };
+                return legacyWorkspace.save(user.id, draft, summary, valid, retryLegacy, row => {
+                  if (valid()) rememberRecordedLegacyBill(legacyCloudDocument(row, user.id));
+                });
+              }
+              // Only record the payload actually sent by the legacy route.
+              // CAS retry may send an older immutable outbox document instead.
               rememberLocalBillWrite(user.id, cleanBill.id, persistedData, cleanBill.title || 'Hóa đơn');
               const { error } = await supabase!.rpc('fairshare_save_bill', {
                 p_bill_id: cleanBill.id,
@@ -2017,8 +2330,16 @@ export const useBillStore = create<BillState>()(
       flushPendingSaves: async () => {
         const owner = useAuthStore.getState().user?.id;
         if (!owner) return [{ status: 'skipped' }];
-        const pending = [...dirtyBills.entries()].filter(([key]) => key.startsWith(owner + ':'))
-          .map(([, bill]) => get().saveBillToCloud(bill));
+        const drafts = new Map([...dirtyBills.entries()].filter(([key]) => key.startsWith(owner + ':')));
+        if (legacyCasEnabled) {
+          const state = get();
+          for (const bill of [state.currentBill, ...Object.values(state.workspaceDrafts), ...state.history]) {
+            if (fullLegacyLocal(bill, owner) && legacyWorkspace.hasRecovery(bill.id) && !drafts.has(owner + ':' + bill.id)) {
+              drafts.set(owner + ':' + bill.id, bill);
+            }
+          }
+        }
+        const pending = [...drafts.values()].map(bill => get().saveBillToCloud(bill, legacyCasEnabled));
         saveQueue.flush();
         return Promise.all(pending);
       },
@@ -2128,6 +2449,21 @@ export const useBillStore = create<BillState>()(
         set({ syncError: null });
         const operation = (async () => {
           try {
+            if (legacyCasEnabled) {
+              const operationId = await legacyWorkspace.remove(owner, billId, valid);
+              if (!operationId || !valid()) throw new Error(OWNED_DELETE_FAILED);
+              acknowledgedOwnedDeletes.add(key);
+              hydrate(() => set(state => ({ recordedHistory: state.recordedHistory?.filter(bill => bill.id !== billId) ?? null })));
+              if (dirtyBills.get(key) !== dirtyAtStart || saveQueue.busy(key)) {
+                set({ syncError: OWNED_DELETE_CONFLICT });
+                return false;
+              }
+              removeOwnedBillLocally(billId, owner);
+              const localPresent = [get().currentBill, ...Object.values(get().workspaceDrafts), ...get().history]
+                .some(bill => bill?.id === billId);
+              await legacyWorkspace.finishDelete(owner, billId, operationId, localPresent);
+              return true;
+            }
             const { data, error } = await client.from('bills').delete()
               .eq('id', billId).eq('user_id', owner).select('id');
             // HTTP success with zero affected rows is not a first delete ack.
@@ -2208,6 +2544,7 @@ export const useBillStore = create<BillState>()(
           preserveUnownedPersistence(recovery);
         }
         saveSession++;
+        legacyWorkspace.clear();
         groupsRevision++;
         loadGeneration++; fetchGeneration++;
         saveQueue.cancel();
@@ -2230,6 +2567,7 @@ export const useBillStore = create<BillState>()(
           currentBill: null,
           workspaceDrafts: {},
           history: [],
+          recordedHistory: null,
           savedGroups: [],
           sharedBills: [],
           historyFetchState: 'idle',
@@ -2253,6 +2591,7 @@ export const useBillStore = create<BillState>()(
           ? persisted.theme : live.theme;
         const block = () => hydrate(() => set({
           ...emptyPersistedBillState,
+          recordedHistory: legacyCasEnabled && userId ? [] : null,
           theme: restoredTheme,
           persistenceOwner: desiredOwner,
           persistenceHydration: 'quarantined',
@@ -2340,6 +2679,7 @@ export const useBillStore = create<BillState>()(
         allowPersistenceWrites = true;
         hydrate(() => set({
           ...restored,
+          recordedHistory: legacyCasEnabled && userId ? [] : null,
           theme: restoredTheme,
           persistenceOwner: desiredOwner,
           persistenceHydration: 'ready',
@@ -2393,6 +2733,7 @@ export const useBillStore = create<BillState>()(
           currentBill: null,
           workspaceDrafts: {},
           history: [],
+          recordedHistory: null,
           savedGroups: [],
         };
       },

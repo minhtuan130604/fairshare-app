@@ -6,7 +6,7 @@ import {
   Clock3, Cloud, Loader2, Plus, ReceiptText, Search,
   Trash2, Users, X, LockKeyhole,
 } from 'lucide-react';
-import { useBillStore } from '../store/useBillStore';
+import { hasLegacyHistoryRecovery, useBillStore } from '../store/useBillStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { useLocale, t } from '../hooks/useLocale';
 import { calculateBillTotals, calculateMemberBreakdowns, calculateTimelineBreakdowns, calculateSettlements } from '../utils/calculations';
@@ -50,8 +50,11 @@ function dateStamp(bill: BillSession) {
 }
 
 export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps) {
-  const { history, sharedBills, loadBillFromHistory, deleteBillFromHistory, deleteSharedBill, initializeNewBill, syncHistory, fetchUserBills, historyFetchState, isSyncing, syncError } = useBillStore(useShallow(state => ({
-    history: state.history,
+  const { history, localHistory, recordedHistory, cloudSaves, sharedBills, loadBillFromHistory, deleteBillFromHistory, deleteSharedBill, initializeNewBill, syncHistory, fetchUserBills, historyFetchState, isSyncing, syncError } = useBillStore(useShallow(state => ({
+    history: state.recordedHistory ?? state.history,
+    localHistory: state.history,
+    recordedHistory: state.recordedHistory,
+    cloudSaves: state.cloudSaves,
     sharedBills: state.sharedBills,
     loadBillFromHistory: state.loadBillFromHistory,
     deleteBillFromHistory: state.deleteBillFromHistory,
@@ -66,6 +69,19 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
   const { user } = useAuthStore();
   const { locale } = useLocale();
   const copy = LABELS[locale];
+  const draftCopy = {
+    vi: { title: 'Bản nháp chưa đồng bộ', note: 'Không tính vào tổng đã ghi nhận', open: 'Mở bản nháp', attached: 'Có bản nháp', conflict: 'Hóa đơn đã thay đổi trên đám mây. Bản nháp vẫn được giữ lại.' },
+    en: { title: 'Unsynced drafts', note: 'Not included in recorded totals', open: 'Open draft', attached: 'Draft available', conflict: 'The cloud bill has changed. Your draft is retained.' },
+    ru: { title: 'Несинхронизированные черновики', note: 'Не входят в сохранённую сумму', open: 'Открыть черновик', attached: 'Есть черновик', conflict: 'Счёт в облаке изменён. Черновик сохранён.' },
+    zh: { title: '未同步的草稿', note: '不计入已记录的总额', open: '打开草稿', attached: '有草稿', conflict: '云端账单已更改，草稿已保留。' },
+  }[locale];
+  const localDrafts = recordedHistory && user ? localHistory.filter(bill => {
+    if (!bill.id || bill.isSharedBill || (bill.user_id && bill.user_id !== user.id) ||
+        (bill as BillSession & { __historyProjection?: boolean }).__historyProjection) return false;
+    const save = cloudSaves?.[user.id + ':' + bill.id];
+    return hasLegacyHistoryRecovery(bill.id) || save?.status === 'error' ||
+      (historyFetchState === 'success' && !recordedHistory.some(saved => saved.id === bill.id));
+  }) : [];
   const [filter, setFilter] = useState<HistoryFilter>('ALL');
   const [query, setQuery] = useState('');
   const [order, setOrder] = useState<SortOrder>('NEWEST');
@@ -182,7 +198,12 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
   const ownedDeleteError = syncError === 'Owned bill deletion not confirmed; local data retained.' ||
     syncError === 'Bill has pending local changes or a cloud operation; sync before deleting.' ||
     ownedDeleteConflict;
-  const displayedError = historyConflict ? errorCopy.conflict : historyFetchState === 'error' ? errorCopy.failed : syncError === 'Shared bill removal failed.' ? removeErrorText : ownedDeleteError ? ownedDeleteErrorText : syncError;
+  const legacyConflict = syncError === 'Cloud revision conflict. Local changes retained.' ||
+    syncError === 'Cloud bill has changed; local draft retained.' ||
+    syncError === 'Cloud bill has changed or a previous operation is unresolved. Local changes retained.' ||
+    syncError === 'Previous cloud operation unresolved; local draft retained. Use History sync to retry the same save.' ||
+    syncError === 'Previous save acknowledged but cloud revision differs. Local changes retained.';
+  const displayedError = (legacyConflict || historyConflict) && localDrafts.length && historyFetchState !== 'error' ? null : legacyConflict ? draftCopy.conflict : historyConflict ? errorCopy.conflict : historyFetchState === 'error' ? errorCopy.failed : syncError === 'Shared bill removal failed.' ? removeErrorText : ownedDeleteError ? ownedDeleteErrorText : syncError;
   const startBill = () => { initializeNewBill(); onOpenBill(); };
   const doSync = async () => {
     if (!user || syncingNow || isSyncing) return;
@@ -205,6 +226,14 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
           <button type="button" className="fs-history__sync" onClick={() => void doSync()} disabled={!user || isSyncing || syncingNow} title={copy.sync} aria-label={copy.sync}>{isSyncing || syncingNow ? <Loader2 className="fs-history__spin" size={18}/> : <Cloud size={18}/>}</button>
         </div>
       </div>
+      {localDrafts.length > 0 && <section className="fs-history__drafts" aria-label={draftCopy.title}>
+        <div className="fs-history__drafts-heading"><Clock3 size={17}/><div><strong>{draftCopy.title}</strong><small>{draftCopy.note}</small></div></div>
+        {localDrafts.map(bill => <button key={bill.id} type="button" className="fs-history__draft" aria-label={`${draftCopy.open}: ${bill.title || t('unnamedBill', locale)}`} onClick={() => {
+          void Promise.resolve(loadBillFromHistory(bill.id)).then(() => {
+            if (useBillStore.getState().currentBill?.id === bill.id) onOpenBill();
+          });
+        }}><span>{bill.title?.trim() || t('unnamedBill', locale)}</span><strong>{formatCurrency(calculateBillTotals(bill).total, bill.currency, locale)}</strong><ChevronRight size={16}/></button>)}
+      </section>}
       {displayedError && !showEmptyError && <div role="alert" className="fs-history__error flex items-center justify-between gap-3">
         <span>{displayedError}</span>
         {historyFetchState === 'error' && <button type="button" onClick={() => void fetchUserBills(true)}>{copy.retry}</button>}
@@ -260,7 +289,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
                     if (useBillStore.getState().currentBill?.id === bill.id) onOpenBill();
                   }); }}>
                     <span className={`fs-history__entry-icon ${received?'is-received':isGroup?'is-group':''}`}>{received ? <LockKeyhole size={19}/> : isGroup ? <Users size={19}/> : <ReceiptText size={19}/>}</span>
-                    <span className="fs-history__entry-info"><strong>{bill.title?.trim() || t('unnamedBill', locale)}</strong><small>{received ? `${copy.shared} ${bill.sharedBy || '—'} · ${copy.readonly}` : `${isGroup ? copy.group : copy.single} · ${memberCount} ${t('membersNav', locale)}`}</small></span>
+                    <span className="fs-history__entry-info"><strong>{bill.title?.trim() || t('unnamedBill', locale)}</strong><small>{received ? `${copy.shared} ${bill.sharedBy || '—'} · ${copy.readonly}` : `${isGroup ? copy.group : copy.single} · ${memberCount} ${t('membersNav', locale)}${localDrafts.some(draft => draft.id === bill.id) ? ` · ${draftCopy.attached}` : ''}`}</small></span>
                     <span className="fs-history__entry-value"><strong>{amount}</strong><small className={`fs-history__status fs-history__status--${status.toLowerCase()}`}>{status === 'PAID' && <CheckCircle2 size={12}/>} {status === 'PENDING' && <Clock3 size={12}/>} {statusLabel}</small></span>
                     <ChevronRight size={18} className="fs-history__chevron"/>
                   </button>

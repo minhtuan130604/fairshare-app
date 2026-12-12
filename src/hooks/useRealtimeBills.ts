@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuthStore } from '../store/useAuthStore';
-import { applyInactiveOwnedBillRealtime, captureBillSession, isBillSessionCurrent, useBillStore } from '../store/useBillStore';
+import { applyInactiveOwnedBillRealtime, captureBillSession, isBillSessionCurrent, refreshCleanActiveLegacyBill, resumeActiveLegacySave, useBillStore } from '../store/useBillStore';
 import { useLocale } from './useLocale';
 import { isRedundantBillUpdate } from '../utils/realtimeBillSnapshot';
 
@@ -42,7 +42,7 @@ export function useRealtimeBills() {
         refreshAgain = false;
         refreshInFlight = true;
         lastRefreshStartedAt = Date.now();
-        void fetchUserBills(true).finally(() => {
+        void fetchUserBills(true).then(() => valid() ? refreshCleanActiveLegacyBill() : undefined).finally(() => {
           refreshInFlight = false;
           if (refreshAgain && valid()) queueRefresh();
         });
@@ -66,6 +66,13 @@ export function useRealtimeBills() {
     const sharedRefreshTimer = setInterval(refreshReceived, 20_000);
     document.addEventListener('visibilitychange', refreshReceived);
     window.addEventListener('focus', refreshReceived);
+    const stageCas = import.meta.env.MODE === 'financial-staging' && import.meta.env.VITE_LEGACY_CAS_R22 === 'true';
+    const resumeOwned = () => { if (stageCas && valid()) queueRefresh(); };
+    const reconnectOwned = () => {
+      if (!stageCas || !valid()) return;
+      void resumeActiveLegacySave().finally(resumeOwned);
+    };
+    if (stageCas) window.addEventListener('online', reconnectOwned);
 
     // Lắng nghe cả share mới/xóa và thay đổi xác nhận chuyển khoản của các bill.
     const channel = supabase
@@ -148,7 +155,10 @@ export function useRealtimeBills() {
           queueRefresh();
         }
       )
-      .subscribe();
+      .subscribe(status => {
+        if (status !== 'SUBSCRIBED') return;
+        resumeOwned();
+      });
 
     return () => {
       active = false;
@@ -156,6 +166,7 @@ export function useRealtimeBills() {
       clearInterval(sharedRefreshTimer);
       document.removeEventListener('visibilitychange', refreshReceived);
       window.removeEventListener('focus', refreshReceived);
+      window.removeEventListener('online', reconnectOwned);
       void supabase?.removeChannel(channel);
     };
   }, [userId, fetchUserBills]);

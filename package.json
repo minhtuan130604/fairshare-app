@@ -9,7 +9,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "vitest run",
-    "check:ci": "node --test scripts/financial-release-guard.test.mjs scripts/admin-translation.test.mjs && node --experimental-strip-types --test scripts/admin-expansion.test.mjs && vitest run && npm run build -- --manifest && node scripts/report-bundle.mjs",
+    "check:ci": "node --test scripts/financial-release-guard.test.mjs scripts/admin-translation.test.mjs && node --experimental-strip-types --test scripts/admin-expansion.test.mjs scripts/legacy-mutation-client.test.mjs && vitest run && npm run build -- --manifest && node scripts/report-bundle.mjs",
     "check:quality": "node scripts/quality-guard.mjs",
     "test:watch": "vitest"
   },

@@ -32,7 +32,7 @@ import './components/groupBills/GroupBillsScreen.css';
 import { WorkspaceContent, type WorkspaceTab } from './components/WorkspaceContent';
 import { WorkspaceLoading, WorkspaceInitError } from './components/layout/WorkspaceStartup';
 import { FirstSignInGuide } from './components/guide/PipGuide';
-import { WorkspaceSaveStatus } from './components/layout/WorkspaceSaveStatus';
+import { LegacyRecoveryPanel } from './components/layout/LegacyRecoveryPanel';
 import { useOwnedBillRealtime } from './hooks/useOwnedBillRealtime';
 import { useWorkspaceBootstrap } from './hooks/useWorkspaceBootstrap';
 import { useDesktopWorkspace, useWorkspaceBrowserEffects } from './hooks/useWorkspaceBrowserEffects';
@@ -61,7 +61,6 @@ function AppContent() {
     currentBill,
     persistenceHydration,
     theme,
-    isSyncing,
     importBillFromURL,
     loadBillFromHistory,
     initializeNewBill,
@@ -71,7 +70,6 @@ function AppContent() {
     currentBill: state.currentBill,
     persistenceHydration: state.persistenceHydration,
     theme: state.theme,
-    isSyncing: state.isSyncing,
     importBillFromURL: state.importBillFromURL,
     loadBillFromHistory: state.loadBillFromHistory,
     initializeNewBill: state.initializeNewBill,
@@ -83,7 +81,7 @@ function AppContent() {
   const userId = user?.id;
   const identityEpoch = captureIdentitySession().epoch;
   const { locale } = useLocale();
-  const { status: saveStatus } = useAutoSaveBill();
+  useAutoSaveBill();
 
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [isRouletteOpen, setIsRouletteOpen] = useState(false);
@@ -189,7 +187,6 @@ function AppContent() {
         !isBillReadOnly(currentBill, userId) && !isScanOpen && !isShareOpen && !isRouletteOpen && (
           <FirstSignInGuide key={`${userId}:${identityEpoch}:${isTimelineViewer}`} kind={isTimelineViewer ? 'group' : 'single'} />
         )}
-      <WorkspaceSaveStatus saveStatus={saveStatus} isSyncing={isSyncing} locale={locale} />
 
       <MobileNav
         activeTab={mobileTab}
@@ -232,6 +229,8 @@ function AppContent() {
 
         </Suspense>
 
+        {activePage === 'workspace' && import.meta.env.MODE === 'financial-staging' && import.meta.env.VITE_LEGACY_CAS_R22 === 'true' &&
+          <LegacyRecoveryPanel key={`${userId}:${currentBill.id}`} locale={locale} />}
         {activePage === 'workspace' && (
           <WorkspaceContent currentBill={currentBill} userId={userId} identityEpoch={identityEpoch}
             locale={locale} versioned={versioned} useNeoSingleBill={useNeoSingleBill}

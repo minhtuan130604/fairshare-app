@@ -30,3 +30,21 @@ test('approved hosted staging permitted', () => { const url = 'https://abcdefghi
 test('edit needs save', () => assert.throws(() => guard(staging({ [edit]: 'true' })), /edit requires save/));
 test('autosave needs edit', () => assert.throws(() => guard(staging({ [auto]: 'true', [save]: 'true' })), /autosave requires edit/));
 test('actions need preview', () => assert.throws(() => guard(staging({ [actions]: 'true' })), /actions require preview/));
+
+test('legacy CAS defaults off; rejects malformed flag', () => {
+  guard({ mode: 'production', env: { VITE_LEGACY_CAS_R22: 'false' } });
+  assert.throws(() => guard({ mode: 'production', env: { VITE_LEGACY_CAS_R22: 'TRUE' } }), /Invalid boolean/);
+});
+test('legacy CAS cannot be enabled on production or unapproved origin', () => {
+  const env = { VITE_LEGACY_CAS_R22: 'true' };
+  assert.throws(() => guard({ mode: 'production', env }), /isolated staging/);
+  assert.throws(() => guard(staging(env, { deployment: 'production' })), /isolated staging/);
+  assert.throws(() => guard(staging(env, { stagingOrigin: undefined })), /isolated staging/);
+  assert.throws(() => guard(staging({ ...env, VITE_SUPABASE_URL: production }, { stagingOrigin: production })), /isolated staging/);
+});
+test('legacy CAS staging opt-in excludes all V2 flags', () => {
+  const env = { VITE_LEGACY_CAS_R22: 'true' };
+  guard(staging(env));
+  guard(staging(env, { deployment: 'preview' }));
+  assert.throws(() => guard(staging({ ...env, [save]: 'true' })), /V2 flags off/);
+});

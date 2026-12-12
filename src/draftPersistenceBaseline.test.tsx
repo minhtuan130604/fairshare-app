@@ -186,6 +186,7 @@ it('item edit survives locale/theme and same-ID hydrate, but disclosure cancels 
     );
 
   expect(edit()).not.toBeNull();
+  expect(document.querySelector('.item-sheet-category')).toBeNull();
 
   // Modify local draft without saving.
   await type(edit()!, 'Local item draft');

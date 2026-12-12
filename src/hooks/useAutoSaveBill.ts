@@ -4,7 +4,7 @@ import { billSaveRevision, useBillStore } from '../store/useBillStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { isVersionedBill } from '../utils/billFinancialLifecycle';
 
-export type SaveStatus = 'idle' | 'unsaved' | 'queued' | 'saving' | 'saved' | 'error' | 'cancelled' | 'superseded';
+type SaveStatus = 'idle' | 'unsaved' | 'queued' | 'saving' | 'saved' | 'error' | 'cancelled' | 'superseded';
 
 export function useAutoSaveBill(debounceMs = 1000) {
   const { currentBill, saveBillToCloud, cloudSave, cloudSaves } = useBillStore(useShallow(state => ({
@@ -58,7 +58,11 @@ export function useAutoSaveBill(debounceMs = 1000) {
   const scopedSave = user && currentBill ? cloudSaves?.[user.id + ':' + currentBill.id] || cloudSave : cloudSave;
   const matchingSave = user && currentBill && !isVersionedBill(currentBill) && scopedSave?.ownerId === user.id &&
     scopedSave.billId === currentBill.id && scopedSave.revision === billSaveRevision(currentBill) ? scopedSave : null;
-  const visibleStatus = isVersionedBill(currentBill) ? 'idle' : matchingSave && ['queued', 'saving', 'error'].includes(matchingSave.status)
+  // Reconnect recovery can acknowledge the current draft outside this hook.
+  // Do not continue showing its earlier error after an exact scoped success.
+  const recovered = import.meta.env.MODE === 'financial-staging' && import.meta.env.VITE_LEGACY_CAS_R22 === 'true' &&
+    matchingSave?.status === 'saved' && ['error', 'queued', 'saving', 'unsaved'].includes(status);
+  const visibleStatus = isVersionedBill(currentBill) || recovered ? 'idle' : matchingSave && ['queued', 'saving', 'error'].includes(matchingSave.status)
     ? matchingSave.status as SaveStatus : status;
   return { status: visibleStatus, syncError: matchingSave?.error || null };
 }

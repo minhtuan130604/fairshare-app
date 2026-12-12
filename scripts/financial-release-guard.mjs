@@ -6,6 +6,7 @@ export const FINANCIAL_FLAGS = Object.freeze([
   'VITE_FINANCIAL_PAYMENT_V2_PREVIEW',
   'VITE_FINANCIAL_PAYMENT_V2_ACTIONS',
 ]);
+const LEGACY_FLAG = 'VITE_LEGACY_CAS_R22';
 const PRODUCTION_HOST = 'rywxyndbvsruvmzyvqsj.supabase.co';
 
 function originOf(raw) {
@@ -28,13 +29,21 @@ function reject(reason) {
 }
 
 export function assertFinancialReleaseEnvironment({ mode, env, deployment, stagingOrigin }) {
-  for (const flag of FINANCIAL_FLAGS) {
+  for (const flag of [...FINANCIAL_FLAGS, LEGACY_FLAG]) {
     const value = env[flag];
     if (value !== undefined && value !== '' && value !== 'false' && value !== 'true') {
       reject(`Invalid boolean for ${flag}`);
     }
   }
   const enabled = flag => env[flag] === 'true';
+  if (enabled(LEGACY_FLAG)) {
+    if (mode !== 'financial-staging' || deployment === 'production' ||
+        (deployment && deployment !== 'development' && deployment !== 'preview') ||
+        !originOf(env.VITE_SUPABASE_URL) || originOf(env.VITE_SUPABASE_URL) !== originOf(stagingOrigin) ||
+        FINANCIAL_FLAGS.some(enabled)) {
+      reject('Legacy CAS requires an approved isolated staging origin and V2 flags off');
+    }
+  }
   if (!FINANCIAL_FLAGS.some(enabled)) return;
   if (deployment === 'production' || mode !== 'financial-staging') {
     reject('Financial V2 requires explicit financial-staging mode and a non-production deployment');

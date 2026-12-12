@@ -8,7 +8,6 @@ import { isBillReadOnly, type ExpenseItem, type Member } from '../../types/bill'
 import { useLocale, t, type Locale } from '../../hooks/useLocale';
 import { formatCurrency } from '../../utils/formatters';
 import { Avatar } from '../ui/Avatar';
-import { CategorySelector } from '../bill/CategorySelector';
 import './ItemFormSheet.css';
 
 interface ItemFormSheetProps {
@@ -59,19 +58,9 @@ export function ItemFormSheet({ mode, item, members, onClose, onSaved }: ItemFor
   const [assignedMemberIds, setAssignedMemberIds] = useState<string[]>(
     () => [...(item?.assignedMemberIds ?? [])],
   );
-  const [category, setCategory] = useState(item?.category ?? '');
-  const [categorySelected, setCategorySelected] = useState(Boolean(item?.category?.trim()));
-  const hydratedItemIdRef = useRef(item?.id);
   const [saving, setSaving] = useState(false);
   const [touched, setTouched] = useState<Partial<Record<Field, boolean>>>({});
   const [submitted, setSubmitted] = useState(false);
-
-  useEffect(() => {
-    if (hydratedItemIdRef.current === item?.id) return;
-    hydratedItemIdRef.current = item?.id;
-    setCategory(item?.category ?? '');
-    setCategorySelected(Boolean(item?.category?.trim()));
-  }, [item?.id]);
 
   useEffect(() => {
     lastFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -167,7 +156,6 @@ export function ItemFormSheet({ mode, item, members, onClose, onSaved }: ItemFor
       price: priceValue,
       quantity: quantityValue,
       assignedMemberIds,
-      ...(categorySelected && category.trim() ? { category: category.trim() } : {}),
     };
 
     try {
@@ -223,15 +211,6 @@ export function ItemFormSheet({ mode, item, members, onClose, onSaved }: ItemFor
                 <input id={`${titleId}-price`} ref={priceRef} type="number" min="0.01" max={MAX_PRICE} step="any" inputMode="decimal" value={price} onChange={event => updateField('price', event.target.value)} onBlur={() => blurField('price')} aria-invalid={Boolean(showError('price'))} aria-describedby={showError('price') ? priceErrorId : undefined} disabled={isReadOnly} />
                 {showError('price') && <span id={priceErrorId} className="item-field-error" role="alert">{showError('price')}</span>}
               </label>
-            </div>
-            <div className="item-sheet-category">
-              <CategorySelector
-                value={categorySelected ? category : undefined}
-                onChange={value => {
-                  setCategory(value);
-                  setCategorySelected(true);
-                }}
-              />
             </div>
             <fieldset className="item-sheet-members" disabled={isReadOnly}>
               <legend>{t('shareToCount', locale, { assigned: assignedMemberIds.length, total: members.length })}</legend>

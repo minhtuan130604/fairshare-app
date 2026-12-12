@@ -175,7 +175,7 @@ export function HomePage({ onNavigate, onScan, onNewBill }: {
   onNewBill: () => void;
 }) {
   const bill = useBillStore(state => state.currentBill);
-  const history = useBillStore(state => state.history);
+  const history = useBillStore(state => state.recordedHistory ?? state.history);
   const groups = useBillStore(state => state.savedGroups);
   const user = useAuthStore(state => state.user);
   const profile = useProfileStore(state => state.profile);

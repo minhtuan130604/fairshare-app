@@ -72,7 +72,8 @@ function normalizeString(str: string): string {
 }
 
 export function SpendingAnalyticsDashboard() {
-  const { history, savedGroups } = useBillStore() as any;
+  const { recordedHistory, history: localHistory, savedGroups } = useBillStore();
+  const history = recordedHistory ?? localHistory;
   const { user } = useAuthStore();
   const { profile } = useProfileStore();
   const { locale } = useLocale();

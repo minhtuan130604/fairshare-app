@@ -219,10 +219,6 @@
     max-height: calc(100dvh - 6rem - env(safe-area-inset-bottom, 0px));
   }
 
-  .workspace-shell .workspace-save-status {
-    bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
-    left: 16px;
-  }
 }
 
 /* Group Bills / Timeline foundation. Keep the existing desktop and tab markup intact. */

@@ -226,3 +226,14 @@
  .fs-history__back,.fs-history__reports{width:40px;height:40px;border-radius:12px;flex-shrink:0}
  .fs-history__heading h1{font-size:clamp(23px,6.1vw,28px);line-height:1.16;letter-spacing:-.025em}
 }
+
+/* Unresolved drafts are visible but never counted as recorded cloud activity. */
+.fs-history__drafts { display: grid; gap: 8px; padding: 12px; margin-bottom: 16px; border-radius: 14px; border: 1px solid var(--history-border); background: var(--fs-surface); }
+.fs-history__drafts-heading { display: flex; align-items: center; gap: 8px; color: var(--fs-pending-text); }
+.fs-history__drafts-heading div { display: grid; gap: 2px; min-width: 0; }
+.fs-history__drafts-heading strong { font-size: 13px; color: var(--fs-text-primary); }
+.fs-history__drafts-heading small { font-size: 11px; color: var(--history-muted); }
+.fs-history__draft { display: grid; grid-template-columns: minmax(0,1fr) auto 16px; align-items: center; gap: 8px; padding: 8px 10px; min-height: 44px; border-radius: 10px; background: var(--fs-elevated); color: var(--fs-text-primary); text-align: left; font-size: 12px; }
+.fs-history__draft span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fs-history__draft strong { font-variant-numeric: tabular-nums; }
+.fs-history__draft svg { color: var(--fs-primary); }

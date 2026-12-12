@@ -249,10 +249,6 @@
   display: none;
 }
 
-.app-shell__content .workspace-save-status {
-  left: max(24px, calc(var(--app-sidebar-width, 248px) + 24px));
-}
-
 .app-shell__content .support-widget {
   max-width: none;
 }
@@ -302,9 +298,6 @@
     width: 100%;
   }
 
-  .app-shell__content .workspace-save-status {
-    left: 96px;
-  }
 }
 
 @media (min-width: 1280px) and (max-width: 1439px) {
@@ -393,18 +386,6 @@
   .app-shell__content > .workspace-content {
     box-sizing: border-box;
     padding-bottom: 0;
-  }
-
-  .workspace-save-status--routine {
-    display: none;
-  }
-
-  .workspace-save-status--error {
-    position: static;
-    z-index: auto;
-    max-width: none;
-    margin: 12px 16px 0;
-    border-radius: 12px;
   }
 
   .app-shell__content .support-widget {
