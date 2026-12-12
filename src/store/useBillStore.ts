@@ -105,7 +105,7 @@ interface BillState {
   // History
   saveBillToHistory: () => Promise<BillSaveResult>;
   loadBillFromHistory: (billId: string) => void | Promise<void>;
-  deleteBillFromHistory: (billId: string) => Promise<void>;
+  deleteBillFromHistory: (billId: string) => Promise<boolean>;
   // Cloud Sync
   fetchUserBills: (force?: boolean) => Promise<boolean>;
   saveBillToCloud: (bill?: BillSession) => Promise<BillSaveResult>;
@@ -119,7 +119,7 @@ interface BillState {
   verifyVersionedBill: (billId: string) => Promise<boolean>;
   flushPendingSaves: () => Promise<BillSaveResult[]>;
   syncHistory: () => Promise<boolean>;
-  deleteBillFromCloud: (billId: string) => Promise<void>;
+  deleteBillFromCloud: (billId: string) => Promise<boolean>;
   activatePersistenceOwner: (userId?: string) => void;
 
   // Global Update
@@ -244,6 +244,16 @@ let loadGeneration = 0;
 let fetchGeneration = 0;
 let remoteUpdate = false;
 const dirtyBills = new Map<string, BillSession>();
+// A delete holds its physical lock even when the caller's timeout expires.
+// Acknowledged IDs prevent stale callbacks from recreating a deleted V1 bill
+// via the legacy upsert. These are tab-local guards, not server tombstones.
+const pendingOwnedDeletes = new Set<string>();
+const acknowledgedOwnedDeletes = new Set<string>();
+const ownedDeleteKey = (owner: string, billId: string) => owner + ':' + billId;
+const ownedDeleteBlocked = (key: string) => pendingOwnedDeletes.has(key) || acknowledgedOwnedDeletes.has(key);
+const OWNED_DELETE_FAILED = 'Owned bill deletion not confirmed; local data retained.';
+const OWNED_DELETE_BUSY = 'Bill has pending local changes or a cloud operation; sync before deleting.';
+const OWNED_DELETE_CONFLICT = 'Cloud deletion confirmed; newer local edits retained. Review before deleting again.';
 // Independent opt-in. The legacy autosave and mutation guards remain in place.
 const versionedSaveEnabled = import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true';
 // A corrupted/unreadable recovery record is also a reason not to replace a
@@ -292,6 +302,40 @@ const hydrate = (apply: () => void) => {
 export const applyRemoteBillUpdate = (update: (state: BillState) => Partial<BillState>) =>
   hydrate(() => useBillStore.setState(update));
 
+// Only called for an explicitly deleted guest bill or an acknowledged owned
+// deletion. Invalidate older reads and remove the matching parked workspace
+// as well as History; a fresh active bill has a different financial identity.
+function removeOwnedBillLocally(billId: string, owner?: string) {
+  const key = owner ? ownedDeleteKey(owner, billId) : undefined;
+  if (key) {
+    dirtyBills.delete(key);
+    persistedBillFingerprints.delete(key);
+  }
+  billMutationRevision++;
+  loadGeneration++;
+  hydrate(() => useBillStore.setState(state => {
+    const workspaceDrafts = { ...state.workspaceDrafts };
+    for (const mode of ['SINGLE', 'TIMELINE'] as const) {
+      if (workspaceDrafts[mode]?.id === billId) delete workspaceDrafts[mode];
+    }
+    let currentBill = state.currentBill;
+    if (currentBill?.id === billId && !currentBill.isSharedBill) {
+      const mode: BillMode = currentBill.mode === 'TIMELINE' || currentBill.expenses?.length ? 'TIMELINE' : 'SINGLE';
+      const me = getCurrentUserMember();
+      currentBill = { ...createEmptyBill(mode), members: [me], paidByMemberId: me.id };
+      workspaceDrafts[mode] = currentBill;
+    }
+    const cloudSaves = { ...state.cloudSaves };
+    if (key) delete cloudSaves[key];
+    return {
+      history: state.history.filter(bill => bill.id !== billId),
+      currentBill, workspaceDrafts, cloudSaves,
+      cloudSave: state.cloudSave?.billId === billId ? null : state.cloudSave,
+      syncError: null,
+    };
+  }));
+}
+
 /**
  * Consume a complete Realtime UPDATE for an owned, INACTIVE history bill.
  * Does not touch currentBill, dirty saves or the payment ledger. Reject any
@@ -320,7 +364,7 @@ export function applyInactiveOwnedBillRealtime(event: unknown, ownerId: string):
   const state = useBillStore.getState();
   if (state.currentBill?.id === billId) return false;
   const key = ownerId + ':' + billId;
-  if (dirtyBills.has(key) || saveQueue.busy(key)) return false;
+  if (dirtyBills.has(key) || saveQueue.busy(key) || ownedDeleteBlocked(key)) return false;
   const prior = state.history.find(bill => bill.id === billId);
   if (!prior || prior.isSharedBill || isVersionedBill(prior) ||
       (prior.user_id && prior.user_id !== ownerId) || hasVersionedRecovery(ownerId, prior)) return false;
@@ -351,7 +395,7 @@ export function applyInactiveOwnedBillRealtime(event: unknown, ownerId: string):
   // Recheck synchronously before applying; hydration must not create dirty bills
   // or enqueue a cloud save from the store subscription.
   if (useBillStore.getState().currentBill?.id === billId ||
-      dirtyBills.has(key) || saveQueue.busy(key) ||
+      dirtyBills.has(key) || saveQueue.busy(key) || ownedDeleteBlocked(key) ||
       useAuthStore.getState().user?.id !== ownerId) return false;
   persistedBillFingerprints.delete(key);
   hydrate(() => useBillStore.setState(current => ({
@@ -488,6 +532,7 @@ export const useBillStore = create<BillState>()(
         const stillCurrent = () => {
           const active = get().currentBill;
           return valid() && navigation === loadGeneration && active?.id === billId &&
+            !ownedDeleteBlocked(ownedDeleteKey(user.id, billId)) &&
             canSyncOwnedBill(active, user.id) && billSaveRevision(active) === revision;
         };
         try {
@@ -1429,6 +1474,13 @@ export const useBillStore = create<BillState>()(
       saveBillToHistory: async (): Promise<BillSaveResult> => {
         const { currentBill, history } = get();
         if (!currentBill || currentBill.isSharedBill || (currentBill.user_id && currentBill.user_id !== useAuthStore.getState().user?.id)) return { status: 'skipped' };
+        if ((currentBill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
+          return { status: 'error', billId: currentBill.id, error: 'History projections cannot be saved as full bills.' };
+        }
+        const owner = useAuthStore.getState().user?.id;
+        if (owner && ownedDeleteBlocked(ownedDeleteKey(owner, currentBill.id))) {
+          return { status: 'error', billId: currentBill.id, ownerId: owner, error: OWNED_DELETE_FAILED };
+        }
         const existingIndex = history.findIndex((b) => b.id === currentBill.id);
         const updatedHistory =
           existingIndex >= 0
@@ -1445,6 +1497,10 @@ export const useBillStore = create<BillState>()(
       loadBillFromHistory: async (billId: string) => {
         const departing = get().currentBill;
         const departingOwner = useAuthStore.getState().user?.id;
+        if (departingOwner && ownedDeleteBlocked(ownedDeleteKey(departingOwner, billId))) {
+          set({ syncError: OWNED_DELETE_FAILED });
+          return;
+        }
         if (departing && departingOwner && dirtyBills.has(departingOwner + ':' + departing.id)) {
           void get().saveBillToCloud(dirtyBills.get(departingOwner + ':' + departing.id));
         }
@@ -1576,17 +1632,14 @@ export const useBillStore = create<BillState>()(
       },
 
       deleteBillFromHistory: async (billId: string) => {
-        const recoveryOwner = useAuthStore.getState().user?.id;
-        if (recoveryOwner && hasVersionedRecoveryId(recoveryOwner, billId)) {
-          set({ syncError: 'Financial recovery pending; bill retained.' });
-          return;
-        }
-        const { history } = get();
-        set({ history: history.filter((b) => b.id !== billId) });
-        const user = useAuthStore.getState().user;
-        if (user) {
-          await get().deleteBillFromCloud(billId);
-        }
+        const owner = useAuthStore.getState().user?.id;
+        const state = get();
+        if (state.persistenceHydration !== 'ready' || !persistenceOwnerMatches(state.persistenceOwner, owner) || !allowPersistenceWrites) return false;
+        if (owner) return get().deleteBillFromCloud(billId);
+        const target = state.history.find(bill => bill.id === billId);
+        if (!target || target.isSharedBill || target.user_id || isVersionedBill(target)) return false;
+        removeOwnedBillLocally(billId);
+        return true;
       },
 
       fetchUserBills: async (force = false) => {
@@ -1704,10 +1757,16 @@ export const useBillStore = create<BillState>()(
           }
           const conflict = protectedBills.length > 0;
           const protectedIds = new Set(protectedBills.map(bill => bill.id));
-          const safeHistory = [...protectedBills, ...myBills.filter(bill => !protectedIds.has(bill.id))];
+          // A concurrent list read is not a deletion acknowledgement. Keep the
+          // previous local row until the owner-scoped delete actually settles.
+          const deletingRows = local.history.filter(bill =>
+            !protectedIds.has(bill.id) && pendingOwnedDeletes.has(ownedDeleteKey(user.id, bill.id)));
+          const deletingIds = new Set(deletingRows.map(bill => bill.id));
+          const safeHistory = [...protectedBills, ...deletingRows, ...myBills.filter(bill => !protectedIds.has(bill.id) && !deletingIds.has(bill.id))];
           const activeBill = get().currentBill;
           let refreshedCurrentBill = activeBill;
-          if (activeBill && navigation === loadGeneration && !protectedIds.has(activeBill.id)) {
+          if (activeBill && navigation === loadGeneration && !protectedIds.has(activeBill.id) &&
+              !pendingOwnedDeletes.has(ownedDeleteKey(user.id, activeBill.id))) {
             const matchedCloudBill =
               myBills.find((b) => b.id === activeBill.id) ||
               sharedBillsList.find((b) => b.id === activeBill.id);
@@ -1897,6 +1956,12 @@ export const useBillStore = create<BillState>()(
         if (!user || !supabase || !targetBill || targetBill.isSharedBill || (targetBill.user_id && targetBill.user_id !== user.id)) return { status: 'skipped' };
         if (get().persistenceHydration !== 'ready' || !persistenceOwnerMatches(get().persistenceOwner, user.id) || !allowPersistenceWrites) return { status: 'skipped' };
         if (isVersionedBill(targetBill)) return { status: 'error', billId: targetBill.id, ownerId: user.id, error: 'Versioned bills are read-only until backend financial parity is enabled.' };
+        if ((targetBill as BillSession & { __historyProjection?: boolean }).__historyProjection) {
+          return { status: 'error', billId: targetBill.id, ownerId: user.id, error: 'History projections cannot be saved as full bills.' };
+        }
+        if (ownedDeleteBlocked(ownedDeleteKey(user.id, targetBill.id))) {
+          return { status: 'error', billId: targetBill.id, ownerId: user.id, error: OWNED_DELETE_FAILED };
+        }
         if (!isValidHistoryBill(targetBill)) return { status: 'skipped' };
         // Capture exactly the requested revision; never acknowledge a different payload.
         const cleanBill: BillSession = JSON.parse(billSaveRevision(targetBill));
@@ -1968,8 +2033,8 @@ export const useBillStore = create<BillState>()(
           set({ syncError: results.find(result => result.error)?.error || 'Some local changes were not acknowledged; refresh stopped.' });
           return false;
         }
-        await get().fetchUserBills(true);
-        return sessionValid(session, owner) && !get().syncError;
+        const refreshed = await get().fetchUserBills(true);
+        return refreshed && sessionValid(session, owner) && !get().syncError;
       },
 
       updateGlobalDisplayName: async (newName: string) => {
@@ -2038,27 +2103,60 @@ export const useBillStore = create<BillState>()(
       },
 
       deleteBillFromCloud: async (billId: string) => {
-        if (!supabase) return;
+        const client = supabase;
         const owner = useAuthStore.getState().user?.id;
-        if (owner && hasVersionedRecoveryId(owner, billId)) {
-          set({ syncError: 'Financial recovery pending; bill retained.' });
-          return;
+        const state = get();
+        if (!client || !owner || state.persistenceHydration !== 'ready' ||
+            !persistenceOwnerMatches(state.persistenceOwner, owner) || !allowPersistenceWrites) return false;
+        const key = ownedDeleteKey(owner, billId);
+        const target = state.history.find(bill => bill.id === billId);
+        const acknowledged = acknowledgedOwnedDeletes.has(key);
+        if (!target) return acknowledged && !pendingOwnedDeletes.has(key);
+        // This is the legacy V1 deletion path. Never remove a received or
+        // versioned financial document through it.
+        if (target.isSharedBill || (target.user_id && target.user_id !== owner) ||
+            isVersionedBill(target) || hasVersionedRecoveryId(owner, billId)) return false;
+        const dirtyAtStart = dirtyBills.get(key);
+        if (pendingOwnedDeletes.has(key) || saveQueue.busy(key) || (dirtyAtStart && !acknowledged)) {
+          set({ syncError: OWNED_DELETE_BUSY });
+          return false;
         }
         const session = saveSession;
-        set({ isSyncing: true, syncError: null });
+        const valid = () => sessionValid(session, owner);
+        pendingOwnedDeletes.add(key);
+        billMutationRevision++;
+        set({ syncError: null });
+        const operation = (async () => {
+          try {
+            const { data, error } = await client.from('bills').delete()
+              .eq('id', billId).eq('user_id', owner).select('id');
+            // HTTP success with zero affected rows is not a first delete ack.
+            // A retry after our own verified deletion may legitimately be empty.
+            const confirmed = Array.isArray(data) &&
+              ((data.length === 1 && data[0]?.id === billId) || (acknowledged && data.length === 0));
+            if (error || !confirmed) throw new Error(OWNED_DELETE_FAILED);
+            acknowledgedOwnedDeletes.add(key);
+            if (!valid()) return false;
+            if (dirtyBills.get(key) !== dirtyAtStart || saveQueue.busy(key)) {
+              set({ syncError: OWNED_DELETE_CONFLICT });
+              return false;
+            }
+            removeOwnedBillLocally(billId, owner);
+            return true;
+          } catch {
+            if (valid()) set({ syncError: OWNED_DELETE_FAILED });
+            return false;
+          } finally {
+            pendingOwnedDeletes.delete(key);
+          }
+        })();
         try {
-          const { error } = await bounded(supabase.from('bills').delete().eq('id', billId));
-          if (!sessionValid(session, owner)) return;
-          if (error) throw error;
-          set({ isSyncing: false });
-        } catch (err) {
-          if (!sessionValid(session, owner)) return;
-          set({
-            syncError:
-              'Lỗi xóa cloud: ' +
-              (err instanceof Error ? err.message : 'Lỗi không xác định'),
-            isSyncing: false,
-          });
+          return await bounded(operation);
+        } catch {
+          // Timeout is not rollback. Retain the physical lock until the above
+          // operation settles; a late ack is session/dirty-state guarded.
+          if (valid()) set({ syncError: OWNED_DELETE_FAILED });
+          return false;
         }
       },
 

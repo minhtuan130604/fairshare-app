@@ -6,7 +6,7 @@ import { baselineBill } from '../test/fixtures/financialBaseline';
 import { resolveFinancialBill } from '../utils/financialAdapter';
 import { deferred, type CloudReply } from '../test/fixtures/persistence';
 
-const cloud = vi.hoisted(() => ({ configured: true, upsert: vi.fn(), bills: vi.fn(), history: vi.fn(), profile: vi.fn(), shares: vi.fn(), shareWrite: vi.fn(), shareRemove: vi.fn(), callbacks: [] as (() => void | Promise<void>)[] }));
+const cloud = vi.hoisted(() => ({ configured: true, upsert: vi.fn(), bills: vi.fn(), history: vi.fn(), profile: vi.fn(), shares: vi.fn(), shareWrite: vi.fn(), shareRemove: vi.fn(), deleteOwned: vi.fn(), callbacks: [] as (() => void | Promise<void>)[] }));
 vi.mock('../lib/supabase', () => ({
   get isSupabaseConfigured() { return cloud.configured; },
   supabase: {
@@ -41,6 +41,9 @@ vi.mock('../lib/supabase', () => ({
     if (!['bills', 'profiles', 'bill_shares'].includes(table)) throw new Error(`Unexpected table ${table}`);
     return {
       upsert: (payload: unknown) => cloud.upsert(table, payload),
+      delete: () => ({ eq: (field: string, id: string) => ({ eq: (ownerField: string, ownerId: string) => ({
+        select: (columns: string) => cloud.deleteOwned(table, field, id, ownerField, ownerId, columns),
+      }) }) }),
       select: () => ({ eq: () => ({
         eq: () => ({ maybeSingle: () => cloud.profile() }),
         order: () => cloud.bills(),
@@ -55,7 +58,7 @@ vi.mock('./useAuthStore', async () => {
   return { useAuthStore: create(() => ({ user: { id: 'synthetic-owner', user_metadata: {} } as { id: string; user_metadata: object } | null })) };
 });
 import { useAuthStore } from './useAuthStore';
-import { captureBillHydrationGuard, useBillStore, type BillSaveResult } from './useBillStore';
+import { applyRemoteBillUpdate, captureBillHydrationGuard, useBillStore, type BillSaveResult } from './useBillStore';
 import { useProfileStore } from './useProfileStore';
 import { useAutoSaveBill } from '../hooks/useAutoSaveBill';
 import { HistoryPage } from '../pages/HistoryPage';
@@ -95,6 +98,7 @@ beforeEach(() => {
   cloud.shares.mockReset().mockResolvedValue({ data: [], error: null });
   cloud.shareWrite.mockReset().mockResolvedValue({ data: 1, error: null });
   cloud.shareRemove.mockReset().mockResolvedValue({ data: true, error: null });
+  cloud.deleteOwned.mockReset().mockImplementation((_table, _field, id) => Promise.resolve({ data: [{ id }], error: null }));
   cloud.profile.mockReset().mockResolvedValue({ data: null, error: null });
   useAuthStore.setState({ user: owner as never });
   useBillStore.setState({ saveBillToCloud: realSave });
@@ -983,6 +987,107 @@ describe('P4 History R2 startup reliability', () => {
     await act(async () => root!.render(<HistoryPage onBack={() => {}} onOpenBill={() => {}} />));
     expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
     expect(host.textContent).not.toContain('Cloud refresh conflicted with local changes; local data retained.');
+  });
+});
+
+describe('D3.2C2B owned deletion and read acknowledgement', () => {
+  function seedOwned() {
+    const value = baselineBill({ id: `owned-delete-${++sequence}`, user_id: owner.id });
+    applyRemoteBillUpdate(() => ({ currentBill: value, history: [value], workspaceDrafts: { SINGLE: value } }));
+    return value;
+  }
+  function beginDelete(value = seedOwned()) {
+    const reply = deferred<CloudReply>();
+    cloud.deleteOwned.mockReturnValueOnce(reply.promise);
+    const removing = useBillStore.getState().deleteBillFromHistory(value.id);
+    const acknowledge = () => reply.resolve({ data: [{ id: value.id }], error: null });
+    return { value, removing, acknowledge };
+  }
+  it('rejects explicit saves of a lossy History projection at the write boundary', async () => {
+    const projected = { ...seedOwned(), __historyProjection: true };
+    applyRemoteBillUpdate(() => ({ currentBill: projected, history: [projected] }));
+    expect((await useBillStore.getState().saveBillToCloud(projected)).status).toBe('error');
+    expect((await useBillStore.getState().saveBillToHistory()).status).toBe('error');
+    await advance(800);
+    expect(cloud.upsert).not.toHaveBeenCalled();
+  });
+  it('does not acknowledge manual sync when a concurrent History read skips its refresh', async () => {
+    const read = deferred<CloudReply>(); cloud.history.mockReturnValueOnce(read.promise);
+    const pending = useBillStore.getState().fetchUserBills(true);
+    expect(await useBillStore.getState().syncHistory()).toBe(false);
+    read.resolve(historyReply()); expect(await pending).toBe(true);
+  });
+  it.each([{ data: null, error: { message: 'denied' } }, { data: [], error: null }, { data: [{ id: 'wrong-id' }], error: null }])('retains the local bill when deletion lacks an exact acknowledgement (%j)', async response => {
+    const value = seedOwned(); cloud.deleteOwned.mockResolvedValueOnce(response);
+    expect(await useBillStore.getState().deleteBillFromHistory(value.id)).toBe(false);
+    expect(useBillStore.getState().history).toEqual([value]);
+    expect(useBillStore.getState().currentBill).toBe(value);
+  });
+  it('waits for owner-scoped delete acknowledgement and retires only the deleted workspace', async () => {
+    const value = seedOwned(); const other = baselineBill({ id: 'keep-other-draft', mode: 'TIMELINE', user_id: owner.id });
+    applyRemoteBillUpdate(state => ({ workspaceDrafts: { ...state.workspaceDrafts, TIMELINE: other } }));
+    const { removing, acknowledge } = beginDelete(value);
+    expect(cloud.deleteOwned).toHaveBeenCalledWith('bills', 'id', value.id, 'user_id', owner.id, 'id');
+    expect(useBillStore.getState().history).toContain(value);
+    expect(await useBillStore.getState().deleteBillFromHistory(value.id)).toBe(false);
+    expect((await useBillStore.getState().saveBillToCloud(value)).status).toBe('error');
+    acknowledge(); expect(await removing).toBe(true);
+    const state = useBillStore.getState();
+    expect(state.history).toEqual([]); expect(state.currentBill?.id).not.toBe(value.id);
+    expect(state.workspaceDrafts.SINGLE).toBe(state.currentBill);
+    expect(state.workspaceDrafts.TIMELINE).toBe(other);
+    expect((await state.saveBillToCloud(value)).status).toBe('error');
+    expect(cloud.upsert).not.toHaveBeenCalled();
+  });
+  it('refuses deletion while an earlier local write is queued', async () => {
+    const value = seedOwned(); const saving = useBillStore.getState().saveBillToCloud(value);
+    expect(await useBillStore.getState().deleteBillFromHistory(value.id)).toBe(false);
+    expect(cloud.deleteOwned).not.toHaveBeenCalled();
+    await advance(800); expect((await saving).status).toBe('saved');
+    expect(await useBillStore.getState().deleteBillFromHistory(value.id)).toBe(true);
+  });
+  it('keeps the physical delete lock after timeout and reconciles a late ack', async () => {
+    const { value, removing, acknowledge } = beginDelete();
+    await advance(30_000); expect(await removing).toBe(false);
+    expect(useBillStore.getState().history).toContain(value);
+    expect(await useBillStore.getState().deleteBillFromHistory(value.id)).toBe(false);
+    expect(cloud.deleteOwned).toHaveBeenCalledTimes(1);
+    acknowledge(); await advance(0);
+    expect(useBillStore.getState().history).toEqual([]);
+    expect(await useBillStore.getState().deleteBillFromHistory(value.id)).toBe(true);
+  });
+  it('retains new edits made while deletion is outstanding until explicit retry', async () => {
+    const { value, removing, acknowledge } = beginDelete();
+    useBillStore.getState().updateBillTitle('New local edit');
+    acknowledge(); expect(await removing).toBe(false);
+    expect(useBillStore.getState().currentBill?.title).toBe('New local edit');
+    expect(useBillStore.getState().history[0]?.title).toBe('New local edit');
+    expect(cloud.upsert).not.toHaveBeenCalled();
+    cloud.deleteOwned.mockResolvedValueOnce({ data: [], error: null });
+    expect(await useBillStore.getState().deleteBillFromHistory(value.id)).toBe(true);
+  });
+  it('does not reintroduce a deleted row from a History request started before its acknowledgement', async () => {
+    const value = seedOwned(); const read = deferred<CloudReply>(); cloud.history.mockReturnValueOnce(read.promise);
+    const fetching = useBillStore.getState().fetchUserBills(true);
+    expect(await useBillStore.getState().deleteBillFromHistory(value.id)).toBe(true);
+    read.resolve(historyReply([{ id: value.id, user_id: owner.id, data: value }]));
+    expect(await fetching).toBe(false); expect(useBillStore.getState().history).toEqual([]);
+  });
+  it('preserves a pending deletion when a concurrent cloud list omits the row', async () => {
+    const { value, removing, acknowledge } = beginDelete();
+    expect(await useBillStore.getState().fetchUserBills(true)).toBe(true);
+    expect(useBillStore.getState().history).toContain(value);
+    acknowledge(); expect(await removing).toBe(true);
+  });
+  it('cannot apply a previous-account delete completion to a new session', async () => {
+    const { removing, acknowledge } = beginDelete();
+    useBillStore.getState().resetSessionState();
+    useAuthStore.setState({ user: { id: 'different-delete-owner', user_metadata: {} } as never });
+    useBillStore.getState().activatePersistenceOwner('different-delete-owner');
+    const other = baselineBill({ id: 'new-session-bill', user_id: 'different-delete-owner' });
+    applyRemoteBillUpdate(() => ({ currentBill: other, history: [other] }));
+    acknowledge(); expect(await removing).toBe(false);
+    expect(useBillStore.getState().history).toEqual([other]);
   });
 });
 
