@@ -285,7 +285,7 @@ export const SINGLE_BILL_COPY = {
 // Ensure all supported locales expose the same translation keys.
 type SingleBillCopyKey = keyof typeof SINGLE_BILL_COPY.en;
 
-export type SingleBillCopy = Readonly<
+type SingleBillCopy = Readonly<
   Record<SingleBillCopyKey, string>
 >;
 

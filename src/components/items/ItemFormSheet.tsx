@@ -11,7 +11,7 @@ import { Avatar } from '../ui/Avatar';
 import { CategorySelector } from '../bill/CategorySelector';
 import './ItemFormSheet.css';
 
-export interface ItemFormSheetProps {
+interface ItemFormSheetProps {
   mode: 'add' | 'edit';
   item?: ExpenseItem;
   members: Member[];

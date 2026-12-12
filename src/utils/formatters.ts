@@ -1,17 +1,11 @@
 
 
-import type { CurrencyCode } from '../types/bill';
-
-// Ký hiệu tiền tệ chung quốc tế (Unicode U+00A4: ¤)
-export const GENERIC_CURRENCY_SYMBOL = '$';
-
-export const CURRENCIES: Record<string, { code: CurrencyCode; symbol: string; name: string }> = {
-  VND: { code: 'VND' as CurrencyCode, symbol: GENERIC_CURRENCY_SYMBOL, name: 'VND' },
-  RUB: { code: 'RUB' as CurrencyCode, symbol: GENERIC_CURRENCY_SYMBOL, name: 'RUB' },
-};
+function getLocaleTag(locale?: string): string {
+  return locale === 'en' ? 'en-US' : locale === 'ru' ? 'ru-RU' : locale === 'zh' ? 'zh-CN' : 'vi-VN';
+}
 
 export function formatCurrency(amount: number, currency: string = 'USD', locale?: string): string {
-  const localeTag = locale === 'en' ? 'en-US' : locale === 'ru' ? 'ru-RU' : locale === 'zh' ? 'zh-CN' : 'vi-VN';
+  const localeTag = getLocaleTag(locale);
   const code = (currency || 'USD').toUpperCase();
 
   if (code === 'USD' || code === '$') {
@@ -49,7 +43,7 @@ function parseSafeDate(dateInput: string | Date | null | undefined): Date {
 
 export function formatDate(dateString: string | Date | null | undefined, locale: string = 'vi'): string {
   const date = parseSafeDate(dateString);
-  const localeTag = locale === 'en' ? 'en-US' : locale === 'ru' ? 'ru-RU' : locale === 'zh' ? 'zh-CN' : 'vi-VN';
+  const localeTag = getLocaleTag(locale);
   try {
     return new Intl.DateTimeFormat(localeTag, {
       year: 'numeric',
@@ -63,7 +57,7 @@ export function formatDate(dateString: string | Date | null | undefined, locale:
 
 export function formatShortDate(dateString: string | Date | null | undefined, locale: string = 'vi'): string {
   const date = parseSafeDate(dateString);
-  const localeTag = locale === 'en' ? 'en-US' : locale === 'ru' ? 'ru-RU' : locale === 'zh' ? 'zh-CN' : 'vi-VN';
+  const localeTag = getLocaleTag(locale);
   try {
     return new Intl.DateTimeFormat(localeTag, {
       day: '2-digit',

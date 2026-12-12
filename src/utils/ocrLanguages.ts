@@ -3,8 +3,6 @@
 
 
 
-import type { CurrencyCode } from '../types/bill';
-
 export type ReceiptLangId = 'auto' | 'vi' | 'en' | 'zh' | 'ru';
 
 export interface ReceiptLang {
@@ -127,14 +125,6 @@ export const RECEIPT_LANGUAGES: Record<Exclude<ReceiptLangId, 'auto'>, ReceiptLa
     skipWords: RU_WORDS.skip,
   },
 };
-
-export function defaultLangForCurrency(currency: CurrencyCode): ReceiptLangId {
-  switch (currency) {
-    case 'RUB': return 'ru';
-    case 'VND':
-    default: return 'vi';
-  }
-}
 
 export function resolveScanLangs(langId: ReceiptLangId): ReceiptLang[] {
   if (langId === 'auto') {

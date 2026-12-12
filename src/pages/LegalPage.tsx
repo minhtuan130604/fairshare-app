@@ -5,7 +5,7 @@ import { FairShareBrandMark } from '../components/ui/FairShareBrandMark';
 import { useBillStore } from '../store/useBillStore';
 import './LegalPage.css';
 
-export type LegalKind = 'privacy' | 'terms';
+type LegalKind = 'privacy' | 'terms';
 type Section = { id: string; title: string; paragraphs: string[]; bullets?: string[] };
 type LegalDocument = { title: string; summary: string; sections: Section[] };
 type LegalLanguage = {

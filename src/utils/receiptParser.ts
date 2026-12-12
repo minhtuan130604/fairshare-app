@@ -88,13 +88,13 @@ export function parseAmount(token: string): number {
   return parseFloat(cleaned.replace(/[.,]/g, ''));
 }
 
-export function isPriceLike(token: string): boolean {
+function isPriceLike(token: string): boolean {
   if (!/^\d[\d.,]*$/.test(token)) return false;
   if (/[.,]/.test(token)) return true;
   return Number(token) >= 500;
 }
 
-export function isReasonablePrice(n: number): boolean {
+function isReasonablePrice(n: number): boolean {
   return Number.isFinite(n) && n > 0 && n <= 100_000_000;
 }
 
@@ -177,7 +177,7 @@ interface PositionedLine {
   confidence: number;
 }
 
-export function wordsToLines(words: OcrWord[]): PositionedLine[] {
+function wordsToLines(words: OcrWord[]): PositionedLine[] {
   const validWords = words.filter((w) => w && w.text && w.text.trim().length > 0);
   if (validWords.length === 0) return [];
 

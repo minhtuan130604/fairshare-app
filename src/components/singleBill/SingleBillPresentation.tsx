@@ -27,7 +27,7 @@ import { CategoryPickerTrigger } from '../bill/CategoryPickerSheet';
 import { getPreviewPaymentState, isPreviewReady } from './previewState';
 import { useLocale, t } from '../../hooks/useLocale';
 
-export interface SingleBillPresentationProps {
+interface SingleBillPresentationProps {
   bill: BillSession;
   members: Member[];
   breakdowns: MemberBreakdown[];

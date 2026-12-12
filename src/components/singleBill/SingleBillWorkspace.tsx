@@ -22,7 +22,7 @@ import { ItemList } from '../items/ItemList';
 import { resolvePreviewViewer } from './previewState';
 import { SINGLE_BILL_COPY } from './singleBillCopy';
 
-export interface SingleBillWorkspaceProps {
+interface SingleBillWorkspaceProps {
   onScan: () => void;
   onShare: () => void;
   onRoulette: () => void;

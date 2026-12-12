@@ -1,3 +1,17 @@
+// Danh sách ngân hàng Việt Nam dùng trong ProfilePage.
+export const POPULAR_BANKS = [
+  { id: 'vcb', name: 'Vietcombank (Ngân hàng TMCP Ngoại thương Việt Nam)' },
+  { id: 'mbbank', name: 'MB Bank (Ngân hàng TMCP Quân đội)' },
+  { id: 'tcb', name: 'Techcombank (Ngân hàng TMCP Kỹ Thương Việt Nam)' },
+  { id: 'bidv', name: 'BIDV (Ngân hàng TMCP Đầu tư và Phát triển Việt Nam)' },
+  { id: 'vietinbank', name: 'VietinBank (Ngân hàng TMCP Công Thương Việt Nam)' },
+  { id: 'acb', name: 'ACB (Ngân hàng TMCP Á Châu)' },
+  { id: 'vpb', name: 'VPBank (Ngân hàng TMCP Việt Nam Thịnh Vượng)' },
+  { id: 'tpb', name: 'TPBank (Ngân hàng TMCP Tiên Phong)' },
+  { id: 'sacombank', name: 'Sacombank (Ngân hàng TMCP Sài Gòn Thương Tín)' },
+  { id: 'agribank', name: 'Agribank (Ngân hàng Nông nghiệp và Phát triển Nông thôn VN)' },
+];
+
 // Danh sách ngân hàng Nga phổ biến dùng cho thanh toán СБП (RUB).
 export const RUSSIA_BANKS = [
   { value: 'Сбербанк', label: 'Сбербанк (Sberbank)' },
@@ -14,7 +28,7 @@ export const RUSSIA_BANKS = [
   { value: 'Промсвязьбанк', label: 'Промсвязьбанк (PSB)' },
 ] as const;
 
-export const RUSSIA_BANK_CODE_TO_NAME: Record<string, string> = {
+const RUSSIA_BANK_CODE_TO_NAME: Record<string, string> = {
   sber: 'Сбербанк', sbank: 'Сбербанк', sberbank: 'Сбербанк',
   tbank: 'Т-Банк', tinkoff: 'Т-Банк', 't-bank': 'Т-Банк',
   alfa: 'Альфа-Банк', 'alfa-bank': 'Альфа-Банк', alfabank: 'Альфа-Банк',

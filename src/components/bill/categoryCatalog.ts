@@ -2,8 +2,8 @@ import type { LucideIcon } from 'lucide-react';
 import { Utensils, ShoppingBasket, Car, Ticket, ShoppingBag, Plane, BedDouble, HeartPulse, BookOpen, Repeat2, Gift, Shapes } from 'lucide-react';
 
 export type LocaleCode = 'vi' | 'en' | 'ru' | 'zh';
-export type CategoryIcon = LucideIcon;
-export interface CategoryDefinition { key: string; icon: CategoryIcon; labels: Record<LocaleCode,string> }
+type CategoryIcon = LucideIcon;
+interface CategoryDefinition { key: string; icon: CategoryIcon; labels: Record<LocaleCode,string> }
 export const CATEGORY_OPTIONS: CategoryDefinition[] = [
   { key:'dining', icon:Utensils, labels:{vi:'Ăn uống',en:'Food & drink',ru:'Еда и напитки',zh:'餐饮'} },
   { key:'groceries', icon:ShoppingBasket, labels:{vi:'Thực phẩm',en:'Groceries',ru:'Продукты',zh:'食品杂货'} },

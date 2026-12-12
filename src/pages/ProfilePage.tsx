@@ -25,8 +25,7 @@ import { uploadProfileImage } from '../lib/storage';
 import { captureIdentitySession } from '../lib/accountIdentity';
 import { isPrivatePaymentQrReference } from '../lib/paymentQrReference';
 import { PrivatePaymentQrImage } from '../components/summary/PrivatePaymentQrImage';
-import { POPULAR_BANKS } from '../components/profile/ProfileModal';
-import { RUSSIA_BANKS } from '../constants/banks';
+import { POPULAR_BANKS, RUSSIA_BANKS } from '../constants/banks';
 import { SettingsPreferences } from '../components/profile/SettingsPreferences';
 import './ProfilePage.css';
 

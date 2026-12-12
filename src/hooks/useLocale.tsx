@@ -1801,7 +1801,7 @@ const translations = {
   },
 } as const;
 
-export type TranslationKey = keyof typeof translations.vi;
+type TranslationKey = keyof typeof translations.vi;
 
 interface LocaleContextProps {
   locale: Locale;

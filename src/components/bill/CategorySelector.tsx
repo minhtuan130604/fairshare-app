@@ -4,7 +4,7 @@ import type { BillCategory } from '../../types/bill';
 import { useLocale } from '../../hooks/useLocale';
 import { useState, useEffect } from 'react';
 
-export interface CategorySelectorProps {
+interface CategorySelectorProps {
   value?: string;
   selectedCategory?: string;
   onChange?: (category: string) => void;

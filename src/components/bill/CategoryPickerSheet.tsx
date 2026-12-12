@@ -17,7 +17,7 @@ interface CategoryPickerSheetProps {
   onChange: (value:string)=>void;
   onClose: ()=>void;
 }
-export function CategoryPickerSheet({value,onChange,onClose}:CategoryPickerSheetProps) {
+function CategoryPickerSheet({value,onChange,onClose}:CategoryPickerSheetProps) {
   const {locale} = useLocale();
   const lang = locale as LocaleCode;
   const copy = COPY[lang] ?? COPY.en;

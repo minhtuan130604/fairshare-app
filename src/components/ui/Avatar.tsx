@@ -6,7 +6,7 @@ import type { Member } from '../../types/bill';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 
-export interface AvatarProps {
+interface AvatarProps {
   member?: Member | null;
   name?: string;
   avatarColor?: string;
