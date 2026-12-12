@@ -116,3 +116,15 @@ APPLY_NOTES.md
 # Accidental source backups
 *.accidental-backup.*
 
+
+# Local quality reports and temporary agent output
+/coverage/
+/.nyc_output/
+/.quality-reports/
+/.codex/
+/fairshare-r*-baseline/
+/fairshare-r*-report.txt
+/fairshare-duplicates-*/
+/fairshare-knip-report.txt
+/jscpd-report.json
+/knip-report.json

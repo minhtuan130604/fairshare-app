@@ -37,5 +37,7 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - name: Verify repository quality baseline
+        run: npm run check:quality
       - name: Verify release guards, application and production build
         run: npm run check:ci

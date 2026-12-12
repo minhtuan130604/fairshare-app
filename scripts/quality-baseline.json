@@ -1,0 +1,69 @@
+{
+  "lintWarnings": 112,
+  "knip": {
+    "Unused files": [
+      "scripts/financial-release-guard.d.mts",
+      "src/components/summary/BillIdentityVerification.tsx",
+      "src/tools/p06AvatarStage.ts",
+      "src/tools/p06QrStage.ts",
+      "supabase/functions/admin-translate-notification/index.ts",
+      "supabase/functions/ocr-receipt/index.ts",
+      "supabase/functions/payment-qr/index.ts",
+      "supabase/functions/public-payment-qr/index.ts"
+    ],
+    "Unused exports": [
+      "src/appInitialization.ts: ADMIN_CHECK_TIMEOUT_MS",
+      "src/lib/adminExpansionService.ts: AdminRequestError",
+      "src/lib/secureFinancialPayments.ts: invalidateFinancialPaymentLedger",
+      "src/store/saveQueue.ts: UNKNOWN_WRITE",
+      "src/store/useBillStore.ts: USER_SELF_ID",
+      "src/store/useProfileStore.ts: getLastLocalProfileMutationTime",
+      "src/utils/calculations.ts: calculateSingleExpenseBreakdown",
+      "supabase/functions/admin-translate-notification/handler.ts: LOCALES, validateTranslation",
+      "supabase/functions/ocr-receipt/provider.ts: DEFAULT_MODEL, PROVIDER_TIMEOUT_MS",
+      "supabase/functions/ocr-receipt/receiptValidation.ts: MAX_QUANTITY, MAX_ITEM_NAME, MAX_TITLE",
+      "supabase/functions/ocr-receipt/requestValidation.ts: MAX_BASE64_LENGTH, MAX_IMAGE_DIMENSION"
+    ],
+    "Unused exported types": [
+      "src/appInitialization.ts: BootstrapResult",
+      "src/components/guide/PipGuide.tsx: GuideRect, GuidePlacement",
+      "src/lib/adminAuditService.ts: AdminAuditErrorKind",
+      "src/lib/adminExpansionService.ts: TranslationRequest, QueueFilters, WindowKey, AdminTransport",
+      "src/lib/financialEditV2.ts: FinancialLineEdit",
+      "src/lib/financialPaymentClient.ts: FinancialPaymentContextProvider, DisplayedPaymentAction",
+      "src/store/useBillStore.ts: BillSaveState, HistoryFetchState, BillPersistenceHydration",
+      "src/store/useProfileStore.ts: UserProfile",
+      "src/test/fixtures/financialEngineV2.ts: ComparisonFixture",
+      "src/types/bill.ts: Currency, Bill",
+      "src/utils/financialAdapter.ts: FinancialResolution, FinancialProjection",
+      "src/utils/financialEngineV2.ts: TotalsV2, MemberBreakdownV2, SettlementV2",
+      "src/utils/financialMigrationProvenanceV2.ts: CapturedMigrationSource, MigrationTaxEvidence, ProvenanceResult, MigrationPostimage",
+      "src/utils/financialMigrationV2.ts: MigrationPreviewV2",
+      "src/utils/financialMoney.ts: FinancialCurrency",
+      "src/utils/financialSaveSnapshot.ts: VersionedSaveSnapshot",
+      "src/utils/ocr.ts: OcrProvider, RecognizeResult",
+      "src/utils/timelineAssignmentRepair.ts: TimelineAssignmentIssue",
+      "supabase/functions/admin-translate-notification/handler.ts: Locale, Translation, Drafts, FailureCode, Dependencies",
+      "supabase/functions/ocr-receipt/handler.ts: FailureCode",
+      "supabase/functions/ocr-receipt/receiptValidation.ts: ReceiptLanguage, ReceiptCategory, ChargeMode"
+    ],
+    "Duplicate exports": [
+      "src/App.tsx: App, default",
+      "src/lib/supabase.ts: supabase, default"
+    ]
+  },
+  "duplication": {
+    "production": {
+      "clones": 20,
+      "duplicatedLines": 206
+    },
+    "tests": {
+      "clones": 23,
+      "duplicatedLines": 203
+    },
+    "css": {
+      "clones": 0,
+      "duplicatedLines": 0
+    }
+  }
+}
