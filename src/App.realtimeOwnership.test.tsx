@@ -47,7 +47,6 @@ vi.mock('./appInitialization', () => ({
   createBootstrapController: () => ({ start: async () => ({ status: 'ready', isAdmin: false }), invalidate: vi.fn() }),
 }));
 
-vi.mock('./components/layout/OnboardingGuide', () => ({ OnboardingGuide: () => null }));
 vi.mock('./components/layout/EmptyBillState', () => ({ EmptyBillState: () => null }));
 vi.mock('./components/layout/AppShell', () => ({
   AppShell: ({ children, onNavigate }: any) => <>

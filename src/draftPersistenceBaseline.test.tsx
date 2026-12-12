@@ -64,7 +64,6 @@ vi.mock('./pages/GroupsPage', () => ({ GroupsPage: () => null }));
 vi.mock('./pages/PublicBillPage', () => ({ PublicBillPage: () => null }));
 vi.mock('./components/auth/LandingPage', () => ({ LandingPage: () => null }));
 vi.mock('./components/auth/ResetPasswordPage', () => ({ ResetPasswordPage: () => null }));
-vi.mock('./components/layout/OnboardingGuide', () => ({ OnboardingGuide: () => null }));
 vi.mock('./components/layout/EmptyBillState', () => ({ EmptyBillState: () => null }));
 vi.mock('./components/layout/BillControls', () => ({ BillControls: () => null }));
 vi.mock('./components/layout/Footer', () => ({ Footer: () => null }));
