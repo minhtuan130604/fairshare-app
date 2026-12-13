@@ -1,4 +1,5 @@
 import type { BillSession, Member, SettlementTransaction } from '../../types/bill';
+import { settlementKey } from '../../utils/settlementKeys';
 
 export function shouldRenderNeoSingleBill(bill: BillSession | null | undefined, _userId: string | undefined, previewFlag: string | null): boolean {
   return Boolean(bill && previewFlag !== '0' && bill.mode !== 'TIMELINE' && !bill.expenses?.length);
@@ -20,7 +21,7 @@ export function resolvePreviewViewer(members: Member[], user?: ViewerIdentity): 
 
 // Same transfer-key format as the existing DebtSettlementFlow; do not change the ledger.
 export function previewTransferKey(transfer: SettlementTransaction): string {
-  return `${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`;
+  return settlementKey(transfer);
 }
 
 export function getPreviewPaymentState(bill: BillSession, transfer: SettlementTransaction): 'pending' | 'reported' | 'confirmed' {

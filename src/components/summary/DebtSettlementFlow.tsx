@@ -40,6 +40,7 @@ import { captureIdentitySession, getAccountIdentities } from '../../lib/accountI
 import { isBillReadOnly, type Member } from '../../types/bill';
 import { isValidUUID } from '../../utils/isValidUUID';
 import { getPreviewPaymentState, resolvePreviewViewer } from '../singleBill/previewState';
+ import { settledSettlementKeys, settlementKey, unresolvedSettlementKeys } from '../../utils/settlementKeys';
 import './DebtSettlementFlow.css';
 
 
@@ -333,25 +334,23 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
   // Active-bill Realtime UPDATE events are owned by App so desktop and mobile
   // settlement views cannot register duplicate table listeners.
 
-  const keyOf = (settlement: (typeof settlements)[number]) =>
-    `${settlement.fromMemberId}>${settlement.toMemberId}:${Math.round(
-      settlement.amount
-    )}`;
 
   const settledKeys = useMemo(
     () => workspaceMode && currentBill
       ? new Set<string>(allSettlements.filter(transfer => getPreviewPaymentState(currentBill, transfer) === 'confirmed')
-          .map(transfer => `${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`))
-      : new Set<string>(
-      Array.isArray(currentBill?.settled_transfers)
-        ? currentBill.settled_transfers
-        : []
-    ),
+          .map(settlementKey))
+      : settledSettlementKeys(
+        allSettlements,
+        Array.isArray(currentBill?.settled_transfers)
+          ? currentBill.settled_transfers
+          : [],
+      ),
     [currentBill, allSettlements, workspaceMode]
   );
+  const unresolvedKeys = useMemo(() => currentBill ? unresolvedSettlementKeys(allSettlements, currentBill.settled_transfers ?? []) : new Set<string>(), [currentBill, allSettlements]);
 
   const paidCount = settlements.filter((settlement) =>
-    settledKeys.has(keyOf(settlement))
+    settledKeys.has(settlementKey(settlement))
   ).length;
 
   const allPaid =
@@ -364,21 +363,21 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
 
     const pendingIncoming = allSettlements
       .filter((transfer) => transfer.toMemberId === effectiveViewerId)
-      .filter((transfer) => !settledKeys.has(`${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`))
+          .filter((transfer) => !settledKeys.has(settlementKey(transfer)))
       .reduce((sum, transfer) => sum + transfer.amount, 0);
 
     const pendingOutgoing = allSettlements
       .filter((transfer) => transfer.fromMemberId === effectiveViewerId)
-      .filter((transfer) => !settledKeys.has(`${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`))
+          .filter((transfer) => !settledKeys.has(settlementKey(transfer)))
       .reduce((sum, transfer) => sum + transfer.amount, 0);
 
     const incomingCount = allSettlements
       .filter((transfer) => transfer.toMemberId === effectiveViewerId)
-      .filter((transfer) => !settledKeys.has(`${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`)).length;
+          .filter((transfer) => !settledKeys.has(settlementKey(transfer))).length;
 
     const outgoingCount = allSettlements
       .filter((transfer) => transfer.fromMemberId === effectiveViewerId)
-      .filter((transfer) => !settledKeys.has(`${transfer.fromMemberId}>${transfer.toMemberId}:${Math.round(transfer.amount)}`)).length;
+          .filter((transfer) => !settledKeys.has(settlementKey(transfer))).length;
 
     const copy = {
       vi: {
@@ -927,7 +926,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
           {/* DANH SÁCH CÁC KHOẢN CHUYỂN */}
           <ul className="space-y-2 settlement-neo-list">
             {settlements.map((settlement) => {
-              const key = keyOf(settlement);
+              const key = settlementKey(settlement);
 
               const from = displayMembers.find(
                 (m) => m.id === settlement.fromMemberId
@@ -938,6 +937,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
               );
 
               const isSettled = settledKeys.has(key);
+              const isLegacyUnresolved = unresolvedKeys.has(key);
 
               const confirmation =
                 currentBill.transfer_confirmations?.[key] ?? {
@@ -968,6 +968,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
                     isSettled ? 'opacity-60' : ''
                   }`}
                 >
+                  {isLegacyUnresolved && <p role="status" className="text-xs text-amber-700 dark:text-amber-300">{locale === 'vi' ? 'Có bản ghi thanh toán cũ. Hãy kiểm tra trước khi chuyển tiền lại.' : locale === 'ru' ? 'Есть старая запись об оплате. Проверьте её перед повторным переводом.' : locale === 'zh' ? '存在旧付款记录，请在再次转账前核对。' : 'An old payment record exists. Review it before sending money again.'}</p>}
 
                   {/* THÔNG TIN NGƯỜI CHUYỂN VÀ NGƯỜI NHẬN */}
                   <div className="flex flex-wrap items-center justify-between gap-2">

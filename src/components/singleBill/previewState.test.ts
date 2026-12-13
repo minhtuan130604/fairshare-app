@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BillSession, Member } from '../../types/bill';
 import { getPreviewPaymentState, isPreviewReady, previewTransferKey, resolvePreviewViewer, shouldRenderNeoSingleBill } from './previewState';
+import { settlementKey } from '../../utils/settlementKeys';
 
 const members: Member[] = [
   { id: 'a', name: 'Alex', email: 'a@example.test', avatarColor: 'bg-blue-500' },
@@ -40,6 +41,7 @@ describe('Single Bill preview safety', () => {
     expect(getPreviewPaymentState({ ...bill, transfer_confirmations: { [key]: { payerConfirmed: true, receiverConfirmed: false } } }, transfer)).toBe('reported');
     expect(getPreviewPaymentState({ ...bill, transfer_confirmations: { [key]: { payerConfirmed: true, receiverConfirmed: true } } }, transfer)).toBe('confirmed');
     expect(getPreviewPaymentState({ ...bill, settled_transfers: [key] }, transfer)).toBe('pending');
+    expect(getPreviewPaymentState({ ...bill, transfer_confirmations: { [settlementKey({ ...transfer, amount: 50.00000000000001 })]: { payerConfirmed: true, receiverConfirmed: true } } }, transfer)).toBe('confirmed');
   });
   it('requires a payer and valid assignments before settlement preview', () => {
     expect(isPreviewReady(bill)).toBe(true);
