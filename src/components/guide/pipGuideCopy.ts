@@ -1,4 +1,4 @@
-import type { Locale } from '../../hooks/useLocale';
+import type { Locale } from '../../i18n/locale';
 
 type Step = readonly [title: string, description: string];
 export type GuideKind = 'single' | 'group' | 'reports';

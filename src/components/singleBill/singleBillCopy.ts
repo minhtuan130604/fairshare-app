@@ -1,4 +1,4 @@
-import type { Locale } from '../../hooks/useLocale';
+import type { Locale } from '../../i18n/locale';
 
 export const SINGLE_BILL_COPY = {
   en: {

@@ -1,5 +1,6 @@
 // P11C.1: transport contract for SQL256–265. No UI or automatic writes.
-export type Locale = 'vi' | 'en' | 'ru' | 'zh';
+import type { Locale } from '../i18n/locale';
+export type { Locale } from '../i18n/locale';
 export type Translation = { title: string; description: string };
 export type Drafts = Partial<Record<Locale, Translation>>;
 export type DisplayType = 'standard' | 'announcement' | 'important' | 'critical';

@@ -1,7 +1,7 @@
 import { supabase } from './supabase';
 import { bounded } from '../store/saveQueue';
+import type { Locale } from '../i18n/locale';
 
-type Locale = 'vi' | 'en' | 'ru' | 'zh';
 type ResponseStatus = 'accepted' | 'rejected';
 
 class FriendshipError extends Error {

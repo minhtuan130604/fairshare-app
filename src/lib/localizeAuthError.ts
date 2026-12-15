@@ -1,4 +1,4 @@
-import type { Locale } from '../hooks/useLocale';
+import type { Locale } from '../i18n/locale';
 
 // Translate recognized authentication errors at the UI boundary. Avoid showing raw
 // vendor strings (and accidentally leaking implementation details) to end users.

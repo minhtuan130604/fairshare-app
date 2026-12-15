@@ -1,4 +1,5 @@
-import { t, type Locale } from '../hooks/useLocale';
+import { t } from '../i18n/translate';
+import type { Locale } from '../i18n/locale';
 
 // Older saves stored this Vietnamese default as a literal title.
 function isDefaultBillTitle(title: string | null | undefined): boolean {

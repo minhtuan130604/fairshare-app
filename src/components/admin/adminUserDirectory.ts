@@ -1,5 +1,5 @@
 import type { AdminUserRow } from '../../lib/adminModels';
-import type { Locale } from '../../hooks/useLocale';
+import type { Locale } from '../../i18n/locale';
 
 // Directory filters operate only on the already-authorized rows supplied by the page.
 export function filterAdminUsers(

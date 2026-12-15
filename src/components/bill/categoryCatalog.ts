@@ -1,7 +1,8 @@
 import type { LucideIcon } from 'lucide-react';
 import { Utensils, ShoppingBasket, Car, Ticket, ShoppingBag, Plane, BedDouble, HeartPulse, BookOpen, Repeat2, Gift, Shapes } from 'lucide-react';
+import type { Locale } from '../../i18n/locale';
 
-export type LocaleCode = 'vi' | 'en' | 'ru' | 'zh';
+export type LocaleCode = Locale;
 type CategoryIcon = LucideIcon;
 interface CategoryDefinition { key: string; icon: CategoryIcon; labels: Record<LocaleCode,string> }
 export const CATEGORY_OPTIONS: CategoryDefinition[] = [
