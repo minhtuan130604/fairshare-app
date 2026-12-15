@@ -1,7 +1,9 @@
 import { PipEmptyArtwork } from '../components/mascot/PipEmptyArtwork';
+import { SavedGroupCard } from '../components/groups/SavedGroupCard';
+import type { FriendProfile } from '../components/groups/groupModels';
 import './GroupsPage.css';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Check, ChevronDown, Plus, Search, Trash2, UserPlus, Users, X, ImagePlus, Pencil, LogOut, Camera } from 'lucide-react';
+import { Check, Plus, Search, Trash2, UserPlus, Users, X, ImagePlus, Camera } from 'lucide-react';
 import { Avatar } from '../components/ui/Avatar';
 import { useLocale, t } from '../hooks/useLocale';
 import { supabase } from '../lib/supabase';
@@ -13,15 +15,6 @@ import { uploadProfileImage } from '../lib/storage';
 import { captureIdentitySession } from '../lib/accountIdentity';
 import { getCachedFriendProfiles, getCachedFriendships, invalidateSocialCache } from '../lib/socialCache';
 import { sendFriendRequest, respondFriendRequest, removeFriendship, friendshipErrorMessage } from '../lib/friendshipService';
-
-interface FriendProfile {
-  id: string;
-  email: string;
-  display_name: string;
-  avatar_url?: string;
-  friendship_id: string;
-  friend_id?: string;
-}
 
 type PendingRequest = {
   id: string;
@@ -506,55 +499,24 @@ export function GroupsPage(_props: { onBack: () => void }) {
               {filteredGroups.map(g => {
                 const expanded = openGroupIds.includes(g.id);
                 return (
-                  <article className="groups-neo__group" key={g.id}>
-                    <button className="groups-neo__group-top" type="button" aria-expanded={expanded} onClick={() => setOpenGroupIds(ids => expanded ? ids.filter(id => id !== g.id) : [...ids, g.id])}>
-                      <span className="groups-neo__group-icon">{g.avatar_url ? <img src={g.avatar_url} alt="" className="groups-neo__group-photo" /> : <Users size={20} aria-hidden="true" />}</span>
-                      <span className="groups-neo__group-summary"><strong>{g.name}</strong><small>{g.members.length} {ui.members}</small></span>
-                      <ChevronDown className={expanded ? 'is-open' : ''} size={18} aria-hidden="true" />
-                    </button>
-                    <div className="groups-neo__group-avatars" aria-label={`${g.members.length} ${ui.members}`}>
-                      {g.members.slice(0, 4).map((m, idx) => <Avatar key={`${g.id}-avatar-${idx}`} avatarColor={m.avatarColor} avatarUrl={m.name === currentUserMember.name ? currentUserMember.avatar_url : m.avatar_url} name={m.name} size="sm"/>)}
-                      {g.members.length > 4 && <span className="groups-neo__avatar-more">+{g.members.length - 4}</span>}
-                    </div>
-                    {expanded && (
-                      <div className="groups-neo__group-details">
-                        <div className="groups-neo__avatar-editor groups-neo__avatar-editor--single-action">
-                          <button type="button" className="groups-neo__avatar-upload" onClick={() => showEditGroup(g.id)}><Pencil size={16}/>{groupForm.change}</button>
-                        </div>
-                        <div className="groups-neo__member-list">{g.members.map((m,idx) => (
-                          <div className="groups-neo__member" key={`${g.id}-${idx}`}>
-                            <Avatar avatarColor={m.avatarColor} avatarUrl={m.name === currentUserMember.name ? currentUserMember.avatar_url : m.avatar_url} name={m.name} size="sm"/>
-                            <span>{m.name}</span>
-                            {m.name !== currentUserMember.name && <button type="button" aria-label={`${ui.removeMember}: ${m.name}`} title={ui.removeMember} onClick={() => setMemberRemoval({ groupId: g.id, memberName: m.name })}><Trash2 size={17}/></button>}
-                          </div>
-                        ))}</div>
-                        <div className="groups-neo__group-manage">
-                          <label className="groups-neo__manage-label" htmlFor={`group-member-${g.id}`}>{memberEntryCopy.label}</label>
-                          <div className="groups-neo__member-entry groups-neo__member-entry--inline">
-                            <input
-                              id={`group-member-${g.id}`}
-                              placeholder={memberUi.input}
-                              value={groupGuestInputs[g.id] || ''}
-                              onChange={event => setGroupGuestInputs(previous => ({ ...previous, [g.id]: event.target.value }))}
-                              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addMemberToSavedGroup(g.id); } }}
-                            />
-                            <button type="button" className="groups-neo__add-icon" onClick={() => addMemberToSavedGroup(g.id)} disabled={!(groupGuestInputs[g.id] || '').trim()} aria-label={memberUi.add} title={memberUi.add}><Plus size={19}/></button>
-                          </div>
-                          {savedGroupSuggestions(g.id).length > 0 && <div className="groups-neo__suggestions groups-neo__saved-suggestions" aria-label={memberEntryCopy.suggestions}>
-                            {savedGroupSuggestions(g.id).map(friend => <button key={friend.id} type="button" onClick={() => addSavedGroupFriend(g.id, friend)}>
-                              <Avatar avatarUrl={friend.avatar_url} name={friend.display_name} size="sm" />
-                              <span><strong>{friend.display_name}</strong><small>{friend.email}</small></span>
-                              <Plus size={17} aria-hidden="true" />
-                            </button>)}
-                          </div>}
-                          <p className="groups-neo__member-hint">{memberEntryCopy.hint}</p>
-                          <div className="groups-neo__group-actions">
-                            <button type="button" className="groups-neo__delete-link" onClick={() => setGroupRemovalId(g.id)}><LogOut size={15}/>{groupForm.leave}</button>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </article>
+                  <SavedGroupCard key={g.id}
+                    g={g}
+                    expanded={expanded}
+                    currentUserMember={currentUserMember}
+                    guestInput={groupGuestInputs[g.id] || ''}
+                    suggestions={expanded ? savedGroupSuggestions(g.id) : []}
+                    ui={ui}
+                    groupForm={groupForm}
+                    memberEntryCopy={memberEntryCopy}
+                    memberUi={memberUi}
+                    onToggle={() => setOpenGroupIds(ids => expanded ? ids.filter(id => id !== g.id) : [...ids, g.id])}
+                    onEdit={() => showEditGroup(g.id)}
+                    onRemoveMember={memberName => setMemberRemoval({ groupId: g.id, memberName })}
+                    onGuestInput={value => setGroupGuestInputs(previous => ({ ...previous, [g.id]: value }))}
+                    onAddMember={() => addMemberToSavedGroup(g.id)}
+                    onAddFriend={friend => addSavedGroupFriend(g.id, friend)}
+                    onRemoveGroup={() => setGroupRemovalId(g.id)}
+                  />
                 );
               })}
             </div>

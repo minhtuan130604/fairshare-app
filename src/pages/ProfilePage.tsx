@@ -5,11 +5,9 @@ import {
   CreditCard, 
   LockKeyhole, 
   ShieldCheck, 
-  User, 
   Pencil, Languages, Moon, Bell, ChevronRight, Wallet, X, ArrowLeft, LifeBuoy,
   Trash2,
   LogOut, UserRoundCheck, 
-  Upload, 
   RefreshCw, 
   Plus, 
   ChevronDown, 
@@ -23,10 +21,11 @@ import { supabase } from '../lib/supabase';
 import { invalidateSocialCache } from '../lib/socialCache';
 import { uploadProfileImage } from '../lib/storage';
 import { captureIdentitySession } from '../lib/accountIdentity';
-import { isPrivatePaymentQrReference } from '../lib/paymentQrReference';
-import { PrivatePaymentQrImage } from '../components/summary/PrivatePaymentQrImage';
-import { POPULAR_BANKS, RUSSIA_BANKS } from '../constants/banks';
 import { SettingsPreferences } from '../components/profile/SettingsPreferences';
+import { ProfileIdentityEditor } from '../components/profile/ProfileIdentityEditor';
+import { VietQrProfileFields } from '../components/profile/VietQrProfileFields';
+import { SbpProfileFields } from '../components/profile/SbpProfileFields';
+import { ProfileSecurityEditor } from '../components/profile/ProfileSecurityEditor';
 import './ProfilePage.css';
 
 
@@ -139,92 +138,6 @@ const usernameCopy = {
 } as const;
 
 type PaymentMethodType = 'vietqr' | 'sbp';
-type BankOption = { value: string; label: string };
-
-function BankPickerField({
-  label,
-  value,
-  options,
-  onChange,
-  searchPlaceholder,
-  emptyText,
-}: {
-  label: string;
-  value: string;
-  options: BankOption[];
-  onChange: (value: string) => void;
-  searchPlaceholder: string;
-  emptyText: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const rootRef = useRef<HTMLDivElement>(null);
-  const selected = options.find(option => option.value === value);
-  const filtered = query.trim()
-    ? options.filter(option => option.label.toLowerCase().includes(query.trim().toLowerCase()))
-    : options;
-
-  useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
-        setQuery('');
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [open]);
-
-  return (
-    <div className="neo-picker" ref={rootRef}>
-      <button
-        type="button"
-        className={`neo-picker-trigger field ${open ? 'is-open' : ''}`}
-        onClick={() => setOpen(prev => !prev)}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-      >
-        <span className="neo-picker-trigger-text">{selected?.label || label}</span>
-        <ChevronDown size={16} className="neo-picker-chevron" aria-hidden="true" />
-      </button>
-      {open && (
-        <div className="neo-picker-panel">
-          <input
-            type="text"
-            className="field neo-picker-search"
-            value={query}
-            onChange={event => setQuery(event.target.value)}
-            placeholder={searchPlaceholder}
-          />
-          <div className="neo-picker-list" role="listbox" aria-label={label}>
-            {filtered.length ? filtered.map(option => {
-              const active = option.value === value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={`neo-picker-option ${active ? 'is-active' : ''}`}
-                  role="option"
-                  aria-selected={active}
-                  onClick={() => {
-                    onChange(option.value);
-                    setOpen(false);
-                    setQuery('');
-                  }}
-                >
-                  <span>{option.label}</span>
-                  {active && <Check size={16} aria-hidden="true" />}
-                </button>
-              );
-            }) : <div className="neo-picker-empty">{emptyText}</div>}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack: () => void; onOpenSupport: () => void; onSwitchAccount: () => void }) {
   const { user, signOut } = useAuthStore();
   const { profile, saveProfile, isLoading } = useProfileStore();
@@ -825,8 +738,6 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
     : activeDialog === 'payments' ? labels.paymentHint : labels.securityHint;
   const bankSearchPlaceholder = locale === 'ru' ? 'Поиск банка' : locale === 'vi' ? 'Tìm ngân hàng' : locale === 'zh' ? '搜索银行' : 'Search bank';
   const bankEmptyText = locale === 'ru' ? 'Ничего не найдено' : locale === 'vi' ? 'Không tìm thấy ngân hàng phù hợp' : locale === 'zh' ? '未找到匹配的银行' : 'No matching bank found';
-  const vietBankOptions: BankOption[] = POPULAR_BANKS.map(bank => ({ value: bank.id, label: bank.name }));
-  const russiaBankOptions: BankOption[] = RUSSIA_BANKS.map(bank => ({ value: bank.value, label: bank.label }));
 
   return (
     <main className="neo-profile-page" aria-labelledby="neo-profile-heading">
@@ -961,137 +872,32 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
             <div className="neo-profile-dialog-content">
               {message && <div className="neo-profile-message" role="status"><span>{message}</span><button type="button" aria-label={labels.close} onClick={() => setMessage('')}><X size={16}/></button></div>}
               {activeDialog === 'profile' && (
-                <div className="neo-profile-edit-fields">
-                            <div className="neo-profile-editor-card">
-            <h3 className="flex items-center gap-2 text-xl font-bold text-ink-1">
-              <User className="text-primary" />
-              {t('tabAccount', locale)}
-            </h3>
-
-            <div className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-ink-3">
-                  {t('displayNameLabel', locale)}
-                </label>
-                <div className="mt-1.5 flex gap-2">
-                  <input
-                    className="field flex-1 text-xs"
-                    value={displayName}
-                    data-testid="profile-display-name"
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    onKeyDown={handleKeyDownDisplayName}
-                    placeholder={profileCopy[locale].namePlaceholder}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveDisplayName()}
-                    disabled={isSavingName || isUploadingImage}
-                    className={`btn text-xs px-3.5 shrink-0 transition-all cursor-pointer ${
-                      nameSuccess
-                        ? 'bg-primary text-on-primary font-bold'
-                        : 'btn-secondary text-primary border-primary/30 hover:bg-primary/10'
-                    }`}
-                  >
-                    {nameSuccess ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>{getSuccessLabel()}</span>
-                      </>
-                    ) : isSavingName ? (
-                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <span>{t('saveDisplayName', locale) || 'Lưu tên'}</span>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-ink-3">@username</label>
-                <div className="mt-1.5 flex gap-2">
-                  <div className="relative min-w-0 flex-1">
-                    <span aria-hidden="true" className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-2 font-semibold text-xs">@</span>
-                  <input
-                    className="field w-full text-xs"
-                    style={{ paddingLeft: '24px' }}
-                    autoComplete="username"
-                    value={username}
-                    onChange={event => { setUsername(event.target.value.toLowerCase().replace(/^@/, '')); setUsernameMessage(''); }}
-                    maxLength={24}
-                    placeholder="your_name"
-                    aria-label="Username"
-                  />
-                  </div>
-                  <button type="button" className="btn btn-secondary text-xs px-3 shrink-0"
-                    disabled={usernameBusy || !username.trim() || username === profile?.username}
-                    onClick={() => void handleSaveUsername()}>
-                    {usernameBusy ? <RefreshCw size={14} className="animate-spin"/> : <Check size={14}/>}
-                    {locale === 'vi' ? 'Lưu' : locale === 'ru' ? 'Сохранить' : locale === 'zh' ? '保存' : 'Save'}
-                  </button>
-                </div>
-                <p className="text-[11px] text-ink-3 mt-1">{locale === 'vi' ? 'Dùng để bạn bè tìm thấy bạn. 3–24 ký tự: a–z, 0–9, _.' : locale === 'ru' ? 'Для поиска аккаунта. 3–24 символа: a–z, 0–9, _.' : locale === 'zh' ? '方便好友查找，3–24 位：a–z、0–9、_。' : 'Lets people find your account. 3–24 characters: a–z, 0–9, _.'}</p>
-                {usernameMessage && <p className="text-xs text-ink-2 mt-1" role="status">{usernameMessage}</p>}
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-ink-3">Email</label>
-                <input
-                  disabled
-                  className="field mt-1.5 w-full text-xs opacity-60"
-                  value={user?.email || ''}
+                <ProfileIdentityEditor
+                  locale={locale}
+                  displayName={displayName}
+                  setDisplayName={setDisplayName}
+                  handleKeyDownDisplayName={handleKeyDownDisplayName}
+                  namePlaceholder={profileCopy[locale].namePlaceholder}
+                  handleSaveDisplayName={handleSaveDisplayName}
+                  isSavingName={isSavingName}
+                  isUploadingImage={isUploadingImage}
+                  nameSuccess={nameSuccess}
+                  getSuccessLabel={getSuccessLabel}
+                  username={username}
+                  setUsername={setUsername}
+                  setUsernameMessage={setUsernameMessage}
+                  usernameBusy={usernameBusy}
+                  savedUsername={profile?.username}
+                  handleSaveUsername={handleSaveUsername}
+                  usernameMessage={usernameMessage}
+                  email={user?.email}
+                  avatarUrl={avatarUrl}
+                  avatarAlt={profileCopy[locale].avatarAlt}
+                  avatarInputRef={avatarInputRef}
+                  handleAvatarChange={handleAvatarChange}
+                  createdAt={user?.created_at}
+                  labels={labels}
                 />
-              </div>
-
-              <div className="flex items-center gap-4 pt-2">
-                {avatarUrl ? (
-                  <img
-                    src={avatarUrl}
-                    alt={profileCopy[locale].avatarAlt}
-                    className="h-16 w-16 shrink-0 rounded-full border-2 border-primary/30 object-cover object-center"
-                  />
-                ) : (
-                  <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/10 text-xl font-bold text-primary border border-primary/30">
-                    {(displayName || user?.email || 'U')[0].toUpperCase()}
-                  </div>
-                )}
-
-                <div className="space-y-1">
-                  <input
-                    ref={avatarInputRef}
-                    disabled={isUploadingImage || isSavingName}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      e.currentTarget.value = '';
-                      if (file) void handleAvatarChange(file);
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => avatarInputRef.current?.click()}
-                    disabled={isUploadingImage || isSavingName}
-                    className="btn btn-secondary cursor-pointer text-xs"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    {t('changeAvatar', locale)}
-                  </button>
-                  <p className="text-[11px] text-ink-3">JPG, PNG, WebP</p>
-                </div>
-              </div>
-
-              <div className="mt-4 flex items-center gap-2 text-xs text-ink-3">
-                <ShieldCheck className="h-4 w-4 text-primary" />
-                <span>
-                  {t('joinedDate', locale)}:{' '}
-                  {user?.created_at ? new Date(user.created_at).toLocaleDateString() : 'N/A'}
-                </span>
-              </div>
-            </div>
-          </div>
-                  <p className="neo-profile-dialog-note">{labels.saveHint}</p>
-                </div>
               )}
               {activeDialog === 'preferences' && (
                 <div className="neo-profile-preferences-fields">
@@ -1111,134 +917,42 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
             <div className="mt-5 space-y-5">
               {/* 1. VietQR */}
               {activeMethods.includes('vietqr') && (
-                <div className="rounded-2xl border border-line bg-surface-2/40 p-4 relative">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-bold uppercase tracking-wider text-primary">
-                      🇻🇳 {t('methodVietQR', locale)}
-                    </p>
-                    <button
-                      type="button"
-                      disabled={isUploadingImage} onClick={() => setPendingRemoveMethod('vietqr')}
-                      className="text-neutral-500 hover:text-rose-400 transition p-1 text-xs inline-flex items-center gap-1 cursor-pointer"
-                      title={t('removePaymentMethod', locale)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>{t('removePaymentMethod', locale)}</span>
-                    </button>
-                  </div>
-
-                  <div className="mt-3 space-y-3">
-                    <div>
-                      <label className="block text-xs text-ink-3">{t('bankCodeLabel', locale)}</label>
-                      <div className="mt-1">
-                        <BankPickerField
-                          label={t('bankCodeLabel', locale)}
-                          value={bankName}
-                          options={vietBankOptions}
-                          onChange={setBankName}
-                          searchPlaceholder={bankSearchPlaceholder}
-                          emptyText={bankEmptyText}
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-xs text-ink-3">{t('accountNumberLabel', locale)}</label>
-                      <input
-                        className="field mt-1 w-full text-xs font-mono"
-                        value={accountNumber}
-                        onChange={(e) => setAccountNumber(e.target.value)}
-                        placeholder=""
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-ink-3">{t('accountHolderLabel', locale)}</label>
-                      <input
-                        className="field mt-1 w-full text-xs uppercase font-mono"
-                        value={accountHolder}
-                        onChange={(e) => setAccountHolder(e.target.value.toUpperCase())}
-                        placeholder=""
-                      />
-                    </div>
-                  </div>
-                </div>
+                <VietQrProfileFields
+                  locale={locale}
+                  isUploadingImage={isUploadingImage}
+                  onRemove={() => setPendingRemoveMethod('vietqr')}
+                  bankName={bankName}
+                  setBankName={setBankName}
+                  accountNumber={accountNumber}
+                  setAccountNumber={setAccountNumber}
+                  accountHolder={accountHolder}
+                  setAccountHolder={setAccountHolder}
+                  bankSearchPlaceholder={bankSearchPlaceholder}
+                  bankEmptyText={bankEmptyText}
+                />
               )}
 
               {/* 2. SBP Nga */}
               {activeMethods.includes('sbp') && (
-                <div className="rounded-2xl border border-line bg-surface-2/40 p-4 relative">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-bold uppercase tracking-wider text-primary">
-                      🇷🇺 {t('methodRussiaSBP', locale)}
-                    </p>
-                    <button
-                      type="button"
-                      disabled={isUploadingImage} onClick={() => setPendingRemoveMethod('sbp')}
-                      className="text-neutral-500 hover:text-rose-400 transition p-1 text-xs inline-flex items-center gap-1 cursor-pointer"
-                      title={t('removePaymentMethod', locale)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>{t('removePaymentMethod', locale)}</span>
-                    </button>
-                  </div>
-
-                  <div className="mt-3 space-y-3">
-                    <div>
-                      <label className="block text-xs text-ink-3">{t('phoneSbpLabel', locale)}</label>
-                      <input
-                        className="field mt-1 w-full text-xs font-mono"
-                        value={phoneNumber}
-                        onChange={(e) => setPhoneNumber(e.target.value)}
-                        placeholder="+7 ..."
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-ink-3">{t('russiaAccountHolderLabel', locale)}</label>
-                      <input
-                        className="field mt-1 w-full text-xs"
-                        value={russiaAccountHolder}
-                        onChange={(e) => setRussiaAccountHolder(e.target.value)}
-                        placeholder="IVAN I."
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-ink-3">{t('bankRuLabel', locale)}</label>
-                      <div className="mt-1">
-                        <BankPickerField
-                          label={t('bankRuLabel', locale)}
-                          value={russiaBank}
-                          options={russiaBankOptions}
-                          onChange={setRussiaBank}
-                          searchPlaceholder={bankSearchPlaceholder}
-                          emptyText={bankEmptyText}
-                        />
-                      </div>
-                    </div>
-                    <div className="mt-3 flex items-center gap-4">
-                      {russiaQrUrl ? (
-                        isPrivatePaymentQrReference(russiaQrUrl) ? <PrivatePaymentQrImage reference={russiaQrUrl} ownerId={user?.id} alt="Russia SBP QR" className="h-20 w-20 rounded-xl border border-white/10 bg-white object-contain p-1" /> : <img src={russiaQrUrl} alt="Russia SBP QR" className="h-20 w-20 rounded-xl border border-white/10 bg-white object-contain p-1" />
-                      ) : (
-                        <div className="flex h-20 w-20 items-center justify-center rounded-xl border border-dashed border-white/20 text-xs text-ink-3">Chưa có</div>
-                      )}
-                      <div className="flex flex-col gap-2">
-                        <input ref={qrInputRef} disabled={isUploadingImage || isSavingPayment} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.currentTarget.value = '';
-                          if (file) void handleQrChange(file);
-                        }} />
-                        <button type="button" onClick={() => qrInputRef.current?.click()} disabled={isUploadingImage || isSavingPayment} className="btn btn-secondary text-xs cursor-pointer">
-                          <Upload className="h-3.5 w-3.5" />
-                          <span>{t('uploadRussiaQr', locale)}</span>
-                        </button>
-                        {russiaQrUrl && (
-                          <button type="button" disabled={isUploadingImage} onClick={() => { if (!imageUploadBusyRef.current) { cancelImageUpload(); setRussiaQrUrl(''); } }} className="px-2.5 py-1 text-xs text-neutral-400 hover:text-rose-400 transition inline-flex items-center gap-1 cursor-pointer">
-                            <Trash2 className="h-3 w-3" />
-                            <span>{t('deleteQrImg', locale)}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <SbpProfileFields
+                  locale={locale}
+                  isUploadingImage={isUploadingImage}
+                  isSavingPayment={isSavingPayment}
+                  onRemove={() => setPendingRemoveMethod('sbp')}
+                  phoneNumber={phoneNumber}
+                  setPhoneNumber={setPhoneNumber}
+                  russiaAccountHolder={russiaAccountHolder}
+                  setRussiaAccountHolder={setRussiaAccountHolder}
+                  russiaBank={russiaBank}
+                  setRussiaBank={setRussiaBank}
+                  bankSearchPlaceholder={bankSearchPlaceholder}
+                  bankEmptyText={bankEmptyText}
+                  russiaQrUrl={russiaQrUrl}
+                  ownerId={user?.id}
+                  qrInputRef={qrInputRef}
+                  handleQrChange={handleQrChange}
+                  onClearQr={() => { if (!imageUploadBusyRef.current) { cancelImageUpload(); setRussiaQrUrl(''); } }}
+                />
               )}
 
               {/* Nút thêm phương thức mới */}
@@ -1313,76 +1027,17 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                 </div>
               )}
               {activeDialog === 'security' && (
-                <div className="neo-profile-security-fields">          <div className="neo-profile-editor-card">
-            <h2 className="flex items-center gap-2 text-base font-bold text-ink-1">
-              <LockKeyhole className="text-primary" />
-              {t('securityPassword', locale)}
-            </h2>
-
-            {passwordMessage && (
-              <div className="mt-3 rounded-xl border border-emerald-500/20 bg-primary/10 p-2.5 text-xs text-primary">
-                {passwordMessage}
-              </div>
-            )}
-
-            {isGoogleUser ? (
-              <div className="mt-4 rounded-xl border border-line bg-surface-2/60 p-4 text-xs text-ink-2">
-                <p className="font-semibold text-ink-1">
-                  {t('googleAccountBadge', locale)}
-                </p>
-                <p className="mt-1 text-ink-3">
-                  {locale === 'vi'
-                    ? 'Bạn đang đăng nhập qua Google. Mật khẩu được quản lý trực tiếp bởi tài khoản Google của bạn.'
-                    : locale === 'ru'
-                    ? 'Вы вошли через Google. Пароль управляется напрямую вашей учетной записью Google.'
-                    : locale === 'zh'
-                    ? '您已通过 Google 登录。密码由您的 Google 账户直接管理。'
-                    : 'You are signed in via Google. Password is managed directly by Google.'}
-                </p>
-              </div>
-            ) : (
-              <form onSubmit={handleUpdatePassword} className="mt-4 space-y-3">
-                <div>
-                  <label className="block text-xs font-medium text-ink-3">
-                    {t('newPassword', locale)}
-                  </label>
-                  <input
-                    type="password"
-                    className="field mt-1.5 w-full text-xs"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="••••••••"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-ink-3">
-                    {t('confirmPassword', locale)}
-                  </label>
-                  <input
-                    type="password"
-                    className="field mt-1.5 w-full text-xs"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="••••••••"
-                  />
-                </div>
-
-                <div className="flex gap-2 pt-1">
-                  <button type="submit" className="btn btn-primary text-xs cursor-pointer">
-                    {t('changePassword', locale)}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSendResetEmail}
-                    className="btn btn-secondary text-xs cursor-pointer"
-                  >
-                    {t('sendResetEmail', locale)}
-                  </button>
-                </div>
-              </form>
-            )}
-          </div></div>
+                <ProfileSecurityEditor
+                  locale={locale}
+                  passwordMessage={passwordMessage}
+                  isGoogleUser={isGoogleUser}
+                  handleUpdatePassword={handleUpdatePassword}
+                  newPassword={newPassword}
+                  setNewPassword={setNewPassword}
+                  confirmPassword={confirmPassword}
+                  setConfirmPassword={setConfirmPassword}
+                  handleSendResetEmail={handleSendResetEmail}
+                />
               )}
             </div>
             {pendingRemoveMethod && (
