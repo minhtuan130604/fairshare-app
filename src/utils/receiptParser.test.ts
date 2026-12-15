@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseAmount, parseReceiptText } from './receiptParser';
+import { parseAmount, parseReceipt, parseReceiptText } from './receiptParser';
+import { RECEIPT_LANGUAGES } from './ocrLanguages';
 
 describe('receiptParser', () => {
   it.each([
@@ -40,5 +41,13 @@ describe('receiptParser', () => {
 
   it('returns an empty receipt for unrelated text', () => {
     expect(parseReceiptText('Nhà hàng Xin chào\nCảm ơn quý khách').items).toEqual([]);
+  });
+});
+
+it('reconstructs unordered OCR words and merges identical items while preserving confidence and totals', () => {
+  const word = (text: string, x: number, y: number) => ({ text, bbox: { x0: x, y0: y, x1: x + text.length * 8, y1: y + 10 }, confidence: 90 });
+  const words = [word('79.99', 100, 30), word('Чай', 0, 10), word('159.98', 100, 50), word('Чай', 0, 30), word('79.99', 100, 10), word('ИТОГО', 0, 50)];
+  expect(parseReceipt({ words, confidence: 86 }, RECEIPT_LANGUAGES.ru)).toEqual({
+    items: [{ name: 'Чай', quantity: 2, price: 79.99, confidence: 90 }], detectedTotal: 159.98, score: 86,
   });
 });

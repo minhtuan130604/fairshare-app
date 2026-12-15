@@ -4,6 +4,7 @@ import { useAuthStore } from '../store/useAuthStore';
 import { applyInactiveOwnedBillRealtime, captureBillSession, isBillSessionCurrent, refreshCleanActiveLegacyBill, resumeActiveLegacySave, useBillStore } from '../store/useBillStore';
 import { useLocale } from './useLocale';
 import { isRedundantBillUpdate } from '../utils/realtimeBillSnapshot';
+import { createRealtimeRefresh } from '../lib/realtimeRefresh';
 
 export function useRealtimeBills() {
   // Depend on identity, not an auth user object that may be replaced on refresh.
@@ -19,36 +20,8 @@ export function useRealtimeBills() {
     let active = true;
     const session = captureBillSession();
     const valid = () => active && isBillSessionCurrent(session, userId);
-    // A single action can emit several table events. Coalesce the resulting
-    // full-history refresh without delaying individual realtime notifications.
-    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-    let refreshInFlight = false;
-    let refreshAgain = false;
-    let lastRefreshStartedAt = 0;
-    // Pace full bill list reads; first event still refreshes after 500 ms.
-    const EVENT_COALESCE_MS = 500;
-    const MIN_REFRESH_SPACING_MS = 2_500;
-    const queueRefresh = () => {
-      if (!valid()) return;
-      refreshAgain = true;
-      if (refreshTimer || refreshInFlight) return;
-      const elapsed = Date.now() - lastRefreshStartedAt;
-      const delay = lastRefreshStartedAt === 0
-        ? EVENT_COALESCE_MS
-        : Math.max(EVENT_COALESCE_MS, MIN_REFRESH_SPACING_MS - elapsed);
-      refreshTimer = setTimeout(() => {
-        refreshTimer = undefined;
-        if (!valid() || !refreshAgain) return;
-        refreshAgain = false;
-        refreshInFlight = true;
-        lastRefreshStartedAt = Date.now();
-        void fetchUserBills(true).then(() => valid() ? refreshCleanActiveLegacyBill() : undefined).finally(() => {
-          refreshInFlight = false;
-          if (refreshAgain && valid()) queueRefresh();
-        });
-      }, delay);
-    };
-
+    const refresh = createRealtimeRefresh(valid, () => fetchUserBills(true).then(() => valid() ? refreshCleanActiveLegacyBill() : undefined));
+    const { queueRefresh } = refresh;
 
     // Received bills cannot subscribe to raw bill rows after owner-only RLS.
     // Revalidate known shares while visible, including missed DELETE events.
@@ -59,8 +32,8 @@ export function useRealtimeBills() {
       // Polling/resume are hints, not new mutations. Do not queue another
       // fetch behind one already scheduled or running. Realtime events still
       // use queueRefresh directly and retain their trailing refresh.
-      if (refreshTimer || refreshInFlight || state.historyFetchState === 'loading') return;
-      if (lastRefreshStartedAt !== 0 && Date.now() - lastRefreshStartedAt < 19_000) return;
+      if (refresh.busy() || state.historyFetchState === 'loading') return;
+      if (refresh.recentlyStarted(19_000)) return;
       queueRefresh();
     };
     const sharedRefreshTimer = setInterval(refreshReceived, 20_000);
@@ -162,7 +135,7 @@ export function useRealtimeBills() {
 
     return () => {
       active = false;
-      if (refreshTimer) clearTimeout(refreshTimer);
+      refresh.dispose();
       clearInterval(sharedRefreshTimer);
       document.removeEventListener('visibilitychange', refreshReceived);
       window.removeEventListener('focus', refreshReceived);
