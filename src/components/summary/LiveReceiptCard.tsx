@@ -1,3 +1,4 @@
+import { getBillPresentationMembers } from '../../utils/billPresentationMembers';
 import { buildFinancialViewModel } from '../../utils/financialViewModel';
 import { VersionedBillPreview } from '../singleBill/VersionedBillPreview';
 import { useBillStore } from '../../store/useBillStore';
@@ -25,10 +26,7 @@ export function LiveReceiptCard() {
   }
 
 
-  const members = [
-    ...(Array.isArray(currentBill.members) ? currentBill.members : []),
-    ...(Array.isArray(currentBill.timelineMembers) ? currentBill.timelineMembers : []),
-  ].filter((member, index, list) => list.findIndex((candidate) => candidate.id === member.id) === index);
+  const members = getBillPresentationMembers(currentBill.members, currentBill.timelineMembers);
   const currency = currentBill.currency || 'VND';
   const isReadOnly = isBillReadOnly(currentBill, user?.id);
   const isTimeline = currentBill.mode === 'TIMELINE';

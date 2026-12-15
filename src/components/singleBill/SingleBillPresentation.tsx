@@ -25,6 +25,7 @@ import type {
 import { Avatar } from '../ui/Avatar';
 import { CategoryPickerTrigger } from '../bill/CategoryPickerSheet';
 import { getPreviewPaymentState, isPreviewReady } from './previewState';
+import { SingleBillFees } from './SingleBillFees';
 import { useLocale, t } from '../../hooks/useLocale';
 
 interface SingleBillPresentationProps {
@@ -288,68 +289,11 @@ export function SingleBillPresentation(
           </div>
         </div>
 
-        <details className="single-bill-fee-details">
-          <summary>
-            <span>
-              {labels.tax} <b>{formatMoney(tax)}</b>
-            </span>
-
-            <span>
-              {labels.tip} <b>{formatMoney(tip)}</b>
-            </span>
-
-            <span className="single-bill-fee-label">
-              {labels.editFees}
-              <ChevronDown
-                size={16}
-                aria-hidden="true"
-              />
-            </span>
-          </summary>
-
-          <div className="single-bill-fee-inputs">
-            <div className="single-bill-fee-subtotal">
-              <span>{labels.subtotal}</span>
-              <b>{formatMoney(subtotal)}</b>
-            </div>
-
-            <label>
-              {t('taxLabel', locale)}
-              <input
-                className="field"
-                type="number"
-                inputMode="decimal"
-                min="0"
-                max="100"
-                step="any"
-                value={bill.taxPercent || ''}
-                placeholder="0"
-                disabled={readOnly}
-                onChange={event =>
-                  onTaxChange(Number(event.target.value))
-                }
-              />
-            </label>
-
-            <label>
-              {t('serviceLabel', locale)}
-              <input
-                className="field"
-                type="number"
-                inputMode="decimal"
-                min="0"
-                max="100"
-                step="any"
-                value={bill.tipPercent || ''}
-                placeholder="0"
-                disabled={readOnly}
-                onChange={event =>
-                  onTipChange(Number(event.target.value))
-                }
-              />
-            </label>
-          </div>
-        </details>
+        <SingleBillFees
+          taxPercent={bill.taxPercent} tipPercent={bill.tipPercent} subtotal={subtotal}
+          tax={tax} tip={tip} labels={labels} locale={locale} formatMoney={formatMoney}
+          readOnly={readOnly} onTaxChange={onTaxChange} onTipChange={onTipChange}
+        />
 
         {ready && (
           <details className="single-bill-member-breakdown">
