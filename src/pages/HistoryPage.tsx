@@ -10,6 +10,7 @@ import { hasLegacyHistoryRecovery, useBillStore } from '../store/useBillStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { useLocale, t } from '../hooks/useLocale';
 import { calculateBillTotals, calculateMemberBreakdowns, calculateTimelineBreakdowns, calculateSettlements } from '../utils/calculations';
+import { settledSettlementKeys, settlementKey, unresolvedSettlementKeys } from '../utils/settlementKeys';
 import { formatCurrency } from '../utils/formatters';
 import type { BillSession } from '../types/bill';
 import './HistoryPage.css';
@@ -36,12 +37,15 @@ function normalize(value: string) {
 function billBreakdowns(bill: BillSession) {
   return bill.mode === 'TIMELINE' ? calculateTimelineBreakdowns(bill) : calculateMemberBreakdowns(bill);
 }
-function statusFor(bill: BillSession, received: boolean): 'PAID' | 'PENDING' | 'RECEIVED' | 'NONE' {
+function statusFor(bill: BillSession, received: boolean): 'PAID' | 'PENDING' | 'RECEIVED' | 'UNKNOWN' | 'NONE' {
   if (received) return 'RECEIVED';
   const transfers = calculateSettlements(billBreakdowns(bill));
   if (!transfers.length) return 'NONE';
   const confirmed = Array.isArray(bill.settled_transfers) ? bill.settled_transfers : [];
-  const complete = transfers.every(s => confirmed.includes(`${s.fromMemberId}>${s.toMemberId}:${Math.round(s.amount)}`));
+  const settled = settledSettlementKeys(transfers, confirmed);
+  const unresolved = unresolvedSettlementKeys(transfers, confirmed);
+  if (unresolved.size > 0) return 'UNKNOWN';
+  const complete = transfers.every(s => settled.has(settlementKey(s)));
   return complete ? 'PAID' : 'PENDING';
 }
 function dateStamp(bill: BillSession) {
@@ -283,7 +287,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
                 const amount = formatCurrency(calculateBillTotals(bill).total, currency, locale);
                 const isGroup = bill.mode === 'TIMELINE';
                 const memberCount = new Set([...(bill.members || []), ...(bill.timelineMembers || [])].map(m=>m.id)).size;
-                const statusLabel = status === 'PAID' ? copy.confirmed : status === 'RECEIVED' ? copy.readonly : status === 'PENDING' ? copy.pending : copy.noTransfers;
+                const statusLabel = status === 'PAID' ? copy.confirmed : status === 'RECEIVED' ? copy.readonly : status === 'UNKNOWN' ? copy.unknown : status === 'PENDING' ? copy.pending : copy.noTransfers;
                 return <article key={rowKey} className="fs-history__entry">
                   <button type="button" className="fs-history__entry-open" onClick={() => { void Promise.resolve(loadBillFromHistory(bill.id)).then(() => {
                     if (useBillStore.getState().currentBill?.id === bill.id) onOpenBill();
