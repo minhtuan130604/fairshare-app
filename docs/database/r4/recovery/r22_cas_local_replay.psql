@@ -1,0 +1,186 @@
+-- R4.2C: recovered staging CAS definitions; LOCAL DISPOSABLE REPLAY ONLY.
+-- Not an original migration or production deployment script.
+-- Execute with psql -X -v ON_ERROR_STOP=1 as postgres on an isolated local database.
+-- Explicit opt-in is mandatory; psql syntax deliberately prevents SQL Editor execution.
+\if :{?r42_local_replay}
+\else
+  \echo 'Missing r42_local_replay opt-in; aborting'
+  \quit 3
+\endif
+\if :r42_local_replay
+\else
+  \quit 3
+\endif
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+SET LOCAL statement_timeout = '60s';
+DO $guard$
+BEGIN
+  IF current_user <> 'postgres' OR current_database() <> 'fairshare_r42_replay' THEN
+    RAISE EXCEPTION 'Requires postgres on dedicated fairshare_r42_replay database';
+  END IF;
+  IF to_regclass('fairshare_private.r22_legacy_receipts') IS NOT NULL
+     OR to_regclass('fairshare_private.r22_legacy_tombstones') IS NOT NULL
+     OR to_regprocedure('public.fairshare_mutate_legacy_bill_r22(text,text,uuid,uuid,text,jsonb,jsonb)') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.bills'::regclass AND attname = 'legacy_save_revision_token' AND NOT attisdropped)
+     OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='fairshare_private' AND p.proname IN ('r22_track_legacy_revision','r22_record_legacy_delete','r22_mutate_legacy_bill')) THEN
+    RAISE EXCEPTION 'CAS objects already exist; do not overwrite existing deployment';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.bills) THEN
+    RAISE EXCEPTION 'Replay requires empty bills table; historical backfill is not recovered';
+  END IF;
+END $guard$;
+
+ALTER TABLE public.bills ADD COLUMN legacy_save_revision_token uuid;
+CREATE TABLE fairshare_private.r22_legacy_receipts (
+  owner_id uuid NOT NULL,
+  request_id uuid NOT NULL,
+  request_hash bytea NOT NULL,
+  acknowledgement jsonb NOT NULL,
+  CONSTRAINT r22_legacy_receipts_pkey PRIMARY KEY (owner_id, request_id)
+);
+ALTER TABLE fairshare_private.r22_legacy_receipts OWNER TO postgres;
+ALTER TABLE fairshare_private.r22_legacy_receipts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE fairshare_private.r22_legacy_receipts FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE TABLE fairshare_private.r22_legacy_tombstones (
+  bill_id text NOT NULL,
+  CONSTRAINT r22_legacy_tombstones_pkey PRIMARY KEY (bill_id)
+);
+ALTER TABLE fairshare_private.r22_legacy_tombstones OWNER TO postgres;
+ALTER TABLE fairshare_private.r22_legacy_tombstones ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE fairshare_private.r22_legacy_tombstones FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION fairshare_private.r22_track_legacy_revision()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+BEGIN
+  IF NEW.data ? 'calculationVersion' THEN
+    NEW.legacy_save_revision_token := NULL;
+  ELSIF TG_OP = 'INSERT' THEN
+    NEW.legacy_save_revision_token := gen_random_uuid();
+  ELSIF OLD.legacy_save_revision_token IS NULL OR
+    ROW(OLD.user_id, OLD.title, OLD.data, OLD.summary, OLD.transfer_confirmations, OLD.settled_transfers)
+    IS DISTINCT FROM ROW(NEW.user_id, NEW.title, NEW.data, NEW.summary, NEW.transfer_confirmations, NEW.settled_transfers) THEN
+    NEW.legacy_save_revision_token := gen_random_uuid();
+  ELSE
+    NEW.legacy_save_revision_token := OLD.legacy_save_revision_token;
+  END IF;
+  RETURN NEW;
+END $function$;
+ALTER FUNCTION fairshare_private.r22_track_legacy_revision() OWNER TO postgres;
+REVOKE ALL ON FUNCTION fairshare_private.r22_track_legacy_revision() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION fairshare_private.r22_record_legacy_delete()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+BEGIN
+  IF NOT (OLD.data ? 'calculationVersion') THEN
+    INSERT INTO fairshare_private.r22_legacy_tombstones VALUES (OLD.id) ON CONFLICT DO NOTHING;
+  END IF;
+  RETURN OLD;
+END $function$;
+ALTER FUNCTION fairshare_private.r22_record_legacy_delete() OWNER TO postgres;
+REVOKE ALL ON FUNCTION fairshare_private.r22_record_legacy_delete() FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION fairshare_private.r22_mutate_legacy_bill(p_action text, p_bill_id text, p_expected uuid, p_request uuid, p_title text, p_data jsonb, p_summary jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+DECLARE
+  actor uuid := auth.uid();
+  req_hash bytea;
+  previous fairshare_private.r22_legacy_receipts%ROWTYPE;
+  bill public.bills%ROWTYPE;
+  ack jsonb;
+  clean jsonb;
+BEGIN
+  IF actor IS NULL THEN RAISE EXCEPTION 'Authentication required' USING ERRCODE='42501'; END IF;
+  IF p_request IS NULL OR p_bill_id IS NULL OR length(p_bill_id) NOT BETWEEN 1 AND 200
+     OR p_action IS NULL OR p_action NOT IN ('save','delete') THEN
+    RAISE EXCEPTION 'Invalid mutation request' USING ERRCODE='22023';
+  END IF;
+  IF p_action = 'save' THEN
+    IF p_title IS NULL OR length(p_title) NOT BETWEEN 1 AND 500
+       OR jsonb_typeof(p_data) IS DISTINCT FROM 'object' OR jsonb_typeof(p_summary) IS DISTINCT FROM 'object'
+       OR p_data->>'id' IS DISTINCT FROM p_bill_id OR p_data ? 'calculationVersion'
+       OR coalesce(p_data->>'user_id',actor::text) <> actor::text
+       OR coalesce(p_data->'isSharedBill','false'::jsonb) <> 'false'::jsonb
+       OR coalesce(p_data->'__historyProjection','false'::jsonb) <> 'false'::jsonb THEN
+      RAISE EXCEPTION 'Invalid legacy bill payload' USING ERRCODE='22023';
+    END IF;
+  ELSIF p_expected IS NULL OR p_title IS NOT NULL OR p_data IS NOT NULL OR p_summary IS NOT NULL THEN
+    RAISE EXCEPTION 'Invalid delete payload' USING ERRCODE='22023';
+  END IF;
+  req_hash := sha256(convert_to(jsonb_build_array(p_action,p_bill_id,p_expected,p_title,p_data,p_summary)::text,'UTF8'));
+  -- Serialize same operation ID, then candidate operations for same bill.
+  PERFORM pg_advisory_xact_lock(hashtextextended(actor::text || ':' || p_request::text, 2201));
+  SELECT * INTO previous FROM fairshare_private.r22_legacy_receipts
+    WHERE owner_id=actor AND request_id=p_request;
+  IF FOUND THEN
+    IF previous.request_hash IS DISTINCT FROM req_hash THEN
+      RAISE EXCEPTION 'REQUEST_ID_REUSED' USING ERRCODE='22023';
+    END IF;
+    RETURN previous.acknowledgement;
+  END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_bill_id, 2202));
+  SELECT * INTO bill FROM public.bills WHERE id=p_bill_id FOR UPDATE;
+  IF FOUND THEN
+    IF bill.user_id IS DISTINCT FROM actor THEN RAISE EXCEPTION 'Bill unavailable' USING ERRCODE='42501'; END IF;
+    IF bill.data ? 'calculationVersion' THEN RAISE EXCEPTION 'Versioned bill' USING ERRCODE='22023'; END IF;
+    IF p_expected IS NULL OR bill.legacy_save_revision_token IS DISTINCT FROM p_expected THEN
+      RAISE EXCEPTION 'LEGACY_REVISION_CONFLICT' USING ERRCODE='40001';
+    END IF;
+    IF p_action='delete' THEN
+      DELETE FROM public.bills WHERE id=p_bill_id AND user_id=actor;
+      ack := jsonb_build_object('status','deleted','billId',p_bill_id,'requestId',p_request,'ownerId',actor);
+    ELSE
+      -- Match existing V1 RPC: never accept client-supplied payment metadata.
+      clean := p_data - 'transfer_confirmations' - 'settled_transfers';
+      clean := clean || CASE WHEN bill.data ? 'transfer_confirmations' THEN jsonb_build_object('transfer_confirmations',bill.data->'transfer_confirmations') ELSE '{}'::jsonb END
+        || CASE WHEN bill.data ? 'settled_transfers' THEN jsonb_build_object('settled_transfers',bill.data->'settled_transfers') ELSE '{}'::jsonb END;
+      IF ROW(bill.title,bill.data,bill.summary) IS DISTINCT FROM ROW(p_title,clean,p_summary) THEN
+        UPDATE public.bills SET title=p_title,data=clean,summary=p_summary,updated_at=now()
+          WHERE id=p_bill_id AND user_id=actor RETURNING * INTO STRICT bill;
+      END IF;
+    END IF;
+  ELSE
+    IF p_action <> 'save' OR p_expected IS NOT NULL OR EXISTS (SELECT 1 FROM fairshare_private.r22_legacy_tombstones WHERE bill_id=p_bill_id) THEN
+      RAISE EXCEPTION 'LEGACY_REVISION_CONFLICT' USING ERRCODE='40001';
+    END IF;
+    INSERT INTO public.bills(id,user_id,title,data,summary,updated_at)
+      VALUES(p_bill_id,actor,p_title,p_data-'transfer_confirmations'-'settled_transfers',p_summary,now())
+      ON CONFLICT (id) DO NOTHING RETURNING * INTO bill;
+    IF NOT FOUND THEN RAISE EXCEPTION 'LEGACY_REVISION_CONFLICT' USING ERRCODE='40001'; END IF;
+  END IF;
+  IF p_action='save' THEN
+    IF bill.legacy_save_revision_token IS NULL THEN RAISE EXCEPTION 'Missing legacy revision'; END IF;
+    ack := jsonb_build_object('status','saved','billId',p_bill_id,'requestId',p_request,'ownerId',actor,'saveRevisionToken',bill.legacy_save_revision_token);
+  END IF;
+  INSERT INTO fairshare_private.r22_legacy_receipts VALUES(actor,p_request,req_hash,ack);
+  RETURN ack;
+END $function$;
+ALTER FUNCTION fairshare_private.r22_mutate_legacy_bill(text,text,uuid,uuid,text,jsonb,jsonb) OWNER TO postgres;
+REVOKE ALL ON FUNCTION fairshare_private.r22_mutate_legacy_bill(text,text,uuid,uuid,text,jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.fairshare_mutate_legacy_bill_r22(p_action text, p_bill_id text, p_expected uuid, p_request uuid, p_title text, p_data jsonb, p_summary jsonb)
+ RETURNS jsonb
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$ SELECT fairshare_private.r22_mutate_legacy_bill(p_action,p_bill_id,p_expected,p_request,p_title,p_data,p_summary) $function$;
+ALTER FUNCTION public.fairshare_mutate_legacy_bill_r22(text,text,uuid,uuid,text,jsonb,jsonb) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.fairshare_mutate_legacy_bill_r22(text,text,uuid,uuid,text,jsonb,jsonb) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.fairshare_mutate_legacy_bill_r22(text,text,uuid,uuid,text,jsonb,jsonb) TO authenticated;
+
+CREATE TRIGGER r22_legacy_delete_marker AFTER DELETE ON public.bills FOR EACH ROW EXECUTE FUNCTION fairshare_private.r22_record_legacy_delete();
+CREATE TRIGGER zzz_r22_legacy_save_revision BEFORE INSERT OR UPDATE ON public.bills FOR EACH ROW EXECUTE FUNCTION fairshare_private.r22_track_legacy_revision();
+
+COMMIT;
