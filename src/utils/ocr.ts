@@ -1,7 +1,7 @@
 import { RECEIPT_LANGUAGES, type ReceiptLang, type ReceiptLangId } from './ocrLanguages';
 import type { OcrWord, ScannedItem } from './receiptParser';
 import type { BillCategory } from '../types/bill';
-import { CATEGORY_OPTIONS } from '../components/bill/categoryCatalog';
+import { isKnownBillCategory } from '../constants/billCategories';
 import supabase from '../lib/supabase';
 import { requestReceipt } from './ocrClient';
 import { sourceToBase64 } from './ocrImage';
@@ -52,7 +52,7 @@ async function callGroqVision(
     const totalKeyword = matchedLang.totalWords[0] ?? 'TOTAL';
     syntheticLines.push(`${totalKeyword.toUpperCase()}   ${detectedTotal}`);
   }
-  const detectedCategory: BillCategory = CATEGORY_OPTIONS.some(option => option.key === data.category)
+  const detectedCategory: BillCategory = isKnownBillCategory(data.category)
     ? data.category as BillCategory : 'dining';
   const detectedTitle = data.title;
 
