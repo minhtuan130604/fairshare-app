@@ -34,6 +34,65 @@ export interface AppNotification {
   };
 }
 
+const notificationTypes: NotificationType[] = [
+  'friend_request',
+  'bill_shared',
+  'support_reply',
+  'system_announcement',
+  'transfer_reported',
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function notificationData(value: unknown): AppNotification['data'] | undefined {
+  if (!isRecord(value)) return undefined;
+  const data: NonNullable<AppNotification['data']> = {
+    source: value.source,
+    fallback_locale: value.fallback_locale,
+    source_locale: value.source_locale,
+    display_type: value.display_type,
+    recipient_scope: value.recipient_scope,
+    requires_acknowledgment: value.requires_acknowledgment,
+    requestId: typeof value.requestId === 'string' ? value.requestId : undefined,
+    senderName: typeof value.senderName === 'string' ? value.senderName : undefined,
+    billTitle: typeof value.billTitle === 'string' ? value.billTitle : undefined,
+    billId: typeof value.billId === 'string' ? value.billId : undefined,
+    shareId: typeof value.shareId === 'string' ? value.shareId : undefined,
+    messageId: typeof value.messageId === 'string' ? value.messageId : undefined,
+  };
+  if (isRecord(value.i18n)) {
+    const translations: NonNullable<typeof data.i18n> = {};
+    for (const locale of ['vi', 'en', 'ru', 'zh'] as const) {
+      const translation = value.i18n[locale];
+      if (!isRecord(translation)) continue;
+      translations[locale] = {
+        title: typeof translation.title === 'string' ? translation.title : undefined,
+        description: typeof translation.description === 'string' ? translation.description : undefined,
+      };
+    }
+    data.i18n = translations;
+  }
+  return data;
+}
+
+function systemNotification(row: unknown, readIds: Set<string>): AppNotification | null {
+  if (!isRecord(row) || typeof row.id !== 'string' || !row.id ||
+      typeof row.type !== 'string' || !notificationTypes.includes(row.type as NotificationType)) return null;
+
+  return {
+    id: row.id,
+    type: row.type as NotificationType,
+    title: typeof row.title === 'string' && row.title ? row.title : row.type,
+    description: typeof row.description === 'string' ? row.description : '',
+    createdAt: typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+    acknowledgedAt: typeof row.acknowledged_at === 'string' && Number.isFinite(Date.parse(row.acknowledged_at)) ? row.acknowledged_at : null,
+    isRead: row.is_read === true || readIds.has(row.id),
+    data: notificationData(row.data),
+  };
+}
+
 // Preserve stable synthetic IDs across full and realtime-only refreshes.
 // A persisted share/reply for the same event must not produce a second badge.
 function mergeNotifications(system: AppNotification[], derived: AppNotification[]): AppNotification[] {
@@ -197,16 +256,10 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         if (error) throw error;
         if (!valid()) return;
         const readIds = getReadIds(user.id);
-        const systemNotifications: AppNotification[] = (systemRows || []).map((row) => ({
-          id: row.id,
-          type: row.type as NotificationType,
-          title: row.title || row.type,
-          description: row.description || '',
-          createdAt: row.created_at || new Date().toISOString(),
-          acknowledgedAt: typeof row.acknowledged_at === 'string' && Number.isFinite(Date.parse(row.acknowledged_at)) ? row.acknowledged_at : null,
-          isRead: Boolean(row.is_read) || readIds.has(row.id),
-          data: row.data || undefined,
-        }));
+        const systemNotifications = (systemRows || []).flatMap(row => {
+          const notification = systemNotification(row, readIds);
+          return notification ? [notification] : [];
+        });
         const others = get().notifications.filter(item => item.id.includes(':'))
           .map(item => ({ ...item, serverIds: undefined }));
         set({
@@ -323,16 +376,10 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
         };
       });
 
-      const systemNotifications: AppNotification[] = (systemRows || []).map((row: any) => ({
-        id: row.id,
-        type: row.type as NotificationType,
-        title: row.title || row.type,
-        description: row.description || '',
-        createdAt: row.created_at || new Date().toISOString(),
-        acknowledgedAt: typeof row.acknowledged_at === 'string' && Number.isFinite(Date.parse(row.acknowledged_at)) ? row.acknowledged_at : null,
-        isRead: Boolean(row.is_read) || readIds.has(row.id),
-        data: row.data || undefined,
-      }));
+      const systemNotifications = (systemRows || []).flatMap(row => {
+        const notification = systemNotification(row, readIds);
+        return notification ? [notification] : [];
+      });
 
       if (!valid()) return;
       hasFullNotificationFetch = !identityLookupFailed;
@@ -346,21 +393,21 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       if (valid()) set({ isLoading: false, error: error instanceof Error ? error.message : 'Unable to load notifications. Try again.' });
     } finally {
       const ownsFetchLifecycle = activeFetchUserId === user.id && activeFetchGeneration === generation;
-      if (!ownsFetchLifecycle) return;
-
-      if (generation === fetchGeneration && !valid()) set({ isLoading: false });
-      isFetchingInProgress = false;
-      activeFetchUserId = null;
-      activeFetchGeneration = null;
-      const currentUserId = useAuthStore.getState().user?.id;
-      const shouldRefresh = pendingSystemRefresh && pendingSystemRefreshUserId === currentUserId;
-      pendingSystemRefresh = false;
-      pendingSystemRefreshUserId = null;
-      if (currentUserId && currentUserId !== user.id) {
-        clearScheduledNotificationRefresh(user.id);
-        void get().fetchNotifications();
-      } else if (shouldRefresh && currentUserId === user.id) {
-        void get().fetchNotifications(true);
+      if (ownsFetchLifecycle) {
+        if (generation === fetchGeneration && !valid()) set({ isLoading: false });
+        isFetchingInProgress = false;
+        activeFetchUserId = null;
+        activeFetchGeneration = null;
+        const currentUserId = useAuthStore.getState().user?.id;
+        const shouldRefresh = pendingSystemRefresh && pendingSystemRefreshUserId === currentUserId;
+        pendingSystemRefresh = false;
+        pendingSystemRefreshUserId = null;
+        if (currentUserId && currentUserId !== user.id) {
+          clearScheduledNotificationRefresh(user.id);
+          void get().fetchNotifications();
+        } else if (shouldRefresh && currentUserId === user.id) {
+          void get().fetchNotifications(true);
+        }
       }
     }
   },
