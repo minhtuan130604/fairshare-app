@@ -24,11 +24,21 @@ The verified replay inputs and checks were the supplied platform schema dump (ex
 
 ## Checkpoint and release gates (2026-12-17)
 
-Runtime results confirmed PASS are platform restore, application baseline replay, CAS replay, catalog verification, sequential security/CAS and sequential rollback on the recovered database. These results cover the replay files listed above and the separately run sequential runtime checks.
+R4.4 runtime invocation `fairshare-r44-runtime-dbf504c2414547db99a523cccef440fd` completed with exit code 0 and reported all six runtime phases PASS. Its phase markers cover the target guard, sequential security/CAS, sequential rollback, financial triggers, financial rollback, lost-update concurrency, duplicate-request concurrency, cleanup and cleanup verification.
 
-R2 database tests already passed in their `fairshare_baseline_replay` scope. Those results are independent of the newer R4.4 runtime checks and do not certify them.
+The sequential transaction asserted save/update, same-request replay, changed-request handling, stale revision rejection, foreign-owner isolation, anonymous and direct-private denial, tombstone recreation and legacy direct-writer invalidation. Its rollback verifier confirmed fixture rows and tombstones were absent. The financial transaction verified member account claim and verification persistence, then compared diagnostics around two updates. Presentation-only name update preserved fingerprint `0526f8160995cd0a49bb91c3961cb76e79d6ed45e0773904f7cf4c910b5ab8fe`, revision 1, token, claim and verification. The subsequent member identity update changed the fingerprint to `7668f331e632a96d60f657759b6a76f3c758b7f51573b067f0804a748420f2c4`, advanced revision to 2, invalidated the claim and removed verification and payment grant. Both financial and sequential rollback checks passed.
 
-The R4.4 financial presentation-only assertion has not passed, and its final cause is unverified. Concurrency tests have not run on the recovered database. Hosted HTTP and Edge runtime behavior also remain unverified. Treat these items as mandatory release gates before production. The R4.4 financial/concurrency harness is incomplete and is not a release certification.
+Lost-update concurrency had writer A commit and writer B pass its stale-token assertion. Duplicate-request concurrency passed for both concurrent writers, and state and cleanup assertions passed. Cleanup verification confirmed fixture accounts, bills and request receipts were removed.
+
+The earlier presentation fixture failure was due to fixture setup that coupled the member account identity to the identity-changing path, so the supposed presentation-only probe did not isolate a display-field change. The passing invocation uses a name-only JSON update and demonstrates unchanged financial diagnostics before testing an identity-changing edit separately. This conclusion is limited to the actual before/after probes and assertions in `r44_runtime_financial.sql`; it does not certify hosted behavior.
+
+R2 database tests remain independent and are not needed to interpret this run. Hosted HTTP/RPC/RLS and Edge runtime behavior, two-account staging integration, browser smoke/performance and production release approval remain open. These local replay assertions are not a hosted release certification.
+
+## R7.2 staging preflight (2026-12-17)
+
+The ignored local `.env.financial-staging.local` points to `https://cjdxcsmhswjywlxgzcwv.supabase.co` and contains publishable credentials. Values were not displayed. Legacy CAS is enabled and all five Financial V2 flags are false. No explicit remote API port is configured; the Supabase HTTPS project endpoint uses the standard port 443. No existing test-account identifiers or availability evidence were found in the repository.
+
+The local app started successfully with Vite mode `financial-staging`, bound to `127.0.0.1:5174` because `5173` was already occupied. The staging guard requires `FAIRSHARE_FINANCIAL_STAGING_ORIGIN=https://cjdxcsmhswjywlxgzcwv.supabase.co`; that process value was supplied for the check. The server was stopped after validation. Before integrated tests, an operator must confirm two existing staging accounts can authenticate and review HTTP/RPC authorization and RLS, all six Edge Function invocations, then browser smoke and performance. No hosted SQL, deployment, account creation or staging mutation was performed.
 
 ## R4.5 backend closeout (2026-12-17)
 
