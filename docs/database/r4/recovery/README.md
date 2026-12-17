@@ -29,3 +29,9 @@ Runtime results confirmed PASS are platform restore, application baseline replay
 R2 database tests already passed in their `fairshare_baseline_replay` scope. Those results are independent of the newer R4.4 runtime checks and do not certify them.
 
 The R4.4 financial presentation-only assertion has not passed, and its final cause is unverified. Concurrency tests have not run on the recovered database. Hosted HTTP and Edge runtime behavior also remain unverified. Treat these items as mandatory release gates before production. The R4.4 financial/concurrency harness is incomplete and is not a release certification.
+
+## R4.5 backend closeout (2026-12-17)
+
+Backend source inventory, recovered CAS source and guarded local replay scope are complete. The recovered database replay and catalog contract checks, including the platform restore, application baseline, CAS definitions, owners, RLS, keys, triggers and RPC ACLs, passed as recorded above. Six Edge Function source entrypoints are present in the repository and listed in `../inventory.md`: `ocr-receipt`, `payment-qr`, `public-payment-qr`, `admin-translate-notification`, `fairshare-private-avatar` and `fairshare-private-qr`. Source presence does not establish hosted deployment state.
+
+R4.5 remains closed with mandatory pre-production release gates open: financial presentation assertion, recovered CAS concurrency, hosted RPC/RLS/HTTP behavior and Edge runtime behavior. None is marked PASS. The R4.4 runtime harness remains incomplete and is not extended by this closeout.

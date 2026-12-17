@@ -113,13 +113,13 @@ Literal names matching public SQL definitions plus the explicit CAS gap and thre
 | `payment-qr` | `supabase/functions/payment-qr/index.ts` |
 | `public-payment-qr` | `supabase/functions/public-payment-qr/index.ts` |
 | `admin-translate-notification` | `supabase/functions/admin-translate-notification/index.ts` |
-| `fairshare-private-avatar` | **Missing from archive; deployment status unknown** |
-| `fairshare-private-qr` | **Missing from archive; deployment status unknown** |
+| `fairshare-private-avatar` | `supabase/functions/fairshare-private-avatar/index.ts` (recovered source tree) |
+| `fairshare-private-qr` | `supabase/functions/fairshare-private-qr/index.ts` (recovered source tree) |
 
 ## Reconciliation gate
 
 1. Run `r41_catalog_readonly.sql` in the SQL Editor of the explicitly selected staging project first. It returns catalog metadata only; no application rows, function bodies, policy expressions, tokens or secrets. Review schema, signatures, effective grants, RLS, Storage and Realtime against the inventory. No automatic PASS criteria yet.
-2. Obtain authoritative CAS deployment SQL and the two missing Edge source trees from their original deployment artifacts. Do not infer implementations from clients or deploy reconstructed code. Verify Edge deployments separately; SQL cannot inventory them.
+2. Compare the recovered CAS source against the staging contract. Verify Edge deployments separately; SQL cannot inventory runtime deployment state.
 3. Compare named arguments and types, overloads, grants, SECURITY DEFINER and search_path; review policy expressions and function bodies separately in a trusted environment. Metadata does not establish authorization behavior.
 4. Plan isolated replay with explicit target/backup, preserve all historical SQL, and do not squash or apply any migration on production without separate approval. Finance V2 remains off; CAS staging only.
-5. Re-run role-based runtime checks and recovery scenarios before final backend acceptance. Record unresolved gaps rather than treating inventory as a release gate pass.
+5. Keep the R4.5 financial assertion, recovered CAS concurrency, hosted RPC/RLS/HTTP and Edge runtime checks as mandatory release gates. Record unresolved gaps rather than treating source recovery or local replay as a release gate pass.
