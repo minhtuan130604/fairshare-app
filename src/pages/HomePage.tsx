@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { PipEmptyArtwork } from '../components/mascot/PipEmptyArtwork';
 import { ArrowRight, ChartNoAxesColumn, Clock3, FileText, Plus, ReceiptText, ScanLine, Users, Wallet, Sparkles, TrendingUp, TrendingDown, CircleCheck, AlertCircle } from 'lucide-react';
 import type { ActivePage } from '../components/layout/Header';
@@ -138,6 +139,7 @@ function estimateGroupBalance(
   group: MemberGroup,
   allGroups: MemberGroup[],
   bills: BillSession[],
+  billTotals: Map<string, ReturnType<typeof calculateBillTotals>>,
   userId: string | undefined,
   userEmail: string | undefined,
   displayName: string,
@@ -154,7 +156,7 @@ function estimateGroupBalance(
     if (!entry || !Array.isArray(entry.members) || entry.members.length !== group.members.length) continue;
     if (rosterKey(entry.members.map(member => member.name)) !== key) continue;
     if (!['VND', 'RUB'].includes(entry.currency)) continue;
-    if (calculateBillTotals(entry).itemCount === 0) continue;
+    if ((billTotals.get(entry.id)?.itemCount ?? 0) === 0) continue;
     const matches = entry.members.filter(member =>
       (Boolean(userId) && member.id === userId) ||
       (Boolean(ownEmail) && member.email?.trim().toLowerCase() === ownEmail) ||
@@ -183,18 +185,26 @@ export function HomePage({ onNavigate, onScan, onNewBill }: {
   const copy = COPY[locale];
   const name = (profile?.display_name || user?.user_metadata?.display_name || user?.email?.split('@')[0] || '').trim();
   const shortName = name.split(/\s+/)[0];
-  const hasCurrentContent = Boolean(bill && (calculateBillTotals(bill).itemCount > 0 || bill.title?.trim()));
-  const recentBills = [...history].filter(entry => Boolean(entry?.id)).sort((a, b) => {
+  const hasCurrentContent = useMemo(
+    () => Boolean(bill && (calculateBillTotals(bill).itemCount > 0 || bill.title?.trim())),
+    [bill],
+  );
+  const recentBills = useMemo(() => [...history].filter(entry => Boolean(entry?.id)).sort((a, b) => {
     const aTime = Date.parse(a.date || '') || 0;
     const bTime = Date.parse(b.date || '') || 0;
     return bTime - aTime;
-  });
+  }), [history]);
+  const billTotals = useMemo(() => {
+    const totals = new Map(recentBills.map(entry => [entry.id, calculateBillTotals(entry)]));
+    if (bill) totals.set(bill.id, calculateBillTotals(bill));
+    return totals;
+  }, [bill, recentBills]);
   const latest = hasCurrentContent ? bill : recentBills[0];
   const empty = !hasCurrentContent && recentBills.length === 0;
-  const groupBalanceMap = new Map(groups.map(group => [
+  const groupBalanceMap = useMemo(() => new Map(groups.map(group => [
     group.id,
-    estimateGroupBalance(group, groups, recentBills, user?.id, user?.email, name),
-  ]));
+    estimateGroupBalance(group, groups, recentBills, billTotals, user?.id, user?.email, name),
+  ])), [groups, recentBills, billTotals, user?.id, user?.email, name]);
   // A visible, actionable attention item backed by current bill data, not fabricated notifications.
   const unassignedCount = bill
     ? bill.mode === 'TIMELINE'
@@ -202,7 +212,7 @@ export function HomePage({ onNavigate, onScan, onNewBill }: {
       : bill.items.filter(item => !item.assignedMemberIds?.length).length
     : 0;
 
-  const total = latest ? calculateBillTotals(latest).total : 0;
+  const total = latest ? billTotals.get(latest.id)?.total ?? 0 : 0;
   const openLatest = () => {
     if (hasCurrentContent) {
       onNavigate('workspace');
@@ -322,7 +332,7 @@ export function HomePage({ onNavigate, onScan, onNewBill }: {
               <button className="neo-home-v2-recent-row" type="button" key={entry.id} onClick={() => openHistoryBill(entry.id)}>
                 <span className="neo-home-v2-recent-icon"><ReceiptText size={19} aria-hidden="true"/></span>
                 <span className="neo-home-v2-recent-copy"><strong>{entry.title || SINGLE_BILL_COPY[locale].untitled}</strong><small>{formatShortDate(entry.date, locale)}</small></span>
-                <span className="neo-home-v2-recent-amount">{formatCurrency(calculateBillTotals(entry).total, entry.currency, locale)}</span>
+                <span className="neo-home-v2-recent-amount">{formatCurrency(billTotals.get(entry.id)?.total ?? 0, entry.currency, locale)}</span>
                 <ArrowRight size={17} aria-hidden="true" />
               </button>
             ))}
