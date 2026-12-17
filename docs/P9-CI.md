@@ -12,4 +12,12 @@ After the feature branch is intentionally pushed, confirm the first GitHub Actio
 
 ## Scope
 
-The bundle report is informational; it does not claim measured browser performance. Lint is not introduced as a blocking gate without a verified clean baseline. Database replay, hosted staging and actual deployment remain separate P12 release tasks.
+The bundle report is informational and does not measure browser performance, request latency or Supabase request volume. Lint is not introduced as a blocking gate without a verified clean baseline. Database replay, hosted staging and actual deployment remain separate P12 release tasks.
+
+## R5 performance closeout
+
+R5.1 (7700972, perf(app): lazy-load history and profile pages) moved History and Profile into deferred page chunks. R5.2 (fdea785, perf(home): reuse derived bill totals across renders) reused Home bill totals and related derived data for a stable store snapshot. Its render regression test measured calculateBillTotals calls falling from 6 to 3 across two renders with unchanged data.
+
+The R5.2 build report recorded initial JavaScript at 1,168.82 kB raw / 354.73 kB gzip, deferred JavaScript at 520.25 kB raw / 174.62 kB gzip, and the main chunk at 476.33 kB raw / 148.71 kB gzip. These are build artifact sizes, not runtime latency measurements. The R5.2 checkpoint passed 988/988 Vitest tests, the Quality Guard, and the production build and bundle report.
+
+Browser performance measurement and Home, History, Profile and Reports browser smoke tests were not performed because the available browser tool could not verify the local URL. Track these checks in R7. No browser latency or Supabase request reduction is claimed from R5.
