@@ -2,8 +2,6 @@ import { useActivityRecording } from './hooks/useActivityRecording';
 import { useShallow } from 'zustand/react/shallow';
 
 import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { HistoryPage } from './pages/HistoryPage';
-import { ProfilePage } from './pages/ProfilePage';
 
 import { useBillStore } from './store/useBillStore';
 import { useAuthStore } from './store/useAuthStore';
@@ -38,6 +36,8 @@ import { useWorkspaceBootstrap } from './hooks/useWorkspaceBootstrap';
 import { useDesktopWorkspace, useWorkspaceBrowserEffects } from './hooks/useWorkspaceBrowserEffects';
 
 const HomePage = lazy(() => import('./pages/HomePage').then(({ HomePage }) => ({ default: HomePage })));
+const HistoryPage = lazy(() => import('./pages/HistoryPage').then(({ HistoryPage }) => ({ default: HistoryPage })));
+const ProfilePage = lazy(() => import('./pages/ProfilePage').then(({ ProfilePage }) => ({ default: ProfilePage })));
 const GroupsPage = lazy(() => import('./pages/GroupsPage').then(({ GroupsPage }) => ({ default: GroupsPage })));
 const AdminPage = lazy(() => import('./pages/AdminPage').then(({ AdminPage }) => ({ default: AdminPage })));
 const SpendingAnalyticsDashboard = lazy(() => import('./components/analytics/SpendingAnalyticsDashboard').then(({ SpendingAnalyticsDashboard }) => ({ default: SpendingAnalyticsDashboard })));

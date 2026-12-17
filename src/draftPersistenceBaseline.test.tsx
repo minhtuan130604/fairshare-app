@@ -113,6 +113,10 @@ async function mountApp() {
   await act(async () => root.render(<LocaleProvider><App /></LocaleProvider>));
   await click(button('test workspace'));
 }
+async function openProfilePage() {
+  await click(button('test profile'));
+  await act(async () => { await import('./pages/ProfilePage'); });
+}
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.clearAllMocks(); localStorage.clear(); localStorage.setItem('app-locale', 'en');
@@ -427,7 +431,7 @@ it('collapsing a timeline expense unmounts item edits while preserving its add-i
 
 it('same-account hydration updates the inactive profile draft', async () => {
   await mountApp();
-  await click(button('test profile'));
+  await openProfilePage();
 
   const editTrigger = () =>
     host.querySelector<HTMLButtonElement>(
@@ -466,7 +470,7 @@ it('same-account hydration updates the inactive profile draft', async () => {
 });
 
 it('profile dialog protects its draft from same-account hydration and rehydrates on reopen', async () => {
-  await mountApp(); await click(button('test profile'));
+  await mountApp(); await openProfilePage();
   const editTrigger = () => host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger');
   await click(editTrigger());
   const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]');
@@ -489,7 +493,7 @@ it('profile dialog protects its draft from same-account hydration and rehydrates
 });
 
 it('account changes close profile editing and never reuse the previous account draft', async () => {
-  await mountApp(); await click(button('test profile'));
+  await mountApp(); await openProfilePage();
   const editTrigger = () => host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger');
   await click(editTrigger());
   const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]');
@@ -520,7 +524,7 @@ it('late profile save failure cannot affect a reopened dialog', async () => {
   const saveProfile = vi.mocked(useProfileStore.getState().saveProfile);
   saveProfile.mockReturnValueOnce(pending.promise);
 
-  await mountApp(); await click(button('test profile'));
+  await mountApp(); await openProfilePage();
   const editTrigger = () => host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger');
   const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]');
   const name = () => dialog()?.querySelector<HTMLInputElement>('[data-testid="profile-display-name"]') ?? null;
@@ -542,7 +546,7 @@ it('late profile save completion cannot close or update the new account dialog',
   const saveProfile = vi.mocked(useProfileStore.getState().saveProfile);
   saveProfile.mockReturnValueOnce(pending.promise);
 
-  await mountApp(); await click(button('test profile'));
+  await mountApp(); await openProfilePage();
   const editTrigger = () => host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger');
   const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]');
   const name = () => dialog()?.querySelector<HTMLInputElement>('[data-testid="profile-display-name"]') ?? null;
@@ -842,7 +846,7 @@ it('payment save waits for the result, retains the draft on failure and permits 
     }));
 
     await mountApp();
-    await click(button('test profile'));
+    await openProfilePage();
 
     // Open the actual payment dialog.
     const paymentTrigger =
@@ -959,7 +963,7 @@ it('payment save waits for the result, retains the draft on failure and permits 
 // Storage is deliberately deferred to exercise the UI's own session boundary.
 async function startProfileAvatarUpload(promise: Promise<string | null>) {
   vi.mocked(uploadProfileImage).mockReturnValueOnce(promise);
-  await mountApp(); await click(button('test profile'));
+  await mountApp(); await openProfilePage();
   await click(host.querySelector<HTMLButtonElement>('.neo-profile-edit-trigger'));
   const dialog = host.querySelector<HTMLElement>('.neo-profile-dialog[role="dialog"]')!;
   const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
