@@ -1,21 +1,31 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BillSession } from '../../types/bill';
 import { baselineBill, baselineExpense, baselineItem } from '../../test/fixtures/financialBaseline';
 import { formatCurrency } from '../../utils/formatters';
+import { financialSaveRevision } from '../../utils/billFinancialLifecycle';
 
-const state = vi.hoisted(() => ({ currentBill: null as BillSession | null }));
-vi.mock('../../store/useBillStore', () => ({ useBillStore: () => state }));
-vi.mock('../../store/useAuthStore', () => ({ useAuthStore: () => ({ user: null }) }));
+const state = vi.hoisted(() => ({ currentBill: null as BillSession | null, revision: undefined as string | undefined,
+  user: null as { id: string } | null, cloud: false }));
+vi.mock('../../store/useBillStore', () => ({
+  useBillStore: () => state,
+  verifiedOwnedLegacyLedgerRevision: () => state.revision,
+}));
+vi.mock('../../store/useAuthStore', () => ({ useAuthStore: () => ({ user: state.user }) }));
 vi.mock('../../store/useProfileStore', () => ({ useProfileStore: () => ({ profile: null }) }));
-vi.mock('../../lib/supabase', () => ({ supabase: null }));
+vi.mock('../../lib/supabase', () => ({ get supabase() { return state.cloud ? {} : null; } }));
+vi.mock('./SecureDebtSettlementPanel', () => ({ SecureDebtSettlementPanel: () => <div>Server ledger mounted</div> }));
 vi.mock('canvas-confetti', () => ({ default: vi.fn() }));
 import { LocaleProvider } from '../../hooks/useLocale';
 import { LiveReceiptCard } from './LiveReceiptCard';
 import { DebtSettlementFlow } from './DebtSettlementFlow';
 
-beforeEach(() => { localStorage.setItem('app-locale', 'en'); });
+beforeEach(() => {
+  localStorage.setItem('app-locale', 'en');
+  state.user = null; state.cloud = false; state.revision = undefined;
+});
+afterEach(() => vi.unstubAllEnvs());
 function text(component: 'receipt' | 'settlement') {
   const host = document.createElement('div');
   host.innerHTML = renderToStaticMarkup(<LocaleProvider>{component === 'receipt' ? <LiveReceiptCard /> : <DebtSettlementFlow />}</LocaleProvider>);
@@ -53,4 +63,25 @@ it('renders one direct QR action in the embedded transfer flow', () => {
   expect(host.querySelectorAll('.settlement-workspace')).toHaveLength(1);
   expect(host.textContent).toContain('Embedded balance');
   expect(Array.from(host.querySelectorAll('button')).some(button => button.textContent?.includes('VietQR'))).toBe(true);
+});
+
+it('mounts the legacy server ledger only for the verified owned CAS revision', () => {
+  vi.stubEnv('MODE', 'financial-staging');
+  vi.stubEnv('VITE_LEGACY_CAS_R22', 'true');
+  vi.stubEnv('VITE_FINANCIAL_SAVE_V2', 'false');
+  state.user = { id: 'owner' };
+  state.cloud = true;
+  const draft = baselineBill({ user_id: 'owner' });
+  state.currentBill = draft;
+  const ledger = 'Server ledger mounted';
+  expect(text('settlement')).not.toContain(ledger);
+  state.revision = financialSaveRevision(draft);
+  expect(text('settlement')).toContain(ledger);
+  state.currentBill = { ...draft, items: [baselineItem({ price: 200000 })] };
+  expect(text('settlement')).not.toContain(ledger);
+  state.revision = financialSaveRevision(state.currentBill);
+  expect(text('settlement')).toContain(ledger);
+  state.currentBill = { ...draft, isSharedBill: true, user_id: 'other' };
+  state.revision = undefined;
+  expect(text('settlement')).toContain(ledger);
 });

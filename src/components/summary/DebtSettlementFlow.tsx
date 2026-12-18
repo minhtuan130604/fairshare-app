@@ -20,7 +20,8 @@ import {
   ChevronDown,
   ChevronUp
 } from 'lucide-react';
-import { useBillStore } from '../../store/useBillStore';
+import { hasVerifiedLegacyLedgerRevision } from '../../utils/billFinancialLifecycle';
+import { useBillStore, verifiedOwnedLegacyLedgerRevision } from '../../store/useBillStore';
 import { calculateMemberBreakdowns, calculateTimelineBreakdowns, calculateSettlements } from '../../utils/calculations';
 import { formatCurrency } from '../../utils/formatters';
 import { motion } from 'framer-motion';
@@ -508,6 +509,12 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
   // P10.2M: verified server ledger for authenticated users.
   // Do not fall back to the legacy writer on RPC errors.
   if (supabase && user?.id) {
+    const save = store.cloudSaves?.[`${user.id}:${currentBill.id}`];
+    const waitForOwnedCasSave = import.meta.env.MODE === 'financial-staging' &&
+      import.meta.env.VITE_LEGACY_CAS_R22 === 'true' &&
+      import.meta.env.VITE_FINANCIAL_SAVE_V2 !== 'true' && !paymentV2Preview && !isReceivedBill;
+    const ledgerReady = !waitForOwnedCasSave ||
+      hasVerifiedLegacyLedgerRevision(currentBill, user.id, verifiedOwnedLegacyLedgerRevision(user.id, currentBill.id));
     return (
       <>
         {workspaceSummary}
@@ -576,15 +583,27 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
             </p>
           </section>
         ) : allSettlements.length > 0 ? (
-          <SecureDebtSettlementPanel
-            key={`${currentBill.id}:${user.id}`}
-            bill={currentBill}
-            locale={locale}
-            profileLookup={profileLookup}
-            saveVersion={store.cloudSaves?.[`${user.id}:${currentBill.id}`]?.status === 'saved'
-              ? store.cloudSaves[`${user.id}:${currentBill.id}`].requestId : undefined}
-            saving={['queued', 'saving'].includes(store.cloudSaves?.[`${user.id}:${currentBill.id}`]?.status)}
-          />
+          ledgerReady ? (
+            <SecureDebtSettlementPanel
+              key={`${currentBill.id}:${user.id}:${waitForOwnedCasSave && save?.status === 'saved' ? save.requestId : ''}`}
+              bill={currentBill}
+              locale={locale}
+              profileLookup={profileLookup}
+              saveVersion={save?.status === 'saved' ? save.requestId : undefined}
+              saving={['queued', 'saving'].includes(save?.status)}
+              freshOnMount={waitForOwnedCasSave}
+            />
+          ) : (
+            <section className="card p-4 space-y-2" role="status">
+              <h2 className="text-base font-semibold">{t('settlementTitle', locale)}</h2>
+              <p className="text-sm text-ink-3">{{
+                vi: 'Xác nhận chuyển khoản khả dụng sau khi hóa đơn được lưu lên cloud.',
+                en: 'Transfer confirmation becomes available after the bill is saved to the cloud.',
+                ru: 'Подтверждение перевода доступно после сохранения счёта в облаке.',
+                zh: '账单保存至云端后即可确认转账。',
+              }[locale]}</p>
+            </section>
+          )
         ) : showEmptyTimelineCard && currentBill.mode === 'TIMELINE' ? (
           <section data-pip-guide="group-settlement" className="card p-5 space-y-3 settlement-neo group-bills-empty-settlement" aria-label={t('settlementTitle', locale)}>
             <h2 className="text-base font-semibold">{t('settlementTitle', locale)}</h2>

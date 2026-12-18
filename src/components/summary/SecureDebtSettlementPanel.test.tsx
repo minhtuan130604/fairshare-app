@@ -68,6 +68,13 @@ describe('SecureDebtSettlementPanel lifecycle', () => {
   });
   afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); });
 
+  it('invalidates a cached ledger before reading a newly verified CAS revision', async () => {
+    await act(async () => root.render(<SecureDebtSettlementPanel bill={bill('bill-a')} locale="en" freshOnMount />));
+    expect(invalidateSecureLedger).toHaveBeenCalledWith('bill-a');
+    expect(readSecureLedger).toHaveBeenCalledWith('bill-a', 'account-a');
+    expect(invalidateSecureLedger.mock.invocationCallOrder[0]).toBeLessThan(readSecureLedger.mock.invocationCallOrder[0]);
+  });
+
   it('clears old rows when the bill changes and ignores the old response', async () => {
     let resolveOld!: (rows: ReturnType<typeof transfer>[]) => void;
     readSecureLedger.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));

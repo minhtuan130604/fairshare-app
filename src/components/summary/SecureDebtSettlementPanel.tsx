@@ -27,6 +27,7 @@ type Props = {
   profileLookup?: ProfileLookup;
   saveVersion?: number;
   saving?: boolean;
+  freshOnMount?: boolean;
 };
 
 const copy = {
@@ -167,7 +168,7 @@ export function SecureDebtSettlementPanel(props: Props) {
     {...props} viewerUserId={viewerUserId} epoch={epoch} />;
 }
 
-function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, saveVersion, saving = false }: Props & {
+function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, saveVersion, saving = false, freshOnMount = false }: Props & {
   viewerUserId: string | null; epoch: number;
 }) {
   const tr = copy[locale] ?? copy.vi;
@@ -226,9 +227,10 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
 
   useEffect(() => {
     mountedRef.current = true;
+    if (freshOnMount) invalidateSecureLedger(bill.id);
     void refresh(true);
     return () => { mountedRef.current = false; generation.current++; };
-  }, [refresh]);
+  }, [refresh, bill.id, freshOnMount]);
 
   useEffect(() => {
     if (!viewerUserId) return;

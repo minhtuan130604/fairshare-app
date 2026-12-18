@@ -13,3 +13,14 @@ export function financialSaveRevision(bill: BillSession): string {
     expenses: Array.isArray(bill.expenses) ? bill.expenses : [],
   });
 }
+
+/** Local hydration and queued writes do not establish a verified cloud revision. */
+export function hasVerifiedLegacyLedgerRevision(
+  bill: BillSession,
+  ownerId: string,
+  persistedRevision: string | undefined,
+): boolean {
+  return !!ownerId && bill.user_id === ownerId && !bill.isSharedBill && !isVersionedBill(bill) &&
+    !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection &&
+    persistedRevision === financialSaveRevision(bill);
+}

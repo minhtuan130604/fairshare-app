@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BillSession } from '../types/bill';
-import { financialSaveRevision, isVersionedBill } from './billFinancialLifecycle';
+import { financialSaveRevision, hasVerifiedLegacyLedgerRevision, isVersionedBill } from './billFinancialLifecycle';
 
 const bill: BillSession = { id: 'b', title: '', date: '', currency: 'RUB', mode: 'SINGLE',
   members: [], items: [], paidByMemberId: '', taxPercent: 0, tipPercent: 0, splitMode: 'ITEMIZED',
@@ -30,5 +30,30 @@ describe('financial version lifecycle boundary', () => {
     const versioned = { ...bill, calculationVersion: 'v2', taxBase: 'SUBTOTAL' };
     expect(financialSaveRevision(versioned)).not.toBe(financialSaveRevision({ ...versioned, taxBase: 'SUBTOTAL_PLUS_SERVICE' }));
     expect(financialSaveRevision(versioned)).not.toBe(financialSaveRevision({ ...versioned, calculationVersion: 'future' }));
+  });
+});
+
+describe('verified legacy ledger revision', () => {
+  const owned = { ...bill, user_id: 'owner' };
+  const revision = financialSaveRevision(owned);
+  it('rejects new drafts, stale save acknowledgements and changed financial content', () => {
+    expect(hasVerifiedLegacyLedgerRevision(owned, 'owner', undefined)).toBe(false);
+    expect(hasVerifiedLegacyLedgerRevision({ ...owned, taxPercent: 10 }, 'owner', revision)).toBe(false);
+    expect(hasVerifiedLegacyLedgerRevision({ ...owned, id: 'another' }, 'owner', revision)).toBe(false);
+  });
+  it('accepts a matching full owned revision after save or history readback', () => {
+    expect(hasVerifiedLegacyLedgerRevision(owned, 'owner', revision)).toBe(true);
+    const reopened = JSON.parse(revision) as BillSession;
+    expect(hasVerifiedLegacyLedgerRevision(reopened, 'owner', financialSaveRevision(reopened))).toBe(true);
+  });
+  it('rejects wrong owner, shared bills, projections and versioned documents', () => {
+    for (const invalid of [
+      { ...owned, user_id: 'other' },
+      { ...owned, isSharedBill: true },
+      { ...owned, __historyProjection: true },
+      { ...owned, calculationVersion: 'future' },
+    ]) {
+      expect(hasVerifiedLegacyLedgerRevision(invalid, 'owner', financialSaveRevision(invalid))).toBe(false);
+    }
   });
 });

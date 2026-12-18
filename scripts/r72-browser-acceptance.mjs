@@ -115,7 +115,7 @@ function safeEndpoint(raw) {
   } catch { return 'unknown'; }
 }
 
-function diagnostics(page) {
+export function diagnostics(page) {
   const details = { consoleErrors: 0, pageErrors: 0, networkFailures: [], httpErrors: [] };
   page.on('console', message => { if (message.type() === 'error') details.consoleErrors += 1; });
   page.on('pageerror', () => { details.pageErrors += 1; });
@@ -126,12 +126,12 @@ function diagnostics(page) {
   return details;
 }
 
-async function screenshot(page, file) {
+export async function screenshot(page, file) {
   // Synthetic accounts only; mask all inputs so even failure captures cannot reveal credentials.
   await page.screenshot({ path: file, fullPage: true, mask: [page.locator('input'), page.locator('textarea')] });
 }
 
-async function login(page, email, password) {
+export async function login(page, email, password) {
   const form = await openLogin(page);
   await form.locator('input[type="email"]').fill(email);
   await form.locator('input[autocomplete="current-password"]').fill(password);
@@ -223,18 +223,12 @@ async function waitForServer(url, preview) {
   throw new Error('Preview server did not start');
 }
 
-async function main() {
-  const preflight = process.argv.includes('--ui-preflight');
-  const accounts = [['A', process.env.FAIRSHARE_R72_EMAIL_A, process.env.FAIRSHARE_R72_PASSWORD_A], ['B', process.env.FAIRSHARE_R72_EMAIL_B, process.env.FAIRSHARE_R72_PASSWORD_B]];
-  if (!preflight && accounts.some(([, email, password]) => !email || !password)) throw new Error('Synthetic account credentials required');
-  if (!preflight && accounts[0][1] === accounts[1][1]) throw new Error('Distinct synthetic accounts required');
+export async function withStagingPreview(logDir, run) {
   const { loadEnv } = await import('vite');
   assertBrowserStaging(loadEnv(MODE, process.cwd(), 'VITE_'));
-  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fairshare-r72-browser-'));
   const outDir = path.join(logDir, 'dist');
-  console.log('R7.2 browser log directory: ' + logDir);
   const viteEntry = path.join(process.cwd(), 'node_modules', 'vite', 'bin', 'vite.js');
-  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^FAIRSHARE_R72_|^SUPABASE_ACCESS_TOKEN$/i.test(key)));
+  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^FAIRSHARE_(R72|P122)_|^SUPABASE_ACCESS_TOKEN$/i.test(key)));
   childEnv.FAIRSHARE_FINANCIAL_STAGING_ORIGIN = STAGING_ORIGIN;
   // Always build the approved staging mode. Never reuse dist from production CI.
   const build = spawnSync(process.execPath, [viteEntry, 'build', '--mode', MODE, '--outDir', outDir], { env: childEnv, stdio: 'ignore', shell: false, windowsHide: true });
@@ -255,7 +249,27 @@ async function main() {
   try {
     await waitForServer(origin, preview);
     const { chromium } = playwrightModule();
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, env: childEnv });
+    return await run(browser, origin);
+  } finally {
+    try { if (browser) await browser.close(); } finally {
+      if (preview.exitCode === null && preview.signalCode === null) preview.kill();
+      await closed;
+      fs.rmSync(outDir, { recursive: true, force: true });
+    }
+  }
+}
+
+async function main() {
+  const preflight = process.argv.includes('--ui-preflight');
+  const accounts = [['A', process.env.FAIRSHARE_R72_EMAIL_A, process.env.FAIRSHARE_R72_PASSWORD_A], ['B', process.env.FAIRSHARE_R72_EMAIL_B, process.env.FAIRSHARE_R72_PASSWORD_B]];
+  if (!preflight && accounts.some(([, email, password]) => !email || !password)) throw new Error('Synthetic account credentials required');
+  if (!preflight && accounts[0][1] === accounts[1][1]) throw new Error('Distinct synthetic accounts required');
+  const { loadEnv } = await import('vite');
+  assertBrowserStaging(loadEnv(MODE, process.cwd(), 'VITE_'));
+  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fairshare-r72-browser-'));
+  console.log('R7.2 browser log directory: ' + logDir);
+  await withStagingPreview(logDir, async (browser, origin) => {
     const results = [];
     for (const theme of ['light', 'dark']) {
       for (const viewport of VIEWPORTS) {
@@ -273,13 +287,7 @@ async function main() {
     const success = results.every(result => result.status === 'PASS') && identityPass;
     console.log(JSON.stringify({ browser: success ? 'PASS' : 'FAIL', preflight, identityPass, cases: results.length }));
     if (!success) process.exitCode = 1;
-  } finally {
-    try { if (browser) await browser.close(); } finally {
-      if (preview.exitCode === null && preview.signalCode === null) preview.kill();
-      await closed;
-      fs.rmSync(outDir, { recursive: true, force: true });
-    }
-  }
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

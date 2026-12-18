@@ -524,6 +524,16 @@ export const captureBillHydrationGuard = () => {
   };
 };
 const persistedBillFingerprints = new Map<string, string>();
+// Full owned readbacks and completed saves populate this session-local map.
+// A History list projection or locally hydrated draft cannot establish readiness.
+export function verifiedOwnedLegacyLedgerRevision(owner: string, billId: string): string | undefined {
+  const key = ownedDeleteKey(owner, billId);
+  const status = useBillStore.getState().cloudSaves[key]?.status;
+  if (!legacyCasEnabled || useAuthStore.getState().user?.id !== owner ||
+      ownedDeleteBlocked(key) || legacyWorkspace.hasRecovery(billId) ||
+      status === 'queued' || status === 'saving') return undefined;
+  return persistedBillFingerprints.get(key);
+}
 const lastSyncedGroupsByUser = new Map<string, string>();
 const GROUPS_FETCH_COOLDOWN_MS = 30 * 1000;
 const FETCH_BILLS_COOLDOWN_MS = 30 * 1000;
@@ -1303,13 +1313,13 @@ export const useBillStore = create<BillState>()(
           revision, valid,
           notify: result => {
             if (!valid()) return;
-            if ((get().cloudSaves[key]?.requestId || 0) <= requestId) {
-              set(state => ({ cloudSaves: { ...state.cloudSaves, [key]: { ...identity, requestId, ...result } } }));
-            }
             if (result.status === 'saved') {
               billAcknowledgementRevision++;
               persistedBillFingerprints.set(key, revision);
               if (dirtyBills.has(key) && billSaveRevision(dirtyBills.get(key)!) === revision) dirtyBills.delete(key);
+            }
+            if ((get().cloudSaves[key]?.requestId || 0) <= requestId) {
+              set(state => ({ cloudSaves: { ...state.cloudSaves, [key]: { ...identity, requestId, ...result } } }));
             }
             const active = get().currentBill;
             if (active?.id === cleanBill.id && billSaveRevision(active) === revision) {
