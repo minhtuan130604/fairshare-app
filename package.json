@@ -33,6 +33,7 @@
     "autoprefixer": "^10.6.1",
     "happy-dom": "^21.0.4",
     "oxlint": "^1.81.0",
+    "playwright": "1.52.0",
     "postcss": "^8.5.30",
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.2",

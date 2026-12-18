@@ -779,6 +779,16 @@ describe('P3.0B.1-A profile read reliability', () => {
   });
 });
 
+it('treats a missing profile row as an empty groups profile during group hydration', async () => {
+  cloud.profile.mockResolvedValue({ data: null, error: null });
+
+  await useBillStore.getState().fetchUserGroups();
+
+  expect(useBillStore.getState().savedGroups).toEqual([]);
+  expect(useBillStore.getState().syncError).toBeNull();
+  expect(console.error).not.toHaveBeenCalled();
+});
+
 it('load timeout returns without changing the active bill', async () => {
   const a = bill(); cloud.profile.mockReturnValue(deferred<CloudReply>().promise);
   const loading = useBillStore.getState().loadBillFromHistory('unresolved-load');

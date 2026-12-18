@@ -45,3 +45,18 @@ The local app started successfully with Vite mode `financial-staging`, bound to 
 Backend source inventory, recovered CAS source and guarded local replay scope are complete. The recovered database replay and catalog contract checks, including the platform restore, application baseline, CAS definitions, owners, RLS, keys, triggers and RPC ACLs, passed as recorded above. Six Edge Function source entrypoints are present in the repository and listed in `../inventory.md`: `ocr-receipt`, `payment-qr`, `public-payment-qr`, `admin-translate-notification`, `fairshare-private-avatar` and `fairshare-private-qr`. Source presence does not establish hosted deployment state.
 
 R4.5 remains closed with mandatory pre-production release gates open: financial presentation assertion, recovered CAS concurrency, hosted RPC/RLS/HTTP behavior and Edge runtime behavior. None is marked PASS. The R4.4 runtime harness remains incomplete and is not extended by this closeout.
+
+## R7.2 final Edge gate closure (2026-12-18)
+
+The flags-off staging release gate was evaluated from the existing acceptance evidence. The target remained `cjdxcsmhswjywlxgzcwv`, with Legacy CAS enabled and all five Financial V2 flags disabled. Previously passing evidence was preserved and the integration and browser phases were not rerun.
+
+- **PASS** — private avatar and private QR owner-read and non-owner-denial behavior. The Edge runtime fixture covered exact owner storage paths and signed reads.
+- **PASS** — OCR authentication and invalid-image validation. The unauthenticated request returned 401 and the authenticated invalid request returned 400 without a provider call.
+- **PASS** — Admin Translation authorization and validation boundary. The non-admin request returned the expected denial or validation response without provider or quota reservation.
+- **PENDING** — provider-backed OCR recognition and Admin Translation happy paths. The current targeted probes deliberately used authentication, validation and authorization-boundary inputs that do not call paid providers. They require a separate approved provider-enabled acceptance.
+- **PASS** — deployment project and secret guards, function deployment verification, and the hosted browser acceptance recorded by invocation `fairshare-r72-run-7gEnZ5`. The associated browser record `fairshare-r72-browser-XwVXAy` contains 8/8 PASS cases, 40/40 navigation transitions, distinct identities, zero console/page errors, zero network failures and zero HTTP errors.
+- **PASS** — synthetic account cleanup for the passing invocation. The runner recorded both account deletions as PASS.
+- **NOT APPLICABLE for this flags-off release** — Financial V2 payment QR and public payment QR happy paths. The edge script intentionally returns BLOCKED when a valid V2 payment grant fixture would require enabling the disabled V2 flags. Invalid authorization and revoked-token denial probes were exercised. The happy paths remain a V2 rollout gate.
+- **PENDING** — cleanup from the older invocation `fairshare-r72-run-8I1wCw`. Its runner record contains only phase summaries and no synthetic user IDs, bill ID, storage object paths, or ownership proof. No hosted lookup or deletion was attempted. Exact identifiers and an ownership-verifiable artifact record are required before targeted cleanup.
+
+The release-relevant targeted acceptance is therefore closed for the flags-off surface except for the historical cleanup record above. No code, RLS, policy, schema, deployment, feature flag or release requirement was changed. A future V2 rollout must separately provide an approved isolated staging configuration and run the payment QR happy-path acceptance with V2 enabled under explicit approval.

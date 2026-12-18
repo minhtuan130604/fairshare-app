@@ -701,7 +701,7 @@ export const useBillStore = create<BillState>()(
             .from('profiles')
             .select('member_groups')
             .eq('id', user.id)
-            .single());
+            .maybeSingle());
           if (!valid()) return;
           if (error) throw error;
           const rawCloudGroups = Array.isArray(data?.member_groups)
@@ -1440,7 +1440,7 @@ export const useBillStore = create<BillState>()(
         if (user && supabase) {
           try {
             const billToSync: BillSession | null = targetBillToSave;
-            if (billToSync && !Boolean((billToSync as any).isSharedBill)) {
+            if (billToSync && !(billToSync as any).isSharedBill) {
               void get().saveBillToCloud(billToSync);
             }
           } catch (err) {
