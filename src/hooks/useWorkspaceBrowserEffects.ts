@@ -24,12 +24,13 @@ export function useDesktopWorkspace() {
   return useSyncExternalStore(subscribeWorkspaceSize, isDesktopWorkspace, () => false);
 }
 
-export function useWorkspaceBrowserEffects({ theme, activePage, userId, importBillFromURL, loadBillFromHistory }: {
+export function useWorkspaceBrowserEffects({ theme, activePage, userId, workspaceReady, importBillFromURL, loadBillFromHistory }: {
   theme: string;
   activePage: ActivePage;
   userId: string | undefined;
+  workspaceReady: boolean;
   importBillFromURL: (encodedData: string) => boolean;
-  loadBillFromHistory: (billId: string) => void | Promise<void>;
+  loadBillFromHistory: (billId: string) => void | boolean | Promise<void | boolean>;
 }) {
   const previousActivePageRef = useRef<ActivePage>(activePage);
   useEffect(() => {
@@ -56,6 +57,7 @@ export function useWorkspaceBrowserEffects({ theme, activePage, userId, importBi
   }, [activePage]);
 
   useEffect(() => {
+    if (!workspaceReady) return;
     const searchParams = new URLSearchParams(window.location.search);
     const billData = searchParams.get('bill');
     const shareId = searchParams.get('share');
@@ -68,9 +70,9 @@ export function useWorkspaceBrowserEffects({ theme, activePage, userId, importBi
     // Link dạng ?bill=<id> hoặc ?share=<bill_shares.id> phải được tải từ cloud.
     const cloudId = shareId || billData;
     if (cloudId && userId) {
-      void Promise.resolve(loadBillFromHistory(cloudId)).then(() => {
-        window.history.replaceState(window.history.state, '', window.location.pathname);
+      void Promise.resolve(loadBillFromHistory(cloudId)).then(result => {
+        if (result !== false) window.history.replaceState(window.history.state, '', window.location.pathname);
       });
     }
-  }, [importBillFromURL, loadBillFromHistory, userId]);
+  }, [importBillFromURL, loadBillFromHistory, userId, workspaceReady]);
 }

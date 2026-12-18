@@ -892,7 +892,7 @@ export const useBillStore = create<BillState>()(
                 currentBill: state.currentBill?.isSharedBill && (state.currentBill.id === billId || state.currentBill.shareId === billId || state.currentBill.id === bill?.id) ? null : state.currentBill,
                 syncError: 'Shared bill unavailable.',
               })));
-              return;
+              return false;
             }
             if (!received || typeof received.id !== 'string' || !received.bill ||
                 typeof received.bill.user_id !== 'string' || received.bill.user_id === user.id ||
@@ -950,8 +950,10 @@ export const useBillStore = create<BillState>()(
               ? [{ ...loadedBill, sharedBy: state.sharedBills.find(b => b.id === loadedBill.id)?.sharedBy }, ...state.sharedBills.filter(b => b.id !== loadedBill.id)]
               : state.sharedBills,
           })));
+          return true;
         } catch (error) {
           if (valid()) set({ syncError: error instanceof Error ? error.message : 'Bill load failed' });
+          return false;
         }
       },
 

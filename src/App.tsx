@@ -113,7 +113,7 @@ function AppContent() {
   useOwnedBillRealtime(currentBill, userId);
   const { isAdminAccount, adminUserId, adminEpoch, bootstrapError, retryBootstrap } = useWorkspaceBootstrap(userId, identityEpoch, initializeNewBill);
 
-  useWorkspaceBrowserEffects({ theme, activePage, userId, importBillFromURL, loadBillFromHistory });
+  useWorkspaceBrowserEffects({ theme, activePage, userId, workspaceReady: Boolean(user && !isTransitioning && persistenceHydration === 'ready' && !bootstrapError && isAdminAccount === false && adminUserId === userId && adminEpoch === identityEpoch), importBillFromURL, loadBillFromHistory });
 
   const finishPasswordReset = () => {
     window.history.replaceState({}, '', window.location.pathname);

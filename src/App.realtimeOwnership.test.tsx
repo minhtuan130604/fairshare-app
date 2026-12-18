@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { baselineBill } from './test/fixtures/financialBaseline';
+import { calculateMemberBreakdowns, calculateSettlements } from './utils/calculations';
+import { settledSettlementKeys, settlementKey } from './utils/settlementKeys';
 
 const realtime = vi.hoisted(() => {
   const channels: any[] = [];
@@ -111,6 +113,18 @@ function handlerFor(billId: string) {
 function setSession(bill: ReturnType<typeof baselineBill>) {
   useAuthStore.setState({ user: owner as never, isTransitioning: false });
   applyRemoteBillUpdate(() => ({ currentBill: bill, history: [bill], sharedBills: [] }));
+}
+
+// Keep the same authenticated session and actual React mount for both
+// payment-state and version-boundary tests.
+async function mountBillApp(bill: ReturnType<typeof baselineBill>) {
+  setSession(bill);
+  const mountedHost = document.createElement('div');
+  host = mountedHost;
+  document.body.append(mountedHost);
+  root = createRoot(mountedHost);
+  await act(async () => { root!.render(<App />); });
+  return mountedHost;
 }
 
 function billUpdateRow(
@@ -354,15 +368,32 @@ describe('P3.0C-A.1 realtime ownership', () => {
       }),
     ]);
   });
+
+  it('propagates confirmed payment state into the active aggregate and history snapshots', async () => {
+    const bill = baselineBill({ id: 'confirmed-aggregate', user_id: owner.id, settled_transfers: [], transfer_confirmations: {} });
+    await mountBillApp(bill);
+    const callback = handlerFor(bill.id);
+    expect(callback).toBeTypeOf('function');
+    const key = 'b>a:60000';
+    const transferConfirmations = { [key]: { payerConfirmed: true, receiverConfirmed: true } };
+    const settledTransfers = [key];
+
+    await act(async () => callback!({ new: billUpdateRow(bill, transferConfirmations, settledTransfers) }));
+
+    expect(useBillStore.getState().currentBill).toMatchObject({ transfer_confirmations: transferConfirmations, settled_transfers: settledTransfers });
+    expect(useBillStore.getState().history[0]).toMatchObject({ transfer_confirmations: transferConfirmations, settled_transfers: settledTransfers });
+    const transfers = calculateSettlements(calculateMemberBreakdowns(useBillStore.getState().currentBill!));
+    const confirmedKeys = settledSettlementKeys(transfers, useBillStore.getState().currentBill!.settled_transfers ?? []);
+    expect(transfers.filter(transfer => !confirmedKeys.has(settlementKey(transfer)))).toHaveLength(0);
+    expect(Object.values(useBillStore.getState().currentBill!.transfer_confirmations ?? {})[0]).toEqual({ payerConfirmed: true, receiverConfirmed: true });
+  });
 });
 
  it('ignores legacy payment handshakes for a versioned active bill and renders only the financial preview', async () => {
    const bill = { ...baselineBill({ id: 'versioned-active', user_id: owner.id }), calculationVersion: 'fairshare-financial-v2.0.0', taxBase: 'SUBTOTAL' as const };
-   setSession(bill);
-   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-   await act(async () => { root!.render(<App />); });
-   await act(async () => [...host!.querySelectorAll('button')].find(button => button.textContent === 'test workspace')!.click());
-   expect(host.querySelector('[data-financial-preview="v2"]')).not.toBeNull();
+   const mountedHost = await mountBillApp(bill);
+   await act(async () => [...mountedHost.querySelectorAll('button')].find(button => button.textContent === 'test workspace')!.click());
+   expect(mountedHost.querySelector('[data-financial-preview="v2"]')).not.toBeNull();
    const callback = handlerFor(bill.id);
    expect(callback).toBeTypeOf('function');
    await act(async () => callback!({ new: billUpdateRow(bill, { stale: { payerConfirmed: true, receiverConfirmed: true } }, ['stale']) }));
@@ -371,9 +402,7 @@ describe('P3.0C-A.1 realtime ownership', () => {
 
  it('does not apply a versioned remote handshake to a legacy active snapshot', async () => {
    const bill = baselineBill({ id: 'version-boundary', user_id: owner.id });
-   setSession(bill);
-   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-   await act(async () => { root!.render(<App />); });
+   await mountBillApp(bill);
    const callback = handlerFor(bill.id);
    expect(callback).toBeTypeOf('function');
    const remote = { ...bill, calculationVersion: 'future' };

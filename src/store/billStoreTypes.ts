@@ -81,7 +81,7 @@ export interface BillState {
   assignAllMembersToItem: (itemId: string) => void;
   deleteSharedBill: (shareId: string) => Promise<boolean>;
   saveBillToHistory: () => Promise<BillSaveResult>;
-  loadBillFromHistory: (billId: string) => void | Promise<void>;
+  loadBillFromHistory: (billId: string) => void | boolean | Promise<void | boolean>;
   deleteBillFromHistory: (billId: string) => Promise<boolean>;
   fetchUserBills: (force?: boolean) => Promise<boolean>;
   saveBillToCloud: (bill?: BillSession, retryLegacy?: boolean) => Promise<BillSaveResult>;

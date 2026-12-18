@@ -5,6 +5,8 @@ import type { BillSession } from '../../types/bill';
 import { baselineBill, baselineExpense, baselineItem } from '../../test/fixtures/financialBaseline';
 import { formatCurrency } from '../../utils/formatters';
 import { financialSaveRevision } from '../../utils/billFinancialLifecycle';
+import { calculateMemberBreakdowns, calculateSettlements } from '../../utils/calculations';
+import { settledSettlementKeys, settlementKey, unresolvedSettlementKeys } from '../../utils/settlementKeys';
 
 const state = vi.hoisted(() => ({ currentBill: null as BillSession | null, revision: undefined as string | undefined,
   user: null as { id: string } | null, cloud: false }));
@@ -52,6 +54,21 @@ describe('D3.2A rendered financial consumers (no effects or payment interactions
     expect(text('receipt')).toContain(formatCurrency(120000, 'VND'));
     expect(text('settlement')).not.toContain(formatCurrency(60000, 'VND'));
   });
+
+  it('confirmed legacy transfers clear aggregate outstanding and report fully paid status', () => {
+    const bill = baselineBill();
+    const breakdowns = calculateMemberBreakdowns(bill);
+    const settlements = calculateSettlements(breakdowns);
+    expect(settlements).toHaveLength(1);
+    const transferKey = settlementKey(settlements[0]);
+    const confirmedBill = { ...bill, settled_transfers: [transferKey] };
+    const settled = settledSettlementKeys(settlements, confirmedBill.settled_transfers ?? []);
+    const unresolved = unresolvedSettlementKeys(settlements, confirmedBill.settled_transfers ?? []);
+    expect(settled.has(settlementKey(settlements[0]))).toBe(true);
+    expect(unresolved.size).toBe(0);
+    expect(settlements.filter(transfer => !settled.has(settlementKey(transfer))).reduce((sum, transfer) => sum + transfer.amount, 0)).toBe(0);
+  });
+
 });
 
 
