@@ -8,7 +8,9 @@ export function createBillSummary(bill: BillSession) {
   const clean = stripBase64Images(bill);
   const mode = clean.mode || (clean.expenses?.length ? 'TIMELINE' : 'SINGLE');
   const total = calculateBillTotals(clean).total;
-  const members = mode === 'TIMELINE' ? clean.timelineMembers || clean.members || [] : clean.members || [];
+  const members = mode === 'TIMELINE'
+    ? (clean.timelineMembers?.length ? clean.timelineMembers : clean.members || [])
+    : clean.members || [];
   return {
     title: clean.title || 'Hóa đơn',
     currency: clean.currency || 'VND',

@@ -155,9 +155,10 @@ describe('D3.2A actual store actions with isolated in-memory cloud boundary', ()
     expect((await share()).summary.total).toBeCloseTo(expected, 8);
   });
 
-  it('empty timelineMembers array hides root members from summary count', async () => {
+  it('TIMELINE summary falls back to root members when timelineMembers is empty', async () => {
     setBill({ mode: 'TIMELINE', timelineMembers: [], expenses: [baselineExpense()] });
-    expect((await save()).summary.memberCount).toBe(0);
+    useBillStore.setState({ currentBill: { ...useBillStore.getState().currentBill!, members: [baselineBill().members[0], { ...baselineBill().members[0], id: 'second-member' }] } });
+    expect((await save()).summary.memberCount).toBe(2);
   });
 
   it('local history retains raw inputs and recomputes subtotal-only VAT after reload', async () => {

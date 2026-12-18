@@ -129,7 +129,7 @@ export function attachRpcDiagnostics(page, tag, log) {
   };
 }
 
-async function openContext(browser, origin, account, logDir, tag, action, log) {
+export async function openContext(browser, origin, account, logDir, tag, action, log) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'vi-VN', serviceWorkers: 'block' });
   let blocked = false;
   await context.route('**/*', route => {
@@ -226,7 +226,7 @@ async function assertBillUi(page, title, names) {
     vndAmount(await summary.locator('strong').innerText()) === SHARE, 'UI owner net balance mismatch');
 }
 
-async function assertTransferUi(page, names, refresh = false) {
+export async function assertTransferUi(page, names, refresh = false) {
   // Authenticated SINGLE uses SecureDebtSettlementPanel, not the offline
   // .settlement-neo-transfer cards. Verify the actual server ledger rendering.
   const settlement = page.locator('.single-bill-settlement');
@@ -242,6 +242,14 @@ async function assertTransferUi(page, names, refresh = false) {
     vndAmount(await expectedAmount.innerText()) === SHARE, 'UI transfer direction/amount mismatch');
   requireGate(await settlement.getByRole('alert').count() === 0, 'Payment ledger UI error');
 
+}
+
+export async function assertLedgerTransfer(locator, { amount, from, to, transferSelector = '.settlement-neo-transfer' }) {
+  const transfers = locator.locator(transferSelector);
+  requireGate(await transfers.count() === 1, 'UI transfer count mismatch');
+  const text = await transfers.first().innerText();
+  requireGate(text.includes(from) && text.includes(to), 'UI transfer member identity mismatch');
+  requireGate(vndAmount(text.match(/(?:₫|VND|VNĐ)?\s*[0-9][0-9.,\s\u00a0\u202f]*\s*(?:₫|VND|VNĐ)/i)?.[0] || '') === amount, 'UI transfer amount mismatch');
 }
 
 async function createBillViaUi(page, title, guest, names, capture, log, persistedReadback) {
@@ -290,7 +298,7 @@ async function createBillViaUi(page, title, guest, names, capture, log, persiste
   });
 }
 
-async function listOwned(client, owner) {
+export async function listOwned(client, owner) {
   const result = await client.from('bills').select('id,user_id,title,data,summary,legacy_save_revision_token').eq('user_id', owner);
   requireGate(!result.error && Array.isArray(result.data), 'Cannot read invocation-owned bills');
   return result.data;
@@ -309,7 +317,7 @@ async function waitForCloud(client, owner, title, names) {
   }
   throw new GateError('Cloud did not persist the complete expected bill within timeout');
 }
-async function cleanupFixture(admin, client, account, log) {
+export async function cleanupFixture(admin, client, account, log) {
   // Account was freshly created by this invocation and preflight proved zero bills.
   // After contexts are closed, delete only explicit IDs with owner and revision proof.
   let billsClean = false;
