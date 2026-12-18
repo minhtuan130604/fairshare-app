@@ -21,6 +21,8 @@ import { SingleBillPresentation } from './SingleBillPresentation';
 import { ItemList } from '../items/ItemList';
 import { resolvePreviewViewer } from './previewState';
 import { SINGLE_BILL_COPY } from './singleBillCopy';
+import { supabase } from '../../lib/supabase';
+import { paymentV2Preview } from '../../lib/paymentReviewV2';
 
 interface SingleBillWorkspaceProps {
   onScan: () => void;
@@ -133,9 +135,11 @@ export function SingleBillWorkspace({
             workspaceMembers={displayMembers}
           />
         }
-        renderSettlement={summary => (
+        ledgerAccountId={supabase && !paymentV2Preview ? user?.id ?? null : null}
+        renderSettlement={(summary, onLedgerSnapshot) => (
           <DebtSettlementFlow
             workspaceSummary={summary}
+            onLedgerSnapshot={onLedgerSnapshot}
             onNavigate={page => {
               if (page === 'profile') onProfile();
             }}

@@ -37,7 +37,7 @@ import { supabase } from '../../lib/supabase';
 import { captureIdentitySession, getAccountIdentities } from '../../lib/accountIdentity';
 import { isBillReadOnly, type Member } from '../../types/bill';
 import { isValidUUID } from '../../utils/isValidUUID';
-import { getPreviewPaymentState, resolvePreviewViewer } from '../singleBill/previewState';
+import { getPreviewPaymentState, resolvePreviewViewer, type LegacyLedgerListener } from '../singleBill/previewState';
  import { settledSettlementKeys, settlementKey, unresolvedSettlementKeys } from '../../utils/settlementKeys';
 import { MissingPaymentInfoDialog, SettlementQrDialog, type ActiveQrData, type MissingInfoData } from './SettlementPaymentDialogs';
 import './DebtSettlementFlow.css';
@@ -46,6 +46,7 @@ import './DebtSettlementFlow.css';
 interface DebtSettlementFlowProps {
   onNavigate?: (page: string) => void;
   workspaceSummary?: ReactNode;
+  onLedgerSnapshot?: LegacyLedgerListener;
   showEmptyTimelineCard?: boolean;
 }
 
@@ -78,7 +79,7 @@ export function DebtSettlementFlow(props: DebtSettlementFlowProps = {}) {
   return <LegacyDebtSettlementFlow {...props} />;
 }
 
-function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimelineCard = false }: DebtSettlementFlowProps) {
+function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, onLedgerSnapshot, showEmptyTimelineCard = false }: DebtSettlementFlowProps) {
   const workspaceMode = workspaceSummary != null;
   const store = useBillStore() as any;
   const { currentBill } = store;
@@ -591,7 +592,8 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, showEmptyTimel
               profileLookup={profileLookup}
               saveVersion={save?.status === 'saved' ? save.requestId : undefined}
               saving={['queued', 'saving'].includes(save?.status)}
-              freshOnMount={waitForOwnedCasSave}
+              freshOnMount={waitForOwnedCasSave || !!onLedgerSnapshot}
+              onLedgerSnapshot={onLedgerSnapshot}
             />
           ) : (
             <section className="card p-4 space-y-2" role="status">

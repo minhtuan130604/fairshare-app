@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Check, CheckCheck, RefreshCw, ShieldCheck } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { paymentV2Preview, paymentV2Actions, paymentViewKey, paymentSnapshotMatches, paymentActionV2 } from '../../lib/paymentReviewV2';
 import { SecurePaymentDetails } from './SecurePaymentDetails';
 import { bounded, PERSISTENCE_TIMEOUT_MS } from '../../store/saveQueue';
 import { useAuthStore } from '../../store/useAuthStore';
+import { legacyLedgerScope, type LegacyLedgerListener } from '../singleBill/previewState';
 import { formatCurrency } from '../../utils/formatters';
 import type { BillSession } from '../../types/bill';
 import {
@@ -28,6 +29,7 @@ type Props = {
   saveVersion?: number;
   saving?: boolean;
   freshOnMount?: boolean;
+  onLedgerSnapshot?: LegacyLedgerListener;
 };
 
 const copy = {
@@ -168,11 +170,21 @@ export function SecureDebtSettlementPanel(props: Props) {
     {...props} viewerUserId={viewerUserId} epoch={epoch} />;
 }
 
-function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, saveVersion, saving = false, freshOnMount = false }: Props & {
+function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, saveVersion, saving = false, freshOnMount = false, onLedgerSnapshot }: Props & {
   viewerUserId: string | null; epoch: number;
 }) {
   const tr = copy[locale] ?? copy.vi;
   const [rows, setRows] = useState<SecureTransfer[] | null>(null);
+  // Only publish rows fetched for this exact authenticated financial document.
+  // A new scope token also prevents an edit-then-revert from reviving old rows.
+  const scope = onLedgerSnapshot && !paymentV2Preview
+    ? legacyLedgerScope(bill, viewerUserId, epoch, paymentViewKey(bill)) : null;
+  const scopeKey = JSON.stringify([scope, saveVersion, saving]);
+  const scopeRef = useRef({ key: scopeKey });
+  useLayoutEffect(() => {
+    scopeRef.current = { key: scopeKey };
+  }, [scopeKey]);
+  const [readScope, setReadScope] = useState<typeof scopeRef.current | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
@@ -207,12 +219,13 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
     if (!force && Date.now() - lastFetch.current < 650) return;
     lastFetch.current = Date.now();
     const id = ++generation.current;
+    const requestScope = scopeRef.current;
     const valid = () => owns() && id === generation.current;
     setLoading(true);
     setError('');
     try {
       const result = await readSecureLedger(bill.id, viewerUserId);
-      if (valid()) setRows(result);
+      if (valid()) { setRows(result); setReadScope(requestScope); }
     } catch (err) {
       if (valid()) {
         setRows(null);
@@ -347,6 +360,13 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
       actionLock.current = false;
     }
   }
+
+  useLayoutEffect(() => {
+    if (!onLedgerSnapshot) return;
+    onLedgerSnapshot(scope && rows && readScope === scopeRef.current && !loading && !error && !saving && !acting && owns()
+      ? { scope, rows } : null);
+    return () => onLedgerSnapshot(null);
+  }, [onLedgerSnapshot, scope, scopeKey, rows, readScope, loading, error, saving, acting, owns]);
 
   const confirmedCount = rows?.filter(row => row.status === 'confirmed').length ?? 0;
   const receiverTransfersConfirmed = !loading && !error && rows !== null && rows.length > 0 &&

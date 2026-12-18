@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { vndAmount, assertPersistedBill, assertCleanupRows, uiStep, stagingRpcName, rpcErrorCode, attachRpcDiagnostics, p122Mode, establishFriendship, verifyFriendPickerContract, assertReportedTransferUi, assertConfirmedTransferUi, syntheticUsername, assertSharingLedger, assertRevokedShareAccess, selectShareFriend, openReceivedBill } from './p122-single-ui.mjs';
+import { vndAmount, assertPersistedBill, assertCleanupRows, uiStep, stagingRpcName, rpcErrorCode, attachRpcDiagnostics, p122Mode, establishFriendship, verifyFriendPickerContract, assertReportedTransferUi, assertConfirmedTransferUi, syntheticUsername, assertSharingLedger, assertRevokedShareAccess, selectShareFriend, openReceivedBill, matchesShareResponse, verifyShareResponse, assertConfirmedAggregateUi } from './p122-single-ui.mjs';
 
 const owner = 'owner';
 const title = 'P122 unique';
@@ -49,6 +49,7 @@ test('cleanup accepts only invocation-owned rows with exact IDs and CAS revision
 test('dedicated sharing mode preserves the P12.2-01 run entrypoint', () => {
   assert.equal(p122Mode(['--run']), 'single');
   assert.equal(p122Mode(['--sharing']), 'sharing');
+  assert.equal(p122Mode(['--sharing-deep-link']), 'sharing-deep-link');
   assert.equal(p122Mode(['--preflight']), 'preflight');
   assert.throws(() => p122Mode(['--other']));
 });
@@ -310,4 +311,46 @@ test('received History flow waits for exact read-only document, not the initial 
   await assert.rejects(openReceivedBill(page, title), /one exact/);
   duplicate = false; amount = '99.000 ₫';
   await assert.rejects(openReceivedBill(page, title), /total mismatch/);
+});
+
+test('deep-link waits only for the exact staging share RPC and validates owner identity', () => {
+  const identity = { shareId: 'share', billId: 'bill', ownerId: 'owner', revoked: false };
+  const makeResponse = (id, method = 'POST', origin = 'https://cjdxcsmhswjywlxgzcwv.supabase.co') => ({
+    url: () => origin + '/rest/v1/rpc/fairshare_get_shared_bill',
+    request: () => ({ method: () => method, postDataJSON: () => ({ p_bill_id: id }) }),
+  });
+  assert.equal(matchesShareResponse(makeResponse('share'), 'share', 'bill'), true);
+  assert.equal(matchesShareResponse(makeResponse('bill'), 'share', 'bill'), true);
+  assert.equal(matchesShareResponse(makeResponse('different'), 'share', 'bill'), false);
+  assert.equal(matchesShareResponse(makeResponse('share', 'GET'), 'share', 'bill'), false);
+  assert.equal(matchesShareResponse(makeResponse('share', 'POST', 'https://wrong.supabase.co'), 'share', 'bill'), false);
+  const matching = { id: 'share', bill: { id: 'bill', user_id: 'owner' } };
+  assert.doesNotThrow(() => verifyShareResponse(matching, identity));
+  assert.throws(() => verifyShareResponse({ ...matching, bill: { id: 'bill', user_id: 'other' } }, identity));
+  assert.throws(() => verifyShareResponse({ ...matching, id: 'other' }, identity));
+  assert.throws(() => verifyShareResponse(null, identity));
+  assert.doesNotThrow(() => verifyShareResponse(null, { ...identity, revoked: true }));
+  assert.throws(() => verifyShareResponse(matching, { ...identity, revoked: true }));
+});
+
+test('confirmed aggregate gate rejects positive outstanding, nonneutral direction, or other currency', async () => {
+  let direction = 'neutral';
+  let amount = '0 ₫';
+  let ledgerState = 'verified';
+  const page = { locator: selector => {
+    assert.equal(selector, '.single-bill-settlement-total');
+    return { getAttribute: async name => name === 'data-direction' ? direction : ledgerState, locator: tag => {
+      assert.equal(tag, 'strong');
+      return { innerText: async () => amount };
+    } };
+  } };
+  await assertConfirmedAggregateUi(page);
+  ledgerState = 'estimated';
+  await assert.rejects(assertConfirmedAggregateUi(page));
+  ledgerState = 'verified'; amount = '50.000 ₫';
+  await assert.rejects(assertConfirmedAggregateUi(page), /50000/);
+  amount = '0 ₽';
+  await assert.rejects(assertConfirmedAggregateUi(page));
+  amount = '0 ₫'; direction = 'receive';
+  await assert.rejects(assertConfirmedAggregateUi(page));
 });

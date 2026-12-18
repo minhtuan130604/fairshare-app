@@ -17,6 +17,7 @@ vi.mock('framer-motion', async () => {
   return { motion: { article: element('article'), div: element('div') }, AnimatePresence: ({ children }: { children: import('react').ReactNode }) => children, useReducedMotion: () => true };
 });
 vi.mock('./lib/supabase', () => ({ supabase: {
+  auth: { onAuthStateChange: vi.fn(() => ({ data: { subscription: { unsubscribe: vi.fn() } } })) },
   from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }) }),
   channel: () => { const channel = { on: () => channel, subscribe: () => channel }; return channel; },
   removeChannel: vi.fn(),

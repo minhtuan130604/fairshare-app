@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BillSession, Member } from '../../types/bill';
-import { getPreviewPaymentState, isPreviewReady, previewTransferKey, resolvePreviewViewer, shouldRenderNeoSingleBill } from './previewState';
+import { getPreviewPaymentState, isPreviewReady, legacyLedgerScope, remainingPreviewTransfers, previewTransferKey, resolvePreviewViewer, shouldRenderNeoSingleBill } from './previewState';
 import { settlementKey } from '../../utils/settlementKeys';
 
 const members: Member[] = [
@@ -50,5 +50,47 @@ describe('Single Bill preview safety', () => {
     for (const assignedMemberIds of [[], ['missing'], ['a','a']]) {
       expect(isPreviewReady({ ...bill, items: [{ ...bill.items[0], assignedMemberIds }] })).toBe(false);
     }
+  });
+});
+
+describe('authoritative SINGLE payment summary', () => {
+  const account = 'account-a';
+  const scope = legacyLedgerScope(bill, account, 1, 'document');
+  if (!scope) throw new Error('Missing fixture ledger scope');
+  const row = { ...transfer, key: 'server-key', status: 'confirmed' as const,
+    payerUserId: 'account-b', receiverUserId: account, canReport: false, canConfirm: true };
+  const expected = (rows: typeof row[]) => remainingPreviewTransfers(bill, [transfer], account, scope, { scope, rows });
+
+  it('only removes an exactly matched confirmed transfer', () => {
+    expect(expected([row])).toEqual({ remaining: [], verified: true });
+    for (const rows of [[], [row, row], [{ ...row, amount: 50.01 }], [{ ...row, fromMemberId: 'other' }]]) {
+      expect(expected(rows)).toEqual({ remaining: [transfer], verified: false });
+    }
+  });
+
+  it('keeps partially confirmed and locked transfers outstanding', () => {
+    const other = { ...transfer, fromMemberId: 'c', amount: 25 };
+    const rows = [row, { ...row, ...other, status: 'legacy_locked' as const }];
+    expect(remainingPreviewTransfers(bill, [transfer, other], account, scope, { scope, rows }))
+      .toEqual({ remaining: [other], verified: true });
+  });
+
+  it('rejects stale account, session, bill, share and document scopes without trusting legacy metadata', () => {
+    const optimistic = { ...bill, transfer_confirmations: {
+      [previewTransferKey(transfer)]: { payerConfirmed: true, receiverConfirmed: true },
+    } };
+    const stale = [
+      legacyLedgerScope(bill, 'account-b', 1, 'document'),
+      legacyLedgerScope(bill, account, 2, 'document'),
+      legacyLedgerScope({ ...bill, id: 'another' }, account, 1, 'document'),
+      legacyLedgerScope({ ...bill, shareId: 'share', isSharedBill: true }, account, 1, 'document'),
+      legacyLedgerScope(bill, account, 1, 'edited'),
+    ];
+    for (const key of stale) {
+      expect(remainingPreviewTransfers(optimistic, [transfer], account, key, { scope, rows: [row] }))
+        .toEqual({ remaining: [transfer], verified: false });
+    }
+    expect(remainingPreviewTransfers(optimistic, [transfer], account, scope, null).remaining).toEqual([transfer]);
+    expect(remainingPreviewTransfers(optimistic, [transfer], null, null, null).remaining).toEqual([]);
   });
 });

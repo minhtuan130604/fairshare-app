@@ -11,6 +11,7 @@ const { readSecureLedger, writeSecurePayment, invalidateSecureLedger, authState,
   transport: { channel: vi.fn(), removeChannel: vi.fn(), callbacks: [] as Array<(event: { payload: { billId: string } }) => void>, send: vi.fn() },
 }));
 vi.mock('../../lib/securePayments', () => ({
+  PAYMENT_LEDGER_TIMEOUT: new Error('Payment ledger request timed out'),
   readSecureLedger, writeSecurePayment, invalidateSecureLedger,
   getPaymentSessionEpoch: () => 0, subscribePaymentSession: () => () => {},
 }));
@@ -23,7 +24,13 @@ vi.mock('../../store/useAuthStore', () => ({
 vi.mock('../../lib/supabase', () => ({ supabase: transport }));
 vi.mock('./SecurePaymentDetails', () => ({ SecurePaymentDetails: () => null }));
 
+vi.mock('../ui/Avatar', () => ({ Avatar: () => null }));
+vi.mock('../bill/CategoryPickerSheet', () => ({ CategoryPickerTrigger: () => null }));
+
 import { SecureDebtSettlementPanel } from './SecureDebtSettlementPanel';
+import { SingleBillPresentation } from '../singleBill/SingleBillPresentation';
+import { SINGLE_BILL_COPY } from '../singleBill/singleBillCopy';
+import type { PaymentStatus } from '../../lib/securePayments';
 
 const bill = (id: string): BillSession => ({
   id, title: 'Dinner', date: '2026-01-01', currency: 'VND', members: [
@@ -138,6 +145,70 @@ describe('SecureDebtSettlementPanel lifecycle', () => {
     expect(text()).not.toContain('The response is taking longer than expected');
     expect(text()).toContain('Your transfers are confirmed!');
     expect(transport.send).toHaveBeenCalledTimes(1);
+  });
+
+  // The actual SINGLE presentation consumes the same rows as the secure panel.
+  const aggregateBill = (): BillSession => ({
+    ...bill('aggregate'), mode: 'SINGLE', splitMode: 'ITEMIZED', user_id: 'account-a',
+    paidByMemberId: 'receiver',
+    members: [{ id: 'payer', name: 'Payer', avatarColor: '#111', userId: 'account-b' },
+      { id: 'receiver', name: 'Receiver', avatarColor: '#222', userId: 'account-a' }],
+    items: [{ id: 'item', name: 'Dinner', price: 100000, quantity: 1, assignedMemberIds: ['payer', 'receiver'] }],
+  });
+  const aggregateRow = (status: PaymentStatus) => ({
+    ...transfer(), amount: 50000, status, payerUserId: 'account-b', receiverUserId: 'account-a',
+    canReport: false, canConfirm: status === 'reported' || status === 'confirmed',
+  });
+  const noop = () => undefined;
+  const renderAggregate = (current: BillSession, viewerMemberId = 'receiver', amount = 50000) => root.render(
+    <SingleBillPresentation bill={current} members={current.members} breakdowns={[]}
+      transfers={[{ ...aggregateRow('pending'), amount }]} billTotal={amount * 2} subtotal={amount * 2} tax={0} tip={0}
+      viewerMemberId={viewerMemberId} readOnly={!!current.isSharedBill} labels={SINGLE_BILL_COPY.en}
+      controls={null} itemList={null} ledgerAccountId={authState.user.id}
+      renderSettlement={(summary, onLedgerSnapshot) => <>{summary}<SecureDebtSettlementPanel bill={current} locale="en" onLedgerSnapshot={onLedgerSnapshot} /></>}
+      formatMoney={value => String(value)} formatDate={value => value} onBillTitleChange={noop}
+      onTaxChange={noop} onTipChange={noop} onCategoryChange={noop} onOpenMembers={noop}
+      onOpenAddItem={noop} onScanReceipt={noop} onNewBill={noop} onShare={noop} onRoulette={noop} />,
+  );
+  function expectAggregate(amount: number, direction: string, source: string) {
+    const total = host.querySelector('.single-bill-settlement-total');
+    expect(total?.getAttribute('data-direction')).toBe(direction);
+    expect(total?.getAttribute('data-ledger-state')).toBe(source);
+    expect(total?.querySelector('strong')?.textContent).toBe(String(amount));
+    expect(host.querySelector('.single-bill-status')?.getAttribute('data-state')).toBe(amount === 0 ? 'confirmed' : 'pending');
+  }
+
+  it('updates the rendered owner balance from pending to confirmed and back after undo', async () => {
+    const current = aggregateBill();
+    readSecureLedger.mockResolvedValue([aggregateRow('pending')]);
+    await act(async () => renderAggregate(current));
+    expectAggregate(50000, 'receive', 'verified');
+    readSecureLedger.mockResolvedValue([aggregateRow('reported')]);
+    await act(async () => buttonByText('Refresh').click());
+    expectAggregate(50000, 'receive', 'verified');
+    readSecureLedger.mockResolvedValue([aggregateRow('confirmed')]);
+    await act(async () => buttonByText('Confirm received').click());
+    expectAggregate(0, 'neutral', 'verified');
+    readSecureLedger.mockResolvedValue([aggregateRow('reported')]);
+    await act(async () => buttonByText('Undo confirmation').click());
+    expectAggregate(50000, 'receive', 'verified');
+    expect(readSecureLedger).toHaveBeenCalledTimes(4);
+  });
+
+  it('renders the receiver balance from the authorized ledger without legacy metadata and rejects stale financial data', async () => {
+    authState.user = { id: 'account-b' };
+    const current = { ...aggregateBill(), isSharedBill: true, shareId: 'share' };
+    readSecureLedger.mockResolvedValue([aggregateRow('confirmed')]);
+    await act(async () => renderAggregate(current, 'payer'));
+    expectAggregate(0, 'neutral', 'verified');
+    const changed = { ...current, items: [{ ...current.items[0], price: 120000 }] };
+    await act(async () => renderAggregate(changed, 'payer', 60000));
+    expectAggregate(60000, 'pay', 'estimated');
+    await act(async () => renderAggregate(current, 'payer'));
+    expectAggregate(50000, 'pay', 'estimated');
+    readSecureLedger.mockRejectedValue(new Error('offline'));
+    await act(async () => buttonByText('Refresh').click());
+    expectAggregate(50000, 'pay', 'estimated');
   });
 
   it('ignores late mutation completion after the account changes', async () => {

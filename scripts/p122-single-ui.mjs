@@ -562,21 +562,75 @@ export async function openReceivedBill(page, title, log = () => {}) {
       'Received History total mismatch');
   });
   await uiStep(log, 'received:open-entry', () => entry.click());
-  await uiStep(log, 'received:wait-exact-readonly-bill', async () => {
-    await page.waitForFunction(expected => {
-      const field = document.querySelector('.single-bill-screen #single-bill-title');
-      const notice = document.querySelector('.single-bill-screen .single-bill-viewer-notice');
-      return Boolean(field && field.value === expected && field.disabled && field.getClientRects().length &&
-        notice && notice.getClientRects().length);
-    }, title, { timeout: TIMEOUT });
-    const workspace = page.locator('.single-bill-screen');
-    const field = workspace.locator('#single-bill-title');
-    requireGate(await field.inputValue() === title && await field.isDisabled(), 'Receiver bill identity/read-only mismatch');
-    await workspace.locator('.single-bill-viewer-notice').waitFor({ state: 'visible', timeout: TIMEOUT });
-    requireGate(vndAmount(await workspace.locator('.single-bill-total').innerText()) === TOTAL,
-      'Received bill total mismatch');
-  });
+  await uiStep(log, 'received:wait-exact-readonly-bill', () => assertReceivedDocument(page, title));
 }
+
+async function assertReceivedDocument(page, title) {
+  await page.waitForFunction(expected => {
+    const field = document.querySelector('.single-bill-screen #single-bill-title');
+    const notice = document.querySelector('.single-bill-screen .single-bill-viewer-notice');
+    return Boolean(field && field.value === expected && field.disabled && field.getClientRects().length &&
+      notice && notice.getClientRects().length);
+  }, title, { timeout: TIMEOUT });
+  const workspace = page.locator('.single-bill-screen');
+  const field = workspace.locator('#single-bill-title');
+  requireGate(await field.inputValue() === title && await field.isDisabled(), 'Receiver bill identity/read-only mismatch');
+  await workspace.locator('.single-bill-viewer-notice').waitFor({ state: 'visible', timeout: TIMEOUT });
+  requireGate(vndAmount(await workspace.locator('.single-bill-total').innerText()) === TOTAL,
+    'Received bill total mismatch');
+}
+
+export function matchesShareResponse(response, shareId, billId) {
+  if (stagingRpcName(response.url()) !== 'fairshare_get_shared_bill' || response.request().method() !== 'POST') return false;
+  try {
+    const id = response.request().postDataJSON()?.p_bill_id;
+    return id === shareId || id === billId;
+  } catch { return false; }
+}
+
+export function verifyShareResponse(body, { shareId, billId, ownerId, revoked }) {
+  if (revoked) requireGate(body === null, 'Revoked deep link returned a document');
+  else requireGate(body?.id === shareId && body.bill?.id === billId && body.bill.user_id === ownerId, 'Deep-link RPC identity mismatch');
+}
+
+export async function openReceivedDeepLink(page, origin, identity) {
+  const { shareId, billId, title, revoked } = identity;
+  const url = new URL('/', origin);
+  url.searchParams.set('share', shareId);
+  const [response, navigation] = await Promise.all([
+    page.waitForResponse(item => matchesShareResponse(item, shareId, billId), { timeout: TIMEOUT }),
+    page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: TIMEOUT }),
+  ]);
+  requireGate(navigation?.ok() && response.ok(), 'Shared deep-link HTTP request failed');
+  verifyShareResponse(await response.json(), identity);
+  if (!revoked) {
+    await assertReceivedDocument(page, title);
+    await page.waitForFunction(() => !new URLSearchParams(location.search).has('share'), undefined, { timeout: TIMEOUT });
+  } else {
+    // Let the response handler and React hydration settle before checking that
+    // the rejected link is still available for an explicit reload/retry.
+    await page.locator('.single-bill-screen').waitFor({ state: 'visible', timeout: TIMEOUT });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    requireGate(new URL(page.url()).searchParams.get('share') === shareId, 'Revoked link lost its retry parameter');
+    const field = page.locator('.single-bill-screen #single-bill-title');
+    requireGate(await field.count() === 0 || await field.inputValue() !== title, 'Revoked link rendered the shared bill');
+    requireGate(await page.locator('.single-bill-viewer-notice').count() === 0, 'Revoked link retained a shared document');
+  }
+}
+
+export async function assertConfirmedAggregateUi(page) {
+  const summary = page.locator('.single-bill-settlement-total');
+  const direction = await summary.getAttribute('data-direction');
+  const ledgerState = await summary.getAttribute('data-ledger-state');
+  const amount = vndAmount(await summary.locator('strong').innerText());
+  requireGate(direction === 'neutral' && ledgerState === 'verified' && amount === 0,
+    'Confirmed aggregate UI mismatch: ' + JSON.stringify({
+      direction: ['neutral', 'receive', 'pay'].includes(direction) ? direction : 'unknown',
+      ledgerState: ['verified', 'estimated', 'local'].includes(ledgerState) ? ledgerState : 'unknown',
+      amount,
+    }));
+}
+
 
 export async function assertOwnerShareAccess(ownerClient, receiverClient, billId, ownerId, receiverId, shareId) {
   const [direct, ownerRead, receiverRead, shared] = await Promise.all([
@@ -621,18 +675,20 @@ export async function assertRevokedShareAccess(ownerClient, receiverClient, bill
 }
 
 export function p122Mode(args) {
-  requireGate(args.length === 1 && ['--preflight', '--run', '--sharing'].includes(args[0]), 'Choose --preflight, --run or --sharing');
-  return args[0] === '--sharing' ? 'sharing' : args[0] === '--run' ? 'single' : 'preflight';
+  requireGate(args.length === 1 && ['--preflight', '--run', '--sharing', '--sharing-deep-link'].includes(args[0]), 'Choose --preflight, --run, --sharing or --sharing-deep-link');
+  return args[0] === '--sharing-deep-link' ? 'sharing-deep-link' : args[0] === '--sharing' ? 'sharing' : args[0] === '--run' ? 'single' : 'preflight';
 }
 
 async function main() {
   const mode = p122Mode(process.argv.slice(2));
-  const sharing = mode === 'sharing';
+  const deepLink = mode === 'sharing-deep-link';
+  const sharing = mode === 'sharing' || deepLink;
+  const checkpoint = deepLink ? 'final-shared-deep-link' : sharing ? 'P12.2-03' : 'P12.2-01';
   const { loadEnv } = await import('vite');
   const env = loadEnv('financial-staging', process.cwd(), 'VITE_');
   assertBrowserStaging(env);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fairshare-p122-single-ui-'));
-  console.log((sharing ? 'P12.2-03' : 'P12.2-01') + ' logs: ' + directory);
+  console.log(checkpoint + ' logs: ' + directory);
   const log = logger(directory);
   if (mode === 'preflight') {
     await withStagingPreview(directory, async (browser, origin) => {
@@ -761,9 +817,17 @@ async function main() {
       const initialReceiverLedger = await receiverClient.rpc('fairshare_get_payment_ledger', { p_bill_id: id });
       const initialTransfer = assertSharingLedger(initialReceiverLedger, paymentIdentity, 'pending', 'receiver');
       const transferKey = initialTransfer.key;
+      const linkIdentity = { shareId, billId: id, title, ownerId: account.id, revoked: false };
+      let aggregateClean = true;
+      const verifyAggregate = async (page, actor) => {
+        if (!deepLink) return;
+        try { await assertConfirmedAggregateUi(page); log('confirmed-aggregate-ui', 'PASS', { actor }); }
+        catch (error) { aggregateClean = false; log('confirmed-aggregate-ui', 'FAIL', { actor, reason: safeError(error) }); }
+      };
       const receiverClean = await openContext(browser, origin, receiver, directory, 'receiver-share-ui', async (page, stepLog) => {
         await uiStep(stepLog, 'receiver:open-shared-bill', async () => {
-          await openReceivedBill(page, title, stepLog);
+          if (deepLink) await openReceivedDeepLink(page, origin, linkIdentity);
+          else await openReceivedBill(page, title, stepLog);
           await assertTransferUi(page, names);
         });
         await uiStep(stepLog, 'receiver:report-payment', async () => {
@@ -789,7 +853,7 @@ async function main() {
           await assertReportedTransferUi(page.locator('.single-bill-settlement'), names);
           const confirm = page.locator('.single-bill-settlement').getByRole('button', { name: /^(Xác nhận đã nhận|Confirm received|Подтвердить получение|确认收款)$/ });
           await confirm.waitFor({ state: 'visible' }); await confirm.click();
-          await page.getByText(/^(Confirmed|Đã xác nhận|Подтверждено|已确认)$/).waitFor({ state: 'visible' });
+          await assertConfirmedTransferUi(page.locator('.single-bill-settlement'), names);
           log('payment-confirmation-ui', 'PASS', { billId: id, actorId: account.id });
           await page.reload({ waitUntil: 'domcontentloaded' });
           await navigateScreen(page, 'history', 'desktop');
@@ -800,6 +864,7 @@ async function main() {
           // Keep the full bill arithmetic/assignment checks and require confirmed ledger.
           await assertBillUi(page, title, names, undefined, { checkOutstandingBalance: false });
           await assertConfirmedTransferUi(page.locator('.single-bill-settlement'), names);
+          await verifyAggregate(page, 'owner');
         });
       }, log);
       const confirmedRead = await client.rpc('fairshare_get_payment_ledger', { p_bill_id: id });
@@ -809,15 +874,24 @@ async function main() {
       log('payment-confirmation-readback', 'PASS', { billId: id, status: 'confirmed', actorId: account.id });
       const receiverReloadClean = await openContext(browser, origin, receiver, directory, 'receiver-payment-reload-ui', async (page, stepLog) => {
         await uiStep(stepLog, 'receiver:reload-confirmed', async () => {
-          await openReceivedBill(page, title, stepLog);
+          if (deepLink) await openReceivedDeepLink(page, origin, linkIdentity);
+          else await openReceivedBill(page, title, stepLog);
           await assertTransferUi(page, names);
           await assertConfirmedTransferUi(page.locator('.single-bill-settlement'), names);
+          await verifyAggregate(page, 'receiver');
         });
       }, log);
       await revokeDirectShare(client, shareId);
       await assertRevokedShareAccess(client, receiverClient, id, account.id, shareId);
       log('share-revocation', 'PASS', { billId: id, shareId, receiverAccess: null });
-      success = createClean && reopenClean && ownerShareClean && receiverClean && ownerReloadClean && receiverReloadClean;
+      let revokedLinkClean = true;
+      if (deepLink) {
+        revokedLinkClean = await openContext(browser, origin, receiver, directory, 'revoked-deep-link-ui', async (page, stepLog) => {
+          await uiStep(stepLog, 'revoked:open-link', () => openReceivedDeepLink(page, origin, { ...linkIdentity, revoked: true }));
+          await uiStep(stepLog, 'revoked:retry-link', () => openReceivedDeepLink(page, origin, { ...linkIdentity, revoked: true }));
+        }, log);
+      }
+      success = createClean && reopenClean && ownerShareClean && receiverClean && ownerReloadClean && receiverReloadClean && revokedLinkClean && aggregateClean;
     });
   } catch (error) { log('journey', 'FAIL', { reason: safeError(error) }); }
   finally {
@@ -852,10 +926,10 @@ async function main() {
     if (receiverClient) await receiverClient.auth.signOut({ scope: 'local' }).catch(() => {});
   }
   const cleanupPassed = sharing ? cleanup && receiverCleanup && friendshipCleanup && shareCleanup : cleanup;
-  log(sharing ? 'P12.2-03' : 'P12.2-01', success && cleanupPassed ? 'PASS' : 'INCOMPLETE', { journey: success, cleanup, ...(sharing ? { receiverCleanup, friendshipCleanup, shareCleanup } : {}), providerCalls: 0 });
+  log(checkpoint, success && cleanupPassed ? 'PASS' : 'INCOMPLETE', { journey: success, cleanup, ...(sharing ? { receiverCleanup, friendshipCleanup, shareCleanup } : {}), providerCalls: 0 });
   if (!success || !cleanupPassed) process.exitCode = 1;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main().catch(error => { console.error((process.argv[2] === '--sharing' ? 'P12.2-03' : 'P12.2-01') + ' BLOCKED: ' + safeError(error)); process.exitCode = 1; });
+  main().catch(error => { console.error((process.argv[2] === '--sharing-deep-link' ? 'final-shared-deep-link' : process.argv[2] === '--sharing' ? 'P12.2-03' : 'P12.2-01') + ' BLOCKED: ' + safeError(error)); process.exitCode = 1; });
 }

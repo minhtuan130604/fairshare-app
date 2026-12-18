@@ -4,6 +4,7 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import {
@@ -24,7 +25,9 @@ import type {
 
 import { Avatar } from '../ui/Avatar';
 import { CategoryPickerTrigger } from '../bill/CategoryPickerSheet';
-import { getPreviewPaymentState, isPreviewReady } from './previewState';
+import { isPreviewReady, legacyLedgerScope, remainingPreviewTransfers, type LegacyLedgerListener, type LegacyLedgerSnapshot } from './previewState';
+import { paymentViewKey } from '../../lib/paymentReviewV2';
+import { getPaymentSessionEpoch, subscribePaymentSession } from '../../lib/securePayments';
 import { SingleBillFees } from './SingleBillFees';
 import { useLocale, t } from '../../hooks/useLocale';
 
@@ -42,7 +45,8 @@ interface SingleBillPresentationProps {
   labels: Record<string, string>;
   controls: ReactNode;
   itemList: ReactNode;
-  renderSettlement: (summary: ReactNode) => ReactNode;
+  ledgerAccountId?: string | null;
+  renderSettlement: (summary: ReactNode, onLedgerSnapshot?: LegacyLedgerListener) => ReactNode;
   formatMoney: (amount: number) => string;
   formatDate: (date: string) => string;
   onBillTitleChange: (title: string) => void;
@@ -75,6 +79,7 @@ export function SingleBillPresentation(
     controls,
     itemList,
     renderSettlement,
+    ledgerAccountId = null,
     formatMoney,
     formatDate,
     onBillTitleChange,
@@ -109,9 +114,10 @@ export function SingleBillPresentation(
     member => member.id === bill.paidByMemberId
   );
 
-  const remaining = transfers.filter(
-    transfer => getPreviewPaymentState(bill, transfer) !== 'confirmed'
-  );
+  const [ledgerSnapshot, setLedgerSnapshot] = useState<LegacyLedgerSnapshot | null>(null);
+  const paymentEpoch = useSyncExternalStore(subscribePaymentSession, getPaymentSessionEpoch, getPaymentSessionEpoch);
+  const scope = legacyLedgerScope(bill, ledgerAccountId, paymentEpoch, ledgerAccountId ? paymentViewKey(bill) : null);
+  const { remaining, verified } = remainingPreviewTransfers(bill, transfers, ledgerAccountId, scope, ledgerSnapshot);
 
   const incoming = remaining
     .filter(transfer => transfer.toMemberId === viewerMemberId)
@@ -139,6 +145,7 @@ export function SingleBillPresentation(
   const summary = (
     <div
       className="single-bill-settlement-total"
+      data-ledger-state={ledgerAccountId ? (verified ? 'verified' : 'estimated') : 'local'}
       data-direction={
         !viewerMemberId
           ? 'neutral'
@@ -166,7 +173,7 @@ export function SingleBillPresentation(
       </strong>
 
       <p className="single-bill-payment-note">
-        {labels.paymentNote}
+        {ledgerAccountId && !verified ? labels.ledgerPending : labels.paymentNote}
       </p>
     </div>
   );
@@ -502,7 +509,7 @@ export function SingleBillPresentation(
 
       <section className="single-bill-settlement" data-pip-guide="single-settlement">
         {ready ? (
-          renderSettlement(summary)
+          renderSettlement(summary, ledgerAccountId ? setLedgerSnapshot : undefined)
         ) : (
           <div className="card p-4">
             <h2 className="font-semibold">
