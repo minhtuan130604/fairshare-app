@@ -6,6 +6,7 @@
     "scripts/r72-staging-runner.mjs",
     "scripts/r72-browser-acceptance.mjs",
     "scripts/r72-edge-runtime.mjs",
+    "scripts/r73-provider-smoke.mjs",
     "supabase/functions/fairshare-private-avatar/index.ts",
     "supabase/functions/fairshare-private-qr/index.ts"
   ],
