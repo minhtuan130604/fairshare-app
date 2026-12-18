@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { vndAmount, assertPersistedBill, assertCleanupRows, uiStep, stagingRpcName, rpcErrorCode, attachRpcDiagnostics } from './p122-single-ui.mjs';
+import { vndAmount, assertPersistedBill, assertCleanupRows, uiStep, stagingRpcName, rpcErrorCode, attachRpcDiagnostics, p122Mode, establishFriendship, verifyFriendPickerContract, assertReportedTransferUi, assertConfirmedTransferUi, syntheticUsername, assertSharingLedger, assertRevokedShareAccess, selectShareFriend, openReceivedBill } from './p122-single-ui.mjs';
 
 const owner = 'owner';
 const title = 'P122 unique';
@@ -44,6 +45,78 @@ test('cleanup accepts only invocation-owned rows with exact IDs and CAS revision
   assert.throws(() => assertCleanupRows([{ ...fixture(), user_id: 'other' }], owner));
   assert.throws(() => assertCleanupRows([{ ...fixture(), id: '' }], owner));
   assert.throws(() => assertCleanupRows([{ ...fixture(), legacy_save_revision_token: null }], owner));
+});
+test('dedicated sharing mode preserves the P12.2-01 run entrypoint', () => {
+  assert.equal(p122Mode(['--run']), 'single');
+  assert.equal(p122Mode(['--sharing']), 'sharing');
+  assert.equal(p122Mode(['--preflight']), 'preflight');
+  assert.throws(() => p122Mode(['--other']));
+});
+test('sharing prerequisite accepts through authenticated recipient contract and verifies readbacks', async () => {
+  const ownerAccount = { id: 'owner-id', email: 'owner@example.test', displayName: 'P122 A' };
+  const receiver = { id: 'receiver-id', email: 'receiver@example.test', displayName: 'P122 B bca1bdc5' };
+  const calls = [];
+  const row = { id: 'friendship-id', user_id: ownerAccount.id, friend_id: null, friend_email: receiver.email, status: 'pending' };
+  const admin = {
+    from: () => ({ select: () => ({ or: async () => ({ data: [], error: null }) }) }),
+  };
+  const profiles = new Map();
+  const accountClient = (id, role) => ({ from: table => {
+    if (table === 'profiles') return { upsert: async data => { calls.push(['profile', id, data]); profiles.set(id, data); return { data: null, error: null }; }, select: () => ({ eq: (field, value) => ({ single: async () => ({ data: field === 'id' && value === id ? profiles.get(id) : null, error: null }) }) }) };
+    assert.equal(table, 'friendships');
+    return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: role === 'owner' ? (row.status === 'accepted' ? { ...row } : null) : { ...row }, error: null }) }) }) };
+  } });
+  const client = { ...accountClient(ownerAccount.id, 'owner'), rpc: async (...args) => { calls.push(['owner', ...args]); return { data: 'friendship-id', error: null }; } };
+  const receiverClient = { ...accountClient(receiver.id, 'receiver'),
+    rpc: async (...args) => { calls.push(['receiver', ...args]); row.friend_id = receiver.id; row.status = 'accepted'; return { data: true, error: null }; } };
+  const logs = [];
+  assert.deepEqual(await establishFriendship(client, receiverClient, admin, ownerAccount, receiver, (...args) => logs.push(args)), { id: 'friendship-id', created: true });
+  assert.equal(profiles.get(receiver.id).display_name, receiver.displayName);
+  assert.equal(profiles.get(ownerAccount.id).display_name, ownerAccount.displayName);
+  assert.deepEqual(calls.find(call => call[0] === 'owner').slice(1), ['fairshare_send_friend_request', { p_email: receiver.email }]);
+  assert.deepEqual(calls.find(call => call[0] === 'receiver').slice(1), ['fairshare_respond_friend_request', { p_request_id: 'friendship-id', p_status: 'accepted' }]);
+  assert.equal(calls.filter(call => ['owner', 'receiver'].includes(call[0])).length, 2);
+  assert.deepEqual(logs.map(call => call[0]), ['friendship-baseline-readback', 'friendship-sender-profile', 'friendship-sender-profile-readback', 'friendship-receiver-profile', 'friendship-receiver-profile-readback', 'friendship-send-request', 'friendship-pending-readback', 'friendship-accept-request', 'friendship-accepted-readback']);
+  assert.equal(logs.find(call => call[0] === 'friendship-accept-request')[2].actorId, receiver.id);
+  assert.equal(logs.find(call => call[0] === 'friendship-accept-request')[2].message, 'Expected boolean true');
+  await assert.rejects(establishFriendship(client, receiverClient, admin, ownerAccount, ownerAccount));
+});
+test('payment UI action names match the component locales', () => {
+  const source = fs.readFileSync(new URL('../src/components/summary/SecureDebtSettlementPanel.tsx', import.meta.url), 'utf8');
+  for (const label of ['Report sent', 'Báo đã chuyển', 'Отметить перевод', '报告已转账', 'Confirm received', 'Xác nhận đã nhận', 'Подтвердить получение', '确认收款']) {
+    assert.ok(source.includes(label), 'missing component label ' + label);
+  }
+  assert.equal(typeof assertReportedTransferUi, 'function');
+  assert.equal(typeof assertConfirmedTransferUi, 'function');
+});
+test('pre-browser friend picker contract checks profile identity and accepted direction', async () => {
+  const ownerAccount = { id: 'owner-id' };
+  const receiver = { id: 'receiver-id' };
+  const calls = [];
+  const client = {
+    from: () => ({ select: () => ({ eq: async () => ({ data: [{ user_id: ownerAccount.id, friend_id: receiver.id, status: 'accepted' }], error: null }) }) }),
+    rpc: async name => { calls.push(['owner', name]); return { data: [{ id: receiver.id, display_name: 'Actual B', username: 'actual_b' }], error: null }; },
+  };
+  const receiverClient = { rpc: async (...args) => { calls.push(['receiver', ...args]); return { data: null, error: null }; } };
+  const logs = [];
+  assert.deepEqual(await verifyFriendPickerContract(client, receiverClient, ownerAccount, receiver, 'Actual B', 'invocation', (...args) => logs.push(args)), { id: receiver.id, name: 'Actual B', username: 'actual_b' });
+  assert.deepEqual(calls, [['owner', 'fairshare_get_friend_profiles']]);
+  assert.equal(logs[0][1], 'PASS');
+  await assert.rejects(verifyFriendPickerContract({ ...client, rpc: async () => ({ data: [], error: null }) }, receiverClient, ownerAccount, receiver, 'Actual B', 'invocation'));
+});
+test('pre-browser friend picker claims a username through B and verifies A readback', async () => {
+  const ownerAccount = { id: 'owner-id' };
+  const receiver = { id: 'receiver-id' };
+  const calls = [];
+  const client = {
+    from: () => ({ select: () => ({ eq: async () => ({ data: [{ user_id: ownerAccount.id, friend_id: receiver.id, status: 'accepted' }], error: null }) }) }),
+    rpc: async name => { calls.push(['owner', name]); return { data: [{ id: receiver.id, display_name: 'Actual B', username: calls.length > 1 ? 'p122_invocation' : null }], error: null }; },
+  };
+  const receiverClient = { rpc: async (...args) => { calls.push(['receiver', ...args]); return { data: 'p122_invocation', error: null }; } };
+  const identity = await verifyFriendPickerContract(client, receiverClient, ownerAccount, receiver, 'Actual B', 'invocation');
+  assert.equal(identity.username, 'p122_invocation');
+  assert.deepEqual(calls[1], ['receiver', 'fairshare_set_username', { p_username: 'p122_invocation' }]);
+  assert.deepEqual(calls[2], ['owner', 'fairshare_get_friend_profiles']);
 });
 
 test('the actual browser staging guard rejects production, CAS off and any V2 flag on', async () => {
@@ -103,4 +176,138 @@ test('RPC failure keeps the step at request time, rather than response time, and
   assert.deepEqual(trace.failures, [{ context: 'create-ui', step: 'create:add-item:Coffee', rpc: 'fairshare_get_payment_ledger', status: 403, code: '42501' }]);
   assert.ok(calls.some(entry => entry.includes('rpc-error-code')));
   assert.ok(calls.every(entry => !entry.includes('SECRET')));
+});
+
+test('real UUID produces a valid 24-character username and verifies unchanged name after claim', async () => {
+  const invocation = 'bca1bdc5-bf3f-43de-bd69-ba7c3f7dae21';
+  const username = syntheticUsername(invocation);
+  assert.equal(username, 'p122_bca1bdc5bf3f43debd6');
+  assert.equal(username.length, 24);
+  const a = { id: 'a' }, b = { id: 'b' };
+  const expectedName = 'P122 B ' + invocation.slice(0, 8);
+  let claimed = false;
+  let wrongName = false;
+  const ownerClient = {
+    from: () => ({ select: () => ({ eq: async () => ({ data: [{ user_id: a.id, friend_id: b.id, status: 'accepted' }] }) }) }),
+    rpc: async () => ({ data: [{ id: b.id, display_name: claimed && wrongName ? 'P122 B' : expectedName, username: claimed ? username : null }] }),
+  };
+  const receiverClient = { rpc: async (method, args) => {
+    assert.equal(method, 'fairshare_set_username');
+    assert.equal(args.p_username, username);
+    claimed = true;
+    return { data: username };
+  } };
+  assert.deepEqual(await verifyFriendPickerContract(ownerClient, receiverClient, a, b, expectedName, invocation), { id: b.id, name: expectedName, username });
+  claimed = false; wrongName = true;
+  await assert.rejects(verifyFriendPickerContract(ownerClient, receiverClient, a, b, expectedName, invocation), /claim\/readback/);
+});
+
+test('secure ledger binds both Auth IDs, local member IDs, transfer key, roles and status', () => {
+  const identity = { payerUserId: 'b-auth', receiverUserId: 'a-auth', fromMemberId: 'b-local', toMemberId: 'a-local' };
+  const row = { ...identity, key: 'transfer-key', amount: 50000, status: 'reported', canReport: false, canConfirm: true };
+  const check = value => assertSharingLedger({ data: [value] }, identity, 'reported', 'owner', row.key);
+  assert.equal(check(row), row);
+  for (const [field, value] of Object.entries({ payerUserId: 'a-auth', receiverUserId: 'b-auth', fromMemberId: 'b-auth', toMemberId: 'b-local', amount: 49999, key: 'wrong', status: 'pending', canReport: true, canConfirm: false })) {
+    assert.throws(() => check({ ...row, [field]: value }), undefined, field);
+  }
+  assert.throws(() => assertSharingLedger({ data: [row, row] }, identity, 'reported', 'owner'));
+  assert.doesNotThrow(() => assertSharingLedger({ data: [{ ...row, canReport: true, canConfirm: false }] }, identity, 'reported', 'receiver', row.key));
+  assert.throws(() => assertSharingLedger({ data: [{ ...row, status: 'confirmed' }] }, identity, 'confirmed', 'receiver', row.key));
+});
+
+test('revocation reads as B, checks absent share row and still verifies A owns the bill', async () => {
+  const calls = [];
+  let residual = null;
+  const a = { from: table => ({ select: () => ({ eq: () => ({ single: async () => { calls.push(['a', table]); return { data: { id: 'bill', user_id: 'a' } }; } }) }) }) };
+  const b = {
+    rpc: async (rpc, args) => { calls.push(['b', rpc, args]); return { data: residual }; },
+    from: table => ({ select: () => ({ eq: async () => { calls.push(['b', table]); return { data: [] }; } }) }),
+  };
+  await assertRevokedShareAccess(a, b, 'bill', 'a', 'share');
+  assert.deepEqual(calls, [['b', 'fairshare_get_shared_bill', { p_bill_id: 'bill' }], ['b', 'bill_shares'], ['a', 'bills']]);
+  residual = { id: 'share' };
+  await assert.rejects(assertRevokedShareAccess(a, b, 'bill', 'a', 'share'), /retained/);
+  await assert.rejects(assertRevokedShareAccess(a, a, 'bill', 'a', 'share'), /Separate/);
+});
+
+test('share picker selects exact accepted-friend card by display name, without requiring username', async () => {
+  const name = 'P122 B bca1bdc5';
+  let selected = false;
+  let renderedName = name;
+  const target = {
+    filter: () => target, waitFor: async () => {}, count: async () => 1,
+    locator: () => ({ evaluate: async () => renderedName }),
+    getAttribute: async () => String(selected), click: async () => { selected = true; },
+  };
+  const root = { locator: selector => { assert.equal(selector, '.fs-recipient-person-name'); return { filter: ({ hasText }) => { assert.equal(hasText, name); return {}; } }; }, getByText: (regex) => { assert.ok(regex.test('Tài khoản')); return {}; } };
+  const picker = { page: () => root, locator: selector => {
+    if (selector === '.fs-recipient-search input') return { fill: async text => assert.equal(text, name) };
+    if (selector === '.fs-recipient-person') return target;
+    assert.equal(selector, '.fs-recipient-person[aria-pressed="true"]');
+    return { count: async () => Number(selected) };
+  } };
+  await selectShareFriend(picker, name);
+  assert.equal(selected, true);
+  selected = false; renderedName = 'P122 B wrong';
+  await assert.rejects(selectShareFriend(picker, name), /display name mismatch/);
+  assert.equal(selected, false);
+});
+
+test('received History flow waits for exact read-only document, not the initial workspace shell', async () => {
+  const calls = [];
+  let received = true;
+  let amount = '100.000 ₫';
+  let duplicate = false;
+  const fieldNode = { value: 'Placeholder', disabled: false, getClientRects: () => [1] };
+  const entry = {
+    filter: ({ has }) => { assert.equal(has, title); return entry; },
+    count: async () => duplicate ? 2 : 1,
+    waitFor: async () => {},
+    click: async () => { calls.push('open-entry'); },
+    locator: selector => {
+      if (selector === '.fs-history__entry-icon.is-received') return { count: async () => Number(received) };
+      assert.equal(selector, '.fs-history__entry-value strong');
+      return { innerText: async () => amount };
+    },
+  };
+  const workspace = { locator: selector => {
+    if (selector === '#single-bill-title') return { inputValue: async () => fieldNode.value, isDisabled: async () => fieldNode.disabled };
+    if (selector === '.single-bill-viewer-notice') return { waitFor: async () => {} };
+    assert.equal(selector, '.single-bill-total');
+    return { innerText: async () => amount };
+  } };
+  const page = {
+    getByText: (value, options) => { assert.equal(options.exact, true); return value; },
+    locator: selector => {
+      if (selector === '.fs-history__entry-open') return entry;
+      if (selector === '.app-sidebar:visible') return { getByRole: () => ({ click: async () => calls.push('history') }) };
+      if (selector === '.fs-history') return { waitFor: async () => {} };
+      assert.equal(selector, '.single-bill-screen'); return workspace;
+    },
+    waitForFunction: async (predicate, expected, options) => {
+      assert.equal(expected, title);
+      assert.equal(options.timeout, 30000);
+      const oldDocument = globalThis.document;
+      globalThis.document = { querySelector: selector => selector.endsWith('#single-bill-title') ? fieldNode : { getClientRects: () => [1] } };
+      try {
+        fieldNode.value = 'Placeholder'; fieldNode.disabled = false;
+        assert.equal(predicate(expected), false);
+        fieldNode.value = title;
+        assert.equal(predicate(expected), false);
+        fieldNode.disabled = true;
+        assert.equal(predicate(expected), true);
+      } finally { globalThis.document = oldDocument; }
+      calls.push('hydrated-readonly');
+    },
+  };
+  const logs = [];
+  await openReceivedBill(page, title, (...args) => logs.push(args));
+  assert.deepEqual(calls, ['history', 'open-entry', 'hydrated-readonly']);
+  assert.ok(logs.some(([phase, status, detail]) => phase === 'ui-step' && status === 'PASS' && detail.step === 'received:wait-exact-readonly-bill'));
+  received = false;
+  await assert.rejects(openReceivedBill(page, title), /not a received bill/);
+  received = true; duplicate = true;
+  await assert.rejects(openReceivedBill(page, title), /one exact/);
+  duplicate = false; amount = '99.000 ₫';
+  await assert.rejects(openReceivedBill(page, title), /total mismatch/);
 });
