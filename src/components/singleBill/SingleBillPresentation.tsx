@@ -27,6 +27,7 @@ import { Avatar } from '../ui/Avatar';
 import { CategoryPickerTrigger } from '../bill/CategoryPickerSheet';
 import { isPreviewReady, legacyLedgerScope, remainingPreviewTransfers, type LegacyLedgerListener, type LegacyLedgerSnapshot } from './previewState';
 import { paymentViewKey } from '../../lib/paymentReviewV2';
+import { getOpeningHistoryLedger } from '../../lib/historyLedgerPrefetch';
 import { getPaymentSessionEpoch, subscribePaymentSession } from '../../lib/securePayments';
 import { SingleBillFees } from './SingleBillFees';
 import { useLocale, t } from '../../hooks/useLocale';
@@ -114,10 +115,21 @@ export function SingleBillPresentation(
     member => member.id === bill.paidByMemberId
   );
 
-  const [ledgerSnapshot, setLedgerSnapshot] = useState<LegacyLedgerSnapshot | null>(null);
   const paymentEpoch = useSyncExternalStore(subscribePaymentSession, getPaymentSessionEpoch, getPaymentSessionEpoch);
   const scope = legacyLedgerScope(bill, ledgerAccountId, paymentEpoch, ledgerAccountId ? paymentViewKey(bill) : null);
+  const [ledgerSnapshot, setLedgerSnapshot] = useState<LegacyLedgerSnapshot | null>(() => {
+    const rows = getOpeningHistoryLedger(bill, ledgerAccountId);
+    return scope && rows ? { scope, rows } : null;
+  });
   const { remaining, verified } = remainingPreviewTransfers(bill, transfers, ledgerAccountId, scope, ledgerSnapshot);
+  // A shared ledger may expose only the viewer's transfers. Verify the
+  // personal balance independently without claiming that the whole bill is settled.
+  const balanceVerified = verified || Boolean(viewerMemberId && remainingPreviewTransfers(
+    bill, transfers.filter(transfer => transfer.fromMemberId === viewerMemberId || transfer.toMemberId === viewerMemberId),
+    ledgerAccountId, scope, ledgerSnapshot,
+  ).verified);
+  const statusUnverified = Boolean(ledgerAccountId && transfers.length && !verified);
+  const balanceUnverified = Boolean(ledgerAccountId && transfers.length && !balanceVerified);
 
   const incoming = remaining
     .filter(transfer => transfer.toMemberId === viewerMemberId)
@@ -138,16 +150,19 @@ export function SingleBillPresentation(
     ? 'incomplete'
     : transfers.length === 0
       ? 'neutral'
-      : remaining.length === 0
-        ? 'confirmed'
-        : 'pending';
+      : statusUnverified
+        ? 'unverified'
+        : remaining.length === 0
+          ? 'confirmed'
+          : 'pending';
 
   const summary = (
     <div
       className="single-bill-settlement-total"
-      data-ledger-state={ledgerAccountId ? (verified ? 'verified' : 'estimated') : 'local'}
+      data-ledger-state={ledgerAccountId ? (balanceUnverified ? 'unverified' : transfers.length ? 'verified' : 'not-required') : 'local'}
+      aria-live="polite"
       data-direction={
-        !viewerMemberId
+        balanceUnverified || !viewerMemberId
           ? 'neutral'
           : balance > 0.01
             ? 'receive'
@@ -159,21 +174,23 @@ export function SingleBillPresentation(
       <span>
         {!viewerMemberId
           ? labels.groupRemaining
-          : balance > 0.01
-            ? labels.youReceive
-            : balance < -0.01
-              ? labels.youPay
-              : labels.netBalance}
+          : balanceUnverified
+            ? labels.netBalance
+            : balance > 0.01
+              ? labels.youReceive
+              : balance < -0.01
+                ? labels.youPay
+                : labels.netBalance}
       </span>
 
       <strong>
-        {formatMoney(
+        {balanceUnverified ? '—' : formatMoney(
           viewerMemberId ? Math.abs(balance) : groupRemaining
         )}
       </strong>
 
       <p className="single-bill-payment-note">
-        {ledgerAccountId && !verified ? labels.ledgerPending : labels.paymentNote}
+        {balanceUnverified ? labels.ledgerPending : labels.paymentNote}
       </p>
     </div>
   );
@@ -230,9 +247,11 @@ export function SingleBillPresentation(
               ? labels.incomplete
               : transfers.length === 0
                 ? labels.noTransfers
-                : remaining.length === 0
-                  ? labels.confirmed
-                  : labels.unsettled}
+                : statusUnverified
+                  ? labels.ledgerUnverified
+                  : remaining.length === 0
+                    ? labels.confirmed
+                    : labels.unsettled}
           </span>
           <button type="button" className="single-bill-new" onClick={onNewBill}
             title={({ vi: 'Hóa đơn mới', en: 'New bill', ru: 'Новый счёт', zh: '新建账单' } as const)[locale]}

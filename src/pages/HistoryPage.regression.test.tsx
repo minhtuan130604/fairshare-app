@@ -6,10 +6,10 @@ import type { BillSession } from '../types/bill';
 import { settlementKey } from '../utils/settlementKeys';
 
 const storeState = vi.hoisted(() => ({
-  history: [] as BillSession[], recordedHistory: [] as BillSession[], localHistory: [] as BillSession[], sharedBills: [] as BillSession[], cloudSaves: {}, historyFetchState: 'success', isSyncing: false, syncError: null as string | null,
+  history: [] as BillSession[], recordedHistory: [] as BillSession[], localHistory: [] as BillSession[], sharedBills: [] as BillSession[], cloudSaves: {}, historySecurePayments: {} as Record<string, { bill: BillSession; keys: string[] | null }>, historyFetchState: 'success', isSyncing: false, syncError: null as string | null,
   loadBillFromHistory: vi.fn(), deleteBillFromHistory: vi.fn(), deleteSharedBill: vi.fn(), initializeNewBill: vi.fn(), syncHistory: vi.fn(), fetchUserBills: vi.fn(),
 }));
-vi.mock('../store/useBillStore', () => ({ hasLegacyHistoryRecovery: () => false, useBillStore: (selector: (state: typeof storeState) => unknown) => selector(storeState) }));
+vi.mock('../store/useBillStore', () => ({ hasLegacyHistoryRecovery: () => false, useBillStore: Object.assign((selector: (state: typeof storeState) => unknown) => selector(storeState), { getState: () => storeState }) }));
 vi.mock('../store/useAuthStore', () => ({ useAuthStore: () => ({ user: { id: 'owner' } }) }));
 vi.mock('../hooks/useLocale', () => ({ useLocale: () => ({ locale: 'en' }), t: (key: string) => key }));
 import { HistoryPage } from './HistoryPage';
@@ -20,10 +20,25 @@ function bill(id: string, amount: number, settled: string[] = []): BillSession {
 
 describe('HistoryPage settlement status', () => {
   let host: HTMLDivElement; let root: Root;
-  beforeEach(() => { host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); Object.assign(storeState, { history: [], recordedHistory: [], localHistory: [], sharedBills: [], historyFetchState: 'success', syncError: null }); });
+  beforeEach(() => { host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); Object.assign(storeState, { history: [], recordedHistory: [], localHistory: [], sharedBills: [], historySecurePayments: {}, historyFetchState: 'success', syncError: null }); });
   afterEach(() => { act(() => root.unmount()); host.remove(); });
   function render(bills: BillSession[]) { storeState.history = bills; storeState.recordedHistory = bills; storeState.localHistory = bills; act(() => root.render(<HistoryPage onBack={vi.fn()} onOpenBill={vi.fn()} />)); }
   function statusText(title: string) { return [...host.querySelectorAll('.fs-history__entry')].find(entry => entry.textContent?.includes(title))?.textContent ?? ''; }
+  it('uses verified secure confirmations only for the matching cloud History row', () => {
+    const paid = bill('secure-paid', 100);
+    const pending = bill('secure-pending', 100);
+    const changed = bill('secure-changed', 200);
+    storeState.historySecurePayments = {
+      [paid.id]: { bill: paid, keys: ['b>a:50'] },
+      [pending.id]: { bill: pending, keys: [] },
+      [changed.id]: { bill: bill(changed.id, 100), keys: ['b>a:50'] },
+    };
+    render([paid, pending, changed]);
+    expect(statusText(paid.id)).toContain('Paid');
+    expect(statusText(pending.id)).toContain('Pending');
+    expect(statusText(changed.id)).toContain('Unconfirmed');
+    expect(paid.settled_transfers).toEqual([]);
+  });
   it('shows canonical paid, unresolved legacy and unpaid statuses, and filters only canonical PAID', () => {
     const canonical = bill('canonical-paid', 100.4, [settlementKey({ fromMemberId: 'b', toMemberId: 'a', amount: 50.2 })]);
     const unresolved = bill('legacy-100', 100.4, ['b>a:50']);

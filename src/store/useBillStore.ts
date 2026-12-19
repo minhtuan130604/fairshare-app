@@ -5,6 +5,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { isBillReadOnly, type BillSession, type BillMode, type Member, type MemberGroup, type BillCategory } from '../types/bill';
 import { supabase } from '../lib/supabase';
+import { bindOpeningHistoryLedger, clearHistoryLedgers, hasHistoryLedger } from '../lib/historyLedgerPrefetch';
 import { useAuthStore } from './useAuthStore';
 import { SaveQueue, bounded } from './saveQueue';
 import { bindLegacyDraft, createLegacyBrowserMutationClient } from '../lib/legacyMutationClient';
@@ -557,6 +558,7 @@ export const useBillStore = create<BillState>()(
       workspaceDrafts: {},
       history: [],
       recordedHistory: null,
+      historySecurePayments: {},
       historyFetchState: 'idle',
       savedGroups: [],
       sharedBills: [],
@@ -873,8 +875,11 @@ export const useBillStore = create<BillState>()(
             // Keep each select literal separate for Supabase's type-level parser.
             const { data: ownedBill, error: ownedError } = legacyCasEnabled
               ? await bounded(query.select(legacyFullColumns).eq('user_id', user.id).eq('id', billId).maybeSingle())
-              : await bounded(query.select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers')
-                .eq('user_id', user.id).eq('id', billId).maybeSingle());
+              : hasHistoryLedger(user.id, billId)
+                ? await bounded(query.select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers,fairshare_payment_revision')
+                  .eq('user_id', user.id).eq('id', billId).maybeSingle())
+                : await bounded(query.select('id,user_id,title,data,summary,created_at,transfer_confirmations,settled_transfers')
+                  .eq('user_id', user.id).eq('id', billId).maybeSingle());
             if (!valid()) return;
             if (ownedError) throw ownedError;
             if (ownedBill && ownedBill.user_id !== user.id) throw new Error('Invalid owned bill response');
@@ -937,7 +942,19 @@ export const useBillStore = create<BillState>()(
               return;
             }
             legacyWorkspace.bind(user.id, data);
+          }
+          // A complete owner-scoped cloud read is an acknowledgement in both
+          // legacy modes. History projections and local drafts are not.
+          if (data.user_id === user.id && data.id === billId && fullLegacyLocal(loadedBill, user.id) &&
+              Array.isArray(raw.items) && Array.isArray(raw.members)) {
             persistedBillFingerprints.set(ownedDeleteKey(user.id, loadedBill.id), billSaveRevision(loadedBill));
+          }
+          // The server revision must match the complete, freshly authorized
+          // document. No prefetched result can unlock a local draft or save.
+          if (!legacyCasEnabled && !versionedSaveEnabled && !isVersionedBill(loadedBill) &&
+              Array.isArray(raw.items) && Array.isArray(raw.members) &&
+              (loadedBill.isSharedBill ? !!shareId : data.id === billId && fullLegacyLocal(loadedBill, user.id))) {
+            bindOpeningHistoryLedger(loadedBill, user.id, data.fairshare_payment_revision);
           }
           hydrate(() => set((state) => ({
             currentBill: loadedBill,
@@ -1121,9 +1138,18 @@ export const useBillStore = create<BillState>()(
           // reintroduce a removed record. Owned data is still guarded above.
           const receivedShareIds = new Set(sharedBillsList.map(bill => bill.shareId));
           if (get().sharedBills.some(bill => !receivedShareIds.has(bill.shareId))) billMutationRevision++;
+          const historySecurePayments: BillState['historySecurePayments'] = Object.create(null);
+          for (const row of myBillsData) {
+            const bill = myBills.find(candidate => candidate.id === row?.id);
+            const keys: unknown = row?.secure_confirmed_transfer_keys;
+            if (bill && (keys === null || (Array.isArray(keys) && keys.every(key => typeof key === 'string')))) {
+              historySecurePayments[bill.id] = { bill, keys };
+            }
+          }
           hydrate(() => set({
             history: safeHistory,
             recordedHistory: legacyCasEnabled ? myBills : null,
+            historySecurePayments,
             historyFetchState: 'success',
             syncError: conflict ? 'Cloud refresh conflicted with unsaved local changes; local data retained.' : null,
             sharedBills: sharedBillsList,
@@ -1588,6 +1614,7 @@ export const useBillStore = create<BillState>()(
         saveQueue.cancel();
         dirtyBills.clear();
         persistedBillFingerprints.clear(); lastSyncedGroupsByUser.clear();
+        clearHistoryLedgers();
         lastFetchBillsTime = 0; lastFetchGroupsTime = 0;
         isFetchingBills = false; isFetchingGroupsInProgress = false;
         try {
@@ -1606,6 +1633,7 @@ export const useBillStore = create<BillState>()(
           workspaceDrafts: {},
           history: [],
           recordedHistory: null,
+          historySecurePayments: {},
           savedGroups: [],
           sharedBills: [],
           historyFetchState: 'idle',
@@ -1630,6 +1658,7 @@ export const useBillStore = create<BillState>()(
         const block = () => hydrate(() => set({
           ...emptyPersistedBillState,
           recordedHistory: legacyCasEnabled && userId ? [] : null,
+          historySecurePayments: {},
           theme: restoredTheme,
           persistenceOwner: desiredOwner,
           persistenceHydration: 'quarantined',
@@ -1718,6 +1747,7 @@ export const useBillStore = create<BillState>()(
         hydrate(() => set({
           ...restored,
           recordedHistory: legacyCasEnabled && userId ? [] : null,
+          historySecurePayments: {},
           theme: restoredTheme,
           persistenceOwner: desiredOwner,
           persistenceHydration: 'ready',
@@ -1772,6 +1802,7 @@ export const useBillStore = create<BillState>()(
           workspaceDrafts: {},
           history: [],
           recordedHistory: null,
+          historySecurePayments: {},
           savedGroups: [],
         };
       },

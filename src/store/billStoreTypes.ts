@@ -29,6 +29,7 @@ export interface BillState {
   currentBill: BillSession | null;
   history: BillSession[];
   recordedHistory: BillSession[] | null;
+  historySecurePayments: Record<string, { bill: BillSession; keys: string[] | null }>;
   historyFetchState: HistoryFetchState;
   savedGroups: MemberGroup[];
   sharedBills: (BillSession & { sharedBy?: string; shareId?: string; isSharedBill?: boolean })[];

@@ -58,7 +58,7 @@ vi.mock('./useAuthStore', async () => {
   return { useAuthStore: create(() => ({ user: { id: 'synthetic-owner', user_metadata: {} } as { id: string; user_metadata: object } | null })) };
 });
 import { useAuthStore } from './useAuthStore';
-import { applyRemoteBillUpdate, captureBillHydrationGuard, useBillStore, type BillSaveResult } from './useBillStore';
+import { applyRemoteBillUpdate, captureBillHydrationGuard, useBillStore, verifiedOwnedLegacyLedgerRevision, billSaveRevision, type BillSaveResult } from './useBillStore';
 import { useProfileStore } from './useProfileStore';
 import { useAutoSaveBill } from '../hooks/useAutoSaveBill';
 import { HistoryPage } from '../pages/HistoryPage';
@@ -641,6 +641,23 @@ describe('D3.2C2A queue and hydrate regressions', () => {
     expect(useBillStore.getState().syncError).toContain('local');
   });
 
+  it('verifies a complete owned cloud read after a fresh session without writing the bill', async () => {
+    const saved = baselineBill({ id: 'owned-reload', user_id: owner.id });
+    cloud.history.mockResolvedValueOnce(historyReply([{ id: saved.id, user_id: owner.id,
+      data: { ...saved, __historyProjection: true }, secure_confirmed_transfer_keys: ['b>a:60000'] }]));
+    await useBillStore.getState().fetchUserBills(true);
+    expect(verifiedOwnedLegacyLedgerRevision(owner.id, saved.id)).toBeUndefined();
+    const projection = useBillStore.getState().history[0];
+    expect(useBillStore.getState().historySecurePayments[saved.id]).toEqual({ bill: projection, keys: ['b>a:60000'] });
+    expect(projection.settled_transfers).toEqual([]);
+    cloud.profile.mockResolvedValueOnce({ data: { id: saved.id, user_id: owner.id, data: saved }, error: null });
+    await useBillStore.getState().loadBillFromHistory(saved.id);
+    const loaded = useBillStore.getState().currentBill!;
+    expect(verifiedOwnedLegacyLedgerRevision(owner.id, saved.id)).toBe(billSaveRevision(loaded));
+    expect(loaded).not.toHaveProperty('secure_confirmed_transfer_keys');
+    expect(cloud.upsert).not.toHaveBeenCalled();
+  });
+
   it('load A cannot replace cached B selected while A is pending', async () => {
     const network = deferred<CloudReply>(); cloud.profile.mockReturnValue(network.promise);
     const a = baselineBill({ id: 'load-a' }); const b = baselineBill({ id: 'load-b' });
@@ -649,6 +666,7 @@ describe('D3.2C2A queue and hydrate regressions', () => {
     await useBillStore.getState().loadBillFromHistory(b.id);
     network.resolve({ data: { id: a.id, user_id: owner.id, data: a }, error: null }); await loading;
     expect(useBillStore.getState().currentBill!.id).toBe(b.id);
+    expect(verifiedOwnedLegacyLedgerRevision(owner.id, a.id)).toBeUndefined();
   });
 
   it('newest forced fetch wins and an older finally cannot unlock a newer fetch', async () => {

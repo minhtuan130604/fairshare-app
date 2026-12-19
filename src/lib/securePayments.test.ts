@@ -46,6 +46,33 @@ describe('secure payment lifecycle', () => {
     });
   });
 
+  it('seeds only the matching fresh cloud document and never extends the original cache TTL', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('VITE_FINANCIAL_SAVE_V2', 'false');
+    vi.stubEnv('VITE_LEGACY_CAS_R22', 'false');
+    const revision = 'a'.repeat(32);
+    rpc.mockResolvedValue({ data: [{ ...row('confirmed'), financialRevision: revision }], error: null });
+    const { prefetchHistoryLedger } = await import('./securePayments');
+    const { bindOpeningHistoryLedger, getOpeningHistoryLedger, clearHistoryLedgers } = await import('./historyLedgerPrefetch');
+    const bill = { id: 'bill-1' } as import('../types/bill').BillSession;
+    await prefetchHistoryLedger(bill.id, 'account-a');
+    bindOpeningHistoryLedger(bill, 'account-a', 'b'.repeat(32));
+    expect(getOpeningHistoryLedger(bill, 'account-a')).toBeNull();
+    bindOpeningHistoryLedger(bill, 'account-a', revision);
+    expect(getOpeningHistoryLedger(bill, 'account-a')).toMatchObject([{ status: 'confirmed' }]);
+    expect(getOpeningHistoryLedger({ ...bill }, 'account-a')).toBeNull();
+    expect(getOpeningHistoryLedger(bill, 'account-b')).toBeNull();
+    await vi.advanceTimersByTimeAsync(4900);
+    await prefetchHistoryLedger(bill.id, 'account-a');
+    expect(rpc).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(101);
+    expect(getOpeningHistoryLedger(bill, 'account-a')).toBeNull();
+    await prefetchHistoryLedger(bill.id, 'account-a');
+    bindOpeningHistoryLedger(bill, 'account-a', revision);
+    clearHistoryLedgers();
+    expect(getOpeningHistoryLedger(bill, 'account-a')).toBeNull();
+  });
+
   it('expires a stalled legacy read so refresh can fetch a fresh ledger', async () => {
     vi.useFakeTimers();
     const stalled = deferred<unknown[]>();

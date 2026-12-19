@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { bounded, PERSISTENCE_TIMEOUT_MS } from '../store/saveQueue';
+import { clearHistoryLedgers, hasHistoryLedger, historyLedgerGeneration, rememberHistoryLedger } from './historyLedgerPrefetch';
 import { paymentV2Preview, paymentV2Actions, parsePaymentLedgerV2, type ServerPaymentSnapshot } from './paymentReviewV2';
 
 export type PaymentAction =
@@ -25,6 +26,7 @@ export interface SecureTransfer {
   canReport: boolean;
   canConfirm: boolean;
   server?: ServerPaymentSnapshot;
+  financialRevision?: string;
 }
 
 const statuses: PaymentStatus[] = [
@@ -55,12 +57,14 @@ if (supabase) {
     sessionEpoch++;
     pendingLedgerRequests.clear();
     recentLedgers.clear();
+    clearHistoryLedgers();
     billRevisions.clear();
     sessionListeners.forEach(listener => listener());
   });
 }
 
 export function invalidateSecureLedger(billId: string): void {
+  clearHistoryLedgers(billId);
   billRevisions.set(billId, (billRevisions.get(billId) ?? 0) + 1);
   for (const key of new Set([...pendingLedgerRequests.keys(), ...recentLedgers.keys()])) {
     if (JSON.parse(key)[1] !== billId) continue;
@@ -105,6 +109,24 @@ export async function readSecureLedger(billId: string, accountId?: string): Prom
   return flight.promise;
 }
 
+// Only History calls this small best-effort prefetch. A failed or outdated read
+// must not interfere with ordinary navigation or the subsequent live refresh.
+export async function prefetchHistoryLedger(billId: string, accountId: string): Promise<void> {
+  if (paymentV2Preview || import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true' ||
+      import.meta.env.VITE_LEGACY_CAS_R22 === 'true' || hasHistoryLedger(accountId, billId)) return;
+  const epoch = sessionEpoch;
+  const revision = billRevisions.get(billId) ?? 0;
+  const historyGeneration = historyLedgerGeneration();
+  try {
+    const rows = await readSecureLedger(billId, accountId);
+    const cached = recentLedgers.get(ledgerCacheKey(billId, accountId));
+    if (epoch === sessionEpoch && historyGeneration === historyLedgerGeneration() &&
+        revision === (billRevisions.get(billId) ?? 0) && cached?.rows === rows) {
+      rememberHistoryLedger(accountId, billId, rows, cached.expiresAt);
+    }
+  } catch { /* Optional display acceleration only. */ }
+}
+
 async function fetchSecureLedger(billId: string, accountId: string): Promise<SecureTransfer[]> {
   if (!supabase) throw new Error('Supabase unavailable');
   const request = supabase.rpc(paymentV2Preview ? 'fairshare_get_payment_ledger_v2' : 'fairshare_get_payment_ledger', { p_bill_id: billId });
@@ -146,6 +168,8 @@ async function fetchSecureLedger(billId: string, accountId: string): Promise<Sec
         ? r.receiverUserId : null,
       canReport: r.canReport === true,
       canConfirm: r.canConfirm === true,
+      ...(typeof r.financialRevision === 'string' && /^[a-f0-9]{32}$/.test(r.financialRevision)
+        ? { financialRevision: r.financialRevision } : {}),
     };
   });
 }

@@ -6,6 +6,7 @@ import { SecurePaymentDetails } from './SecurePaymentDetails';
 import { bounded, PERSISTENCE_TIMEOUT_MS } from '../../store/saveQueue';
 import { useAuthStore } from '../../store/useAuthStore';
 import { legacyLedgerScope, type LegacyLedgerListener } from '../singleBill/previewState';
+import { getOpeningHistoryLedger } from '../../lib/historyLedgerPrefetch';
 import { formatCurrency } from '../../utils/formatters';
 import type { BillSession } from '../../types/bill';
 import {
@@ -180,7 +181,10 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, o
   viewerUserId: string | null; epoch: number;
 }) {
   const tr = copy[locale] ?? copy.vi;
-  const [rows, setRows] = useState<SecureTransfer[] | null>(null);
+  const [seed] = useState(() => ({
+    bill, rows: !paymentV2Preview && !saving ? getOpeningHistoryLedger(bill, viewerUserId) : null,
+  }));
+  const [rows, setRows] = useState<SecureTransfer[] | null>(seed.rows);
   // Only publish rows fetched for this exact authenticated financial document.
   // A new scope token also prevents an edit-then-revert from reviving old rows.
   const scope = onLedgerSnapshot && !paymentV2Preview
@@ -246,10 +250,10 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, o
 
   useEffect(() => {
     mountedRef.current = true;
-    if (freshOnMount) invalidateSecureLedger(bill.id);
+    if (freshOnMount || seed.rows) invalidateSecureLedger(bill.id);
     void refresh(true);
     return () => { mountedRef.current = false; generation.current++; };
-  }, [refresh, bill.id, freshOnMount]);
+  }, [refresh, bill.id, freshOnMount, seed.rows]);
 
   useEffect(() => {
     if (!viewerUserId) return;
@@ -374,14 +378,19 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, o
 
   useLayoutEffect(() => {
     if (!onLedgerSnapshot) return;
-    if (!scope || !rows || readScope !== scopeRef.current || error || saving || !owns()) {
+    const openingSeed = seed.bill === bill && seed.rows === rows;
+    if (!scope || !rows || (readScope !== scopeRef.current && !openingSeed) || error || saving) {
+      onLedgerSnapshot(null);
+      return;
+    }
+    if (!owns() && !openingSeed) {
       onLedgerSnapshot(null);
       return;
     }
     // While an RPC is pending, retain the last server-verified balance for
     // this exact scope. Never publish optimistic or intermediate write rows.
-    if (!loading && !acting) onLedgerSnapshot({ scope, rows });
-  }, [onLedgerSnapshot, scope, scopeKey, rows, readScope, loading, error, saving, acting, owns]);
+    if (!acting && (!loading || openingSeed)) onLedgerSnapshot({ scope, rows });
+  }, [onLedgerSnapshot, scope, scopeKey, rows, readScope, loading, error, saving, acting, owns, seed, bill]);
 
   const missingPayment = ({
     vi: { title: 'Bạn chưa có thông tin chuyển khoản', hint: 'Thêm ngân hàng hoặc mã QR trong Hồ sơ để người trả biết cách chuyển tiền.', open: 'Thêm thông tin thanh toán', unlinked: 'Chưa có thông tin chuyển khoản được chia sẻ. Hãy hỏi người nhận.' },
@@ -393,7 +402,8 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, o
     rows?.some(row => row.receiverUserId === viewerUserId && row.status !== 'confirmed');
   const guestPending = { vi: 'Chưa xác nhận', en: 'Not confirmed', ru: 'Не подтверждено', zh: '未确认' }[locale];
   const confirmedCount = rows?.filter(row => row.status === 'confirmed').length ?? 0;
-  const receiverTransfersConfirmed = !loading && !error && rows !== null && rows.length > 0 &&
+  const showingOpeningSeed = loading && seed.bill === bill && !!seed.rows && rows === seed.rows && !saving;
+  const receiverTransfersConfirmed = (!loading || showingOpeningSeed) && !error && rows !== null && rows.length > 0 &&
     rows.every(row => row.status === 'confirmed' && !row.server?.historical && (!paymentV2Preview || paymentSnapshotMatches(row, viewKey)));
   const confirmationProgress = locale === 'vi'
     ? `Đã xác nhận ${confirmedCount}/${rows?.length ?? 0} chuyển khoản`
@@ -420,7 +430,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, o
           <div className="min-w-0">
             <h2 className="text-base font-bold text-slate-950 dark:text-white">{tr.title}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">{tr.subtitle}</p>
-            {!loading && !error && rows && rows.length > 0 && (
+            {(!loading || showingOpeningSeed) && !error && rows && rows.length > 0 && (
               <p className="mt-1 text-[11px] font-semibold text-blue-700 dark:text-blue-200" aria-live="polite">{confirmationProgress}</p>
             )}
           </div>
@@ -470,7 +480,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, o
         </div>
       )}
 
-      {loading && !rows && (
+      {loading && (!rows || showingOpeningSeed) && (
         <p role="status" className="py-6 text-center text-sm text-slate-500">{tr.loading}</p>
       )}
 

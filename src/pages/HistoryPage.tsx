@@ -1,6 +1,6 @@
 import { useShallow } from 'zustand/react/shallow';
 import { PipEmptyArtwork } from '../components/mascot/PipEmptyArtwork';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, ArrowUpDown, BarChart3, CheckCircle2, ChevronRight,
   Clock3, Cloud, Loader2, Plus, ReceiptText, Search,
@@ -37,16 +37,17 @@ function normalize(value: string) {
 function billBreakdowns(bill: BillSession) {
   return bill.mode === 'TIMELINE' ? calculateTimelineBreakdowns(bill) : calculateMemberBreakdowns(bill);
 }
-function statusFor(bill: BillSession, received: boolean): 'PAID' | 'PENDING' | 'RECEIVED' | 'UNKNOWN' | 'NONE' {
+function statusFor(bill: BillSession, received: boolean, secure?: { bill: BillSession; keys: string[] | null }): 'PAID' | 'PENDING' | 'RECEIVED' | 'UNKNOWN' | 'NONE' {
   if (received) return 'RECEIVED';
   const transfers = calculateSettlements(billBreakdowns(bill));
   if (!transfers.length) return 'NONE';
-  const confirmed = Array.isArray(bill.settled_transfers) ? bill.settled_transfers : [];
+  const legacy = Array.isArray(bill.settled_transfers) ? bill.settled_transfers : [];
+  const confirmed = secure?.bill === bill && secure.keys ? [...legacy, ...secure.keys] : legacy;
   const settled = settledSettlementKeys(transfers, confirmed);
   const unresolved = unresolvedSettlementKeys(transfers, confirmed);
   if (unresolved.size > 0) return 'UNKNOWN';
   const complete = transfers.every(s => settled.has(settlementKey(s)));
-  return complete ? 'PAID' : 'PENDING';
+  return complete ? 'PAID' : secure && (secure.bill !== bill || secure.keys === null) ? 'UNKNOWN' : 'PENDING';
 }
 function dateStamp(bill: BillSession) {
   const d = new Date(bill.date || '');
@@ -54,10 +55,11 @@ function dateStamp(bill: BillSession) {
 }
 
 export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps) {
-  const { history, localHistory, recordedHistory, cloudSaves, sharedBills, loadBillFromHistory, deleteBillFromHistory, deleteSharedBill, initializeNewBill, syncHistory, fetchUserBills, historyFetchState, isSyncing, syncError } = useBillStore(useShallow(state => ({
+  const { history, localHistory, recordedHistory, historySecurePayments, cloudSaves, sharedBills, loadBillFromHistory, deleteBillFromHistory, deleteSharedBill, initializeNewBill, syncHistory, fetchUserBills, historyFetchState, isSyncing, syncError } = useBillStore(useShallow(state => ({
     history: state.recordedHistory ?? state.history,
     localHistory: state.history,
     recordedHistory: state.recordedHistory,
+    historySecurePayments: state.historySecurePayments,
     cloudSaves: state.cloudSaves,
     sharedBills: state.sharedBills,
     loadBillFromHistory: state.loadBillFromHistory,
@@ -71,6 +73,11 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
     syncError: state.syncError,
   })));
   const { user } = useAuthStore();
+  // Payment actions update the secure ledger, not the bill row. Refresh the
+  // compact cloud list on entering History after the initial auth load.
+  useEffect(() => {
+    if (user?.id && useBillStore.getState().historyFetchState === 'success') void fetchUserBills(true);
+  }, [user?.id, fetchUserBills]);
   const { locale } = useLocale();
   const copy = LABELS[locale];
   const draftCopy = {
@@ -150,7 +157,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
       if (filter === 'SINGLE' && (received || bill.mode === 'TIMELINE')) return false;
       if (filter === 'TIMELINE' && (received || bill.mode !== 'TIMELINE')) return false;
       if (filter === 'RECEIVED' && !received) return false;
-      if (filter === 'PAID' && statusFor(bill, received) !== 'PAID') return false;
+      if (filter === 'PAID' && statusFor(bill, received, historySecurePayments?.[bill.id]) !== 'PAID') return false;
       if (!needle) return true;
       const members = [...(bill.members || []), ...(bill.timelineMembers || [])].map(x => x?.name || '').join(' ');
       return normalize([bill.title, bill.sharedBy, members].join(' ')).includes(needle);
@@ -159,7 +166,36 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
       if (order === 'AMOUNT_ASC') return calculateBillTotals(a.bill).total - calculateBillTotals(b.bill).total;
       return (dateStamp(b.bill) - dateStamp(a.bill)) * (order === 'OLDEST' ? -1 : 1);
     });
-  }, [entries, query, filter, order]);
+  }, [entries, query, filter, order, historySecurePayments]);
+
+  const prefetched = useRef<{ account: string | null; ids: Set<string> }>({ account: null, ids: new Set() });
+  useEffect(() => {
+    const accountId = user?.id;
+    if (!accountId || historyFetchState !== 'success') return;
+    if (prefetched.current.account !== accountId) prefetched.current = { account: accountId, ids: new Set() };
+    const attempted = prefetched.current.ids;
+    const candidates: HistoryEntry[] = [];
+    for (const entry of visible) {
+      if (candidates.length + attempted.size >= 2) break;
+      const { bill, received } = entry;
+      if ((received ? !!bill.shareId : bill.user_id === accountId &&
+          !!(bill as BillSession & { __historyProjection?: boolean }).__historyProjection) &&
+          bill.calculationVersion === undefined && !attempted.has(bill.id) &&
+          calculateSettlements(billBreakdowns(bill)).length > 0) candidates.push(entry);
+    }
+    if (!candidates.length) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void import('../lib/securePayments').then(({ prefetchHistoryLedger }) => {
+        if (!active || useBillStore.getState().historyFetchState !== 'success') return;
+        for (const { bill } of candidates) {
+          attempted.add(bill.id);
+          void prefetchHistoryLedger(bill.id, accountId);
+        }
+      }).catch(() => {});
+    }, 100);
+    return () => { active = false; clearTimeout(timer); };
+  }, [visible, user?.id, historyFetchState]);
 
   const datedGroups = useMemo(() => {
     const groups: { key: string; label: string; records: HistoryEntry[] }[] = [];
@@ -282,7 +318,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
           {visible.length === 0 ? <div className="fs-history__no-results">{copy.noMatch}</div> : (
             <div className="fs-history__groups">{datedGroups.map(g => (
               <section key={g.key} className="fs-history__day"><h2>{g.label}</h2><div className="fs-history__entries">{g.records.map(({ bill, received, rowKey }) => {
-                const status = statusFor(bill, received);
+                const status = statusFor(bill, received, historySecurePayments?.[bill.id]);
                 const currency = bill.currency || 'VND';
                 const amount = formatCurrency(calculateBillTotals(bill).total, currency, locale);
                 const isGroup = bill.mode === 'TIMELINE';

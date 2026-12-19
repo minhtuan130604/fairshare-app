@@ -117,6 +117,7 @@ export function SingleBillWorkspace({
   return (
     <>
       <SingleBillPresentation
+        key={JSON.stringify([user?.id, currentBill.id, currentBill.shareId])}
         bill={currentBill}
         members={displayMembers}
         breakdowns={breakdowns}

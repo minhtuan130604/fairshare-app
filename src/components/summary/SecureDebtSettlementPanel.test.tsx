@@ -32,6 +32,7 @@ import { SecureDebtSettlementPanel } from './SecureDebtSettlementPanel';
 import { SingleBillPresentation } from '../singleBill/SingleBillPresentation';
 import { SINGLE_BILL_COPY } from '../singleBill/singleBillCopy';
 import type { PaymentStatus } from '../../lib/securePayments';
+import { bindOpeningHistoryLedger, clearHistoryLedgers, rememberHistoryLedger } from '../../lib/historyLedgerPrefetch';
 
 const bill = (id: string): BillSession => ({
   id, title: 'Dinner', date: '2026-01-01', currency: 'VND', members: [
@@ -74,7 +75,7 @@ describe('SecureDebtSettlementPanel lifecycle', () => {
     writeSecurePayment.mockResolvedValue(undefined);
     host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   });
-  afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers(); });
+  afterEach(() => { act(() => root.unmount()); host.remove(); clearHistoryLedgers(); vi.useRealTimers(); });
 
   it('invalidates a cached ledger before reading a newly verified CAS revision', async () => {
     await act(async () => root.render(<SecureDebtSettlementPanel bill={bill('bill-a')} locale="en" freshOnMount />));
@@ -206,13 +207,63 @@ describe('SecureDebtSettlementPanel lifecycle', () => {
       onTaxChange={noop} onTipChange={noop} onCategoryChange={noop} onOpenMembers={noop}
       onOpenAddItem={noop} onScanReceipt={noop} onNewBill={noop} onShare={noop} onRoulette={noop} />,
   );
-  function expectAggregate(amount: number, direction: string, source: string) {
+  function expectAggregate(amount: number | null, direction: string, source: string,
+    status = amount === null ? 'unverified' : amount === 0 ? 'confirmed' : 'pending') {
     const total = host.querySelector('.single-bill-settlement-total');
     expect(total?.getAttribute('data-direction')).toBe(direction);
     expect(total?.getAttribute('data-ledger-state')).toBe(source);
-    expect(total?.querySelector('strong')?.textContent).toBe(String(amount));
-    expect(host.querySelector('.single-bill-status')?.getAttribute('data-state')).toBe(amount === 0 ? 'confirmed' : 'pending');
+    expect(total?.querySelector('strong')?.textContent).toBe(amount === null ? '—' : String(amount));
+    expect(host.querySelector('.single-bill-status')?.getAttribute('data-state')).toBe(status);
   }
+
+  it('renders a matching prefetched balance immediately, but disables writes until the fresh ledger arrives', async () => {
+    const current = aggregateBill();
+    const revision = 'a'.repeat(32);
+    rememberHistoryLedger('account-a', current.id, [{ ...aggregateRow('confirmed'), financialRevision: revision }], Date.now() + 5000);
+    bindOpeningHistoryLedger(current, 'account-a', revision);
+    const fresh = deferred<ReturnType<typeof aggregateRow>[]>();
+    readSecureLedger.mockReturnValueOnce(fresh.promise);
+    await act(async () => renderAggregate(current));
+    expectAggregate(0, 'neutral', 'verified');
+    expect(buttonByText('Undo confirmation').disabled).toBe(true);
+    expect(invalidateSecureLedger).toHaveBeenCalledWith(current.id);
+    expect(readSecureLedger).toHaveBeenCalledWith(current.id, 'account-a');
+    await act(async () => fresh.resolve([aggregateRow('reported')]));
+    expectAggregate(50000, 'receive', 'verified');
+    expect(buttonByText('Confirm received').disabled).toBe(false);
+  });
+
+  it('never flashes the original debt while opening a settled bill or changing bills', async () => {
+    const current = aggregateBill();
+    const first = deferred<ReturnType<typeof aggregateRow>[]>();
+    readSecureLedger.mockReturnValueOnce(first.promise);
+    await act(async () => renderAggregate(current));
+    expectAggregate(null, 'neutral', 'unverified');
+    expect(host.querySelector('.single-bill-status')?.textContent?.trim()).toBe('Unverified');
+    await act(async () => first.resolve([aggregateRow('confirmed')]));
+    expectAggregate(0, 'neutral', 'verified');
+
+    const second = deferred<ReturnType<typeof aggregateRow>[]>();
+    readSecureLedger.mockReturnValueOnce(second.promise);
+    await act(async () => renderAggregate({ ...current, id: 'another-bill' }));
+    expectAggregate(null, 'neutral', 'unverified');
+    await act(async () => second.resolve([aggregateRow('pending')]));
+    expectAggregate(50000, 'receive', 'verified');
+  });
+
+  it('shows a verified personal balance without claiming all shared transfers are confirmed', async () => {
+    authState.user = { id: 'account-b' };
+    const current = { ...aggregateBill(), isSharedBill: true, shareId: 'share' };
+    current.members.push({ id: 'other', name: 'Other payer', avatarColor: '#333', userId: 'account-c' });
+    current.items[0].price = 150000;
+    current.items[0].assignedMemberIds.push('other');
+    const row = aggregateRow('confirmed');
+    readSecureLedger.mockResolvedValue([row]);
+    await act(async () => renderAggregate(current, 'payer', 50000, [
+      row, { fromMemberId: 'other', toMemberId: 'receiver', amount: 50000 },
+    ]));
+    expectAggregate(0, 'neutral', 'verified', 'unverified');
+  });
 
   it('updates the rendered owner balance from pending to confirmed and back after undo', async () => {
     const current = aggregateBill();
@@ -277,12 +328,12 @@ describe('SecureDebtSettlementPanel lifecycle', () => {
     expectAggregate(0, 'neutral', 'verified');
     const changed = { ...current, items: [{ ...current.items[0], price: 120000 }] };
     await act(async () => renderAggregate(changed, 'payer', 60000));
-    expectAggregate(60000, 'pay', 'estimated');
+    expectAggregate(null, 'neutral', 'unverified');
     await act(async () => renderAggregate(current, 'payer'));
-    expectAggregate(50000, 'pay', 'estimated');
+    expectAggregate(null, 'neutral', 'unverified');
     readSecureLedger.mockRejectedValue(new Error('offline'));
     await act(async () => buttonByText('Refresh').click());
-    expectAggregate(50000, 'pay', 'estimated');
+    expectAggregate(null, 'neutral', 'unverified');
   });
 
   it('ignores late mutation completion after the account changes', async () => {
