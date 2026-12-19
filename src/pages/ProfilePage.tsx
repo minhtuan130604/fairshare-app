@@ -159,7 +159,8 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   const [activeDialog, setActiveDialog] = useState<ProfileDialog | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [paymentSheetHeight, setPaymentSheetHeight] = useState(58);
-  const paymentDrag = useRef<{ pointer: number; startY: number; startHeight: number } | null>(null);
+  const [paymentSheetOffset, setPaymentSheetOffset] = useState(0);
+  const paymentDrag = useRef<{ pointer: number; startY: number } | null>(null);
   const hydratedAccountIdRef = useRef<string | null>(null);
   const activeDialogRef = useRef<ProfileDialog | null>(null);
   const profileSaveSessionRef = useRef(0);
@@ -299,6 +300,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
       hydrateDraftFromProfile(profile, user);
     }
     paymentDrag.current = null;
+    setPaymentSheetOffset(0);
     setPaymentSheetHeight(58);
     activeDialogRef.current = dialog;
     profileSaveSessionRef.current += 1;
@@ -313,8 +315,20 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
     nameSaveOperationRef.current += 1;
     paymentSaveOperationRef.current += 1;
     paymentDrag.current = null;
+    setPaymentSheetOffset(0);
     setActiveDialog(null);
     setIsAddMenuOpen(false);
+  };
+
+  const requestPaymentSheetDismiss = () => {
+    if (isSavingPaymentRef.current || imageUploadBusyRef.current || pendingRemoveMethod) return;
+    const dirty = bankName !== (profile?.bank_name || '') || accountNumber !== (profile?.account_number || '') ||
+      accountHolder !== (profile?.account_holder || '') || phoneNumber !== (profile?.phone_number || '') ||
+      russiaBank !== (profile?.russia_bank || '') || russiaAccountHolder !== (profile?.russia_account_holder || '') ||
+      russiaQrUrl !== (profile?.russia_qr_url || '');
+    if (!dirty || window.confirm({ vi: 'Đóng mà không lưu thay đổi?', en: 'Close without saving changes?', ru: 'Закрыть без сохранения?', zh: '关闭且不保存更改？' }[locale])) {
+      closeDialog();
+    }
   };
 
   useEffect(() => {
@@ -878,44 +892,40 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
       {activeDialog && (
         <div className="neo-profile-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeDialog(); }}>
           <div className={`neo-profile-dialog${activeDialog === 'payments' ? ' neo-profile-dialog--payments' : ''}`}
-            style={activeDialog === 'payments' ? { '--payment-sheet-height': `${paymentSheetHeight}dvh` } as CSSProperties : undefined}
+            style={activeDialog === 'payments' ? { '--payment-sheet-height': `${paymentSheetHeight}dvh`, '--payment-sheet-transform': paymentSheetOffset > 0 ? `translateY(${paymentSheetOffset}px)` : 'none' } as CSSProperties : undefined}
+            data-payment-dragging={activeDialog === 'payments' && paymentSheetOffset > 0 ? 'true' : undefined}
             role="dialog" aria-modal="true" aria-labelledby="neo-profile-dialog-title" tabIndex={-1} ref={dialogRef}>
             {activeDialog === 'payments' ? (
               <button type="button" className="neo-profile-payment-grip"
-                aria-label={{ vi: 'Mở rộng hoặc thu gọn thẻ thanh toán', en: 'Expand or collapse payment sheet', ru: 'Развернуть или свернуть реквизиты', zh: '展开或收起付款设置' }[locale]}
-                aria-expanded={paymentSheetHeight > 70}
-                onClick={event => { if (event.detail === 0) setPaymentSheetHeight(height => height > 70 ? 58 : 90); }}
+                aria-label={{ vi: 'Kéo xuống để đóng thẻ thanh toán', en: 'Drag down to close payment sheet', ru: 'Потяните вниз, чтобы закрыть реквизиты', zh: '向下拖动以关闭付款设置' }[locale]}
+                onClick={event => { if (event.detail === 0) requestPaymentSheetDismiss(); }}
                 onPointerDown={event => {
-                  if (!event.isPrimary || event.button !== 0) return;
-                  paymentDrag.current = { pointer: event.pointerId, startY: event.clientY, startHeight: paymentSheetHeight };
+                  if (!event.isPrimary || event.button !== 0 || paymentDrag.current ||
+                      isSavingPaymentRef.current || imageUploadBusyRef.current || pendingRemoveMethod) return;
+                  paymentDrag.current = { pointer: event.pointerId, startY: event.clientY };
                   event.currentTarget.setPointerCapture(event.pointerId);
                 }}
                 onPointerMove={event => {
                   const drag = paymentDrag.current;
                   if (drag?.pointer !== event.pointerId) return;
-                  setPaymentSheetHeight(Math.max(38, Math.min(90, drag.startHeight + (drag.startY - event.clientY) / window.innerHeight * 100)));
+                  setPaymentSheetOffset(Math.max(0, event.clientY - drag.startY));
                 }}
-                onPointerCancel={() => {
-                  const drag = paymentDrag.current;
-                  if (drag) setPaymentSheetHeight(drag.startHeight);
+                onPointerCancel={event => {
+                  if (paymentDrag.current?.pointer !== event.pointerId) return;
                   paymentDrag.current = null;
+                  setPaymentSheetOffset(0);
+                }}
+                onLostPointerCapture={event => {
+                  if (paymentDrag.current?.pointer !== event.pointerId) return;
+                  paymentDrag.current = null;
+                  setPaymentSheetOffset(0);
                 }}
                 onPointerUp={event => {
                   const drag = paymentDrag.current;
                   if (drag?.pointer !== event.pointerId) return;
                   paymentDrag.current = null;
-                  const distance = event.clientY - drag.startY;
-                  if (distance > 100 && drag.startHeight <= 58 && !isSavingPayment && !isUploadingImage && !pendingRemoveMethod) {
-                    const dirty = bankName !== (profile?.bank_name || '') || accountNumber !== (profile?.account_number || '') ||
-                      accountHolder !== (profile?.account_holder || '') || phoneNumber !== (profile?.phone_number || '') ||
-                      russiaBank !== (profile?.russia_bank || '') || russiaAccountHolder !== (profile?.russia_account_holder || '') ||
-                      russiaQrUrl !== (profile?.russia_qr_url || '');
-                    if (!dirty || window.confirm({ vi: 'Đóng mà không lưu thay đổi?', en: 'Close without saving changes?', ru: 'Закрыть без сохранения?', zh: '关闭且不保存更改？' }[locale])) {
-                      closeDialog();
-                      return;
-                    }
-                  }
-                  setPaymentSheetHeight(distance < -25 ? 90 : distance > 25 ? 58 : drag.startHeight > 70 ? 58 : 90);
+                  setPaymentSheetOffset(0);
+                  if (event.clientY - drag.startY >= 100) requestPaymentSheetDismiss();
                 }}
               />
             ) : <div className="neo-profile-dialog-grip" aria-hidden="true" />}

@@ -843,8 +843,55 @@ it('offers both payment methods directly and skips writing an empty profile', as
   await click(trigger);
   await click(host.querySelector('[data-payment-method="vietqr"]'));
   expect(host.querySelector('.neo-profile-payment-choices')).toBeNull();
-  expect(host.querySelector('.neo-profile-payment-grip')?.getAttribute('aria-expanded')).toBe('true');
+  expect(host.querySelector<HTMLElement>('.neo-profile-dialog')?.style.getPropertyValue('--payment-sheet-height')).toBe('90dvh');
   expect(host.querySelector('.neo-profile-payment-footer')?.textContent).toContain(t('saveProfileBtn', 'en'));
+});
+
+function paymentGripPointer(grip: HTMLButtonElement, type: string, clientY: number) {
+  return act(async () => {
+    grip.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, clientY, button: 0 }));
+  });
+}
+
+it('payment grip translates without resizing and dismisses at either sheet height', async () => {
+  await mountApp(); await openProfilePage();
+  const trigger = host.querySelector('.neo-profile-payment-action');
+  await click(trigger);
+  const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog--payments');
+  const grip = () => {
+    const node = host.querySelector<HTMLButtonElement>('.neo-profile-payment-grip')!;
+    Object.defineProperty(node, 'setPointerCapture', { configurable: true, value: vi.fn() });
+    return node;
+  };
+  const drag = grip();
+  await paymentGripPointer(drag, 'pointerdown', 200);
+  await paymentGripPointer(drag, 'pointermove', 150);
+  expect(dialog()?.style.getPropertyValue('--payment-sheet-transform')).toBe('none');
+  await paymentGripPointer(drag, 'pointerup', 150);
+  await paymentGripPointer(drag, 'pointerdown', 200);
+  await paymentGripPointer(drag, 'pointermove', 250);
+  expect(dialog()?.style.getPropertyValue('--payment-sheet-transform')).toBe('translateY(50px)');
+  expect(dialog()?.style.getPropertyValue('--payment-sheet-height')).toBe('58dvh');
+  await paymentGripPointer(drag, 'pointerup', 250);
+  expect(dialog()?.style.getPropertyValue('--payment-sheet-transform')).toBe('none');
+  await paymentGripPointer(drag, 'pointerdown', 200);
+  await paymentGripPointer(drag, 'pointermove', 330);
+  await paymentGripPointer(drag, 'pointercancel', 330);
+  expect(dialog()?.style.getPropertyValue('--payment-sheet-transform')).toBe('none');
+  await paymentGripPointer(drag, 'pointerdown', 200);
+  await paymentGripPointer(drag, 'pointerup', 330);
+  expect(dialog()).toBeNull();
+
+  await click(trigger);
+  await click(host.querySelector('[data-payment-method="vietqr"]'));
+  expect(dialog()?.style.getPropertyValue('--payment-sheet-height')).toBe('90dvh');
+  const expandedGrip = grip();
+  await paymentGripPointer(expandedGrip, 'pointerdown', 200);
+  await paymentGripPointer(expandedGrip, 'pointermove', 330);
+  expect(dialog()?.style.getPropertyValue('--payment-sheet-height')).toBe('90dvh');
+  expect(dialog()?.style.getPropertyValue('--payment-sheet-transform')).toBe('translateY(130px)');
+  await paymentGripPointer(expandedGrip, 'pointerup', 330);
+  expect(dialog()).toBeNull();
 });
 
 it('payment save waits for the result, retains the draft on failure and permits retry', async () => {
@@ -873,13 +920,6 @@ it('payment save waits for the result, retains the draft on failure and permits 
     expect(paymentTrigger).not.toBeNull();
 
     await click(paymentTrigger);
-
-    const grip = host.querySelector<HTMLButtonElement>('.neo-profile-payment-grip');
-    expect(grip?.getAttribute('aria-expanded')).toBe('false');
-    await click(grip);
-    expect(grip?.getAttribute('aria-expanded')).toBe('true');
-    await click(grip);
-    expect(grip?.getAttribute('aria-expanded')).toBe('false');
 
     const dialog = () =>
       host.querySelector<HTMLElement>(
@@ -913,6 +953,15 @@ it('payment save waits for the result, retains the draft on failure and permits 
     await type(accountInput()!, '987654321');
 
     expect(accountInput()?.value).toBe('987654321');
+    const confirmDismiss = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirmDismiss);
+    const grip = dialog()!.querySelector<HTMLButtonElement>('.neo-profile-payment-grip')!;
+    Object.defineProperty(grip, 'setPointerCapture', { configurable: true, value: vi.fn() });
+    await paymentGripPointer(grip, 'pointerdown', 200);
+    await paymentGripPointer(grip, 'pointerup', 330);
+    expect(confirmDismiss).toHaveBeenCalledOnce();
+    expect(accountInput()?.value).toBe('987654321');
+    expect(dialog()?.style.getPropertyValue('--payment-sheet-transform')).toBe('none');
 
     await act(async () => useProfileStore.setState(state => ({ profile: { ...state.profile!, account_number: 'cloud-payment' } })));
     expect(accountInput()?.value).toBe('987654321');
@@ -948,6 +997,11 @@ it('payment save waits for the result, retains the draft on failure and permits 
         display_name: 'Original profile',
       })
     );
+
+    await paymentGripPointer(grip, 'pointerdown', 200);
+    await paymentGripPointer(grip, 'pointerup', 330);
+    expect(confirmDismiss).toHaveBeenCalledOnce();
+    expect(dialog()).not.toBeNull();
 
     // Simulate a failed save.
     await act(async () => pending.resolve(false));
