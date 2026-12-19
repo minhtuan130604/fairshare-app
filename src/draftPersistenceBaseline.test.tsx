@@ -847,6 +847,36 @@ it('offers both payment methods directly and skips writing an empty profile', as
   expect(host.querySelector('.neo-profile-payment-footer')?.textContent).toContain(t('saveProfileBtn', 'en'));
 });
 
+it.each([
+  { vietqr: false, sbp: false, height: '58dvh' },
+  { vietqr: true, sbp: false, height: '58dvh' },
+  { vietqr: false, sbp: true, height: '58dvh' },
+  { vietqr: true, sbp: true, height: '90dvh' },
+])('opens and reopens payment sheet at $height with saved VietQR=$vietqr and SBP=$sbp', async ({ vietqr, sbp, height }) => {
+  useProfileStore.setState(state => ({
+    profile: {
+      ...state.profile!,
+      account_number: vietqr ? '123456789' : '',
+      account_holder: vietqr ? 'TEST HOLDER' : '',
+      phone_number: sbp ? '79000000000' : '',
+      russia_account_holder: sbp ? 'TEST RECEIVER' : '',
+    },
+  }));
+  await mountApp(); await openProfilePage();
+  const trigger = host.querySelector('.neo-profile-payment-action');
+  const dialog = () => host.querySelector<HTMLElement>('.neo-profile-dialog--payments');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await click(trigger);
+    expect(dialog()?.style.getPropertyValue('--payment-sheet-height')).toBe(height);
+    expect(dialog()?.style.getPropertyValue('--payment-sheet-transform')).toBe('none');
+    const values = Array.from(dialog()?.querySelectorAll('input') ?? [], input => input.value);
+    expect(values.includes('123456789')).toBe(vietqr);
+    expect(values.includes('79000000000')).toBe(sbp);
+    await click(dialog()?.querySelector('.neo-profile-close') ?? null);
+    expect(dialog()).toBeNull();
+  }
+});
+
 function paymentGripPointer(grip: HTMLButtonElement, type: string, clientY: number) {
   return act(async () => {
     grip.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, clientY, button: 0 }));

@@ -217,6 +217,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
     if (ownedProfile?.account_number || ownedProfile?.account_holder) initialMethods.push('vietqr');
     if (ownedProfile?.phone_number || ownedProfile?.russia_account_holder || ownedProfile?.russia_qr_url) initialMethods.push('sbp');
     setActiveMethods(initialMethods);
+    return initialMethods.length;
   };
 
   useEffect(() => {
@@ -296,12 +297,12 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   const openDialog = (dialog: ProfileDialog) => {
     cancelImageUpload();
     setMessage('');
-    if (dialog === 'profile' || dialog === 'payments') {
-      hydrateDraftFromProfile(profile, user);
-    }
+    const methodCount = dialog === 'profile' || dialog === 'payments'
+      ? hydrateDraftFromProfile(profile, user)
+      : 0;
     paymentDrag.current = null;
     setPaymentSheetOffset(0);
-    setPaymentSheetHeight(58);
+    setPaymentSheetHeight(methodCount >= 2 ? 90 : 58);
     activeDialogRef.current = dialog;
     profileSaveSessionRef.current += 1;
     setActiveDialog(dialog);
