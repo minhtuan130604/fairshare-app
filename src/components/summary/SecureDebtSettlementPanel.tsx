@@ -460,8 +460,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, o
         <div role="status" aria-live="polite" className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 dark:bg-emerald-400/10 sm:flex-nowrap">
           <span className="relative grid h-[104px] w-[104px] shrink-0 place-items-center text-emerald-700 dark:text-emerald-200" aria-hidden="true">
             <CheckCheck size={38} />
-            <img src="/mascots/pip-settled-light.png" alt="" className="absolute inset-0 h-full w-full object-contain dark:hidden" onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
-            <img src="/mascots/pip-settled-dark.png" alt="" className="absolute inset-0 hidden h-full w-full object-contain dark:block" onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
+            <img src="/mascots/pip-settled-light.png" alt="" className="absolute inset-0 h-full w-full object-contain" onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-bold text-emerald-800 dark:text-emerald-200">{settledWords.title}</p>

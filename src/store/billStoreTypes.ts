@@ -18,6 +18,9 @@ export type BillSaveState = Omit<BillSaveResult, 'status'> & {
   status: BillSaveResult['status'] | 'queued' | 'saving';
 };
 
+export type HistoryPaymentStatus = 'PAID' | 'PENDING' | 'UNKNOWN' | 'NONE';
+export type HistorySecurePayment = { bill: BillSession; keys: string[] | null; status?: HistoryPaymentStatus };
+
 type HistoryFetchState = 'idle' | 'loading' | 'success' | 'error';
 type BillPersistenceHydration = 'pending' | 'ready' | 'quarantined';
 
@@ -29,7 +32,7 @@ export interface BillState {
   currentBill: BillSession | null;
   history: BillSession[];
   recordedHistory: BillSession[] | null;
-  historySecurePayments: Record<string, { bill: BillSession; keys: string[] | null }>;
+  historySecurePayments: Record<string, HistorySecurePayment>;
   historyFetchState: HistoryFetchState;
   savedGroups: MemberGroup[];
   sharedBills: (BillSession & { sharedBy?: string; shareId?: string; isSharedBill?: boolean })[];

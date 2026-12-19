@@ -1143,7 +1143,13 @@ export const useBillStore = create<BillState>()(
             const bill = myBills.find(candidate => candidate.id === row?.id);
             const keys: unknown = row?.secure_confirmed_transfer_keys;
             if (bill && (keys === null || (Array.isArray(keys) && keys.every(key => typeof key === 'string')))) {
-              historySecurePayments[bill.id] = { bill, keys };
+              const status = row.secure_payment_status;
+              historySecurePayments[bill.id] = {
+                bill, keys,
+                ...(status === undefined ? {} : {
+                  status: status === 'PAID' || status === 'PENDING' || status === 'NONE' ? status : 'UNKNOWN',
+                }),
+              };
             }
           }
           hydrate(() => set({

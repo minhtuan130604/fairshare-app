@@ -3,10 +3,11 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BillSession } from '../types/bill';
+import type { HistorySecurePayment } from '../store/billStoreTypes';
 import { settlementKey } from '../utils/settlementKeys';
 
 const storeState = vi.hoisted(() => ({
-  history: [] as BillSession[], recordedHistory: [] as BillSession[], localHistory: [] as BillSession[], sharedBills: [] as BillSession[], cloudSaves: {}, historySecurePayments: {} as Record<string, { bill: BillSession; keys: string[] | null }>, historyFetchState: 'success', isSyncing: false, syncError: null as string | null,
+  history: [] as BillSession[], recordedHistory: [] as BillSession[], localHistory: [] as BillSession[], sharedBills: [] as BillSession[], cloudSaves: {}, historySecurePayments: {} as Record<string, HistorySecurePayment>, historyFetchState: 'success', isSyncing: false, syncError: null as string | null,
   loadBillFromHistory: vi.fn(), deleteBillFromHistory: vi.fn(), deleteSharedBill: vi.fn(), initializeNewBill: vi.fn(), syncHistory: vi.fn(), fetchUserBills: vi.fn(),
 }));
 vi.mock('../store/useBillStore', () => ({ hasLegacyHistoryRecovery: () => false, useBillStore: Object.assign((selector: (state: typeof storeState) => unknown) => selector(storeState), { getState: () => storeState }) }));
@@ -38,6 +39,25 @@ describe('HistoryPage settlement status', () => {
     expect(statusText(pending.id)).toContain('Pending');
     expect(statusText(changed.id)).toContain('Unconfirmed');
     expect(paid.settled_transfers).toEqual([]);
+  });
+  it('uses the server status for fractional transfers without trusting legacy rounded keys or stale rows', () => {
+    const paid = bill('fraction-paid', 9999999);
+    paid.members.push(...['c', 'd', 'e', 'f'].map(id => ({ id, name: id, avatarColor: '' })));
+    paid.items[0].assignedMemberIds = paid.members.map(member => member.id);
+    const pending = bill('fraction-pending', 9999999);
+    const changed = bill('fraction-changed', 9999999);
+    const unknown = bill('fraction-unknown', 9999999);
+    storeState.historySecurePayments = {
+      [paid.id]: { bill: paid, keys: ['b', 'c', 'd', 'e', 'f'].map(id => id + '>a:1666667'), status: 'PAID' },
+      [pending.id]: { bill: pending, keys: [], status: 'PENDING' },
+      [changed.id]: { bill: bill(changed.id, 100), keys: ['b>a:50'], status: 'PAID' },
+      [unknown.id]: { bill: unknown, keys: null, status: 'UNKNOWN' },
+    };
+    render([paid, pending, changed, unknown]);
+    expect(statusText(paid.id)).toContain('Paid');
+    expect(statusText(pending.id)).toContain('Pending');
+    expect(statusText(changed.id)).toContain('Unconfirmed');
+    expect(statusText(unknown.id)).toContain('Unconfirmed');
   });
   it('shows canonical paid, unresolved legacy and unpaid statuses, and filters only canonical PAID', () => {
     const canonical = bill('canonical-paid', 100.4, [settlementKey({ fromMemberId: 'b', toMemberId: 'a', amount: 50.2 })]);

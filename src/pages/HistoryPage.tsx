@@ -13,6 +13,7 @@ import { calculateBillTotals, calculateMemberBreakdowns, calculateTimelineBreakd
 import { settledSettlementKeys, settlementKey, unresolvedSettlementKeys } from '../utils/settlementKeys';
 import { formatCurrency } from '../utils/formatters';
 import type { BillSession } from '../types/bill';
+import type { HistorySecurePayment } from '../store/billStoreTypes';
 import './HistoryPage.css';
 
 interface HistoryPageProps {
@@ -37,8 +38,11 @@ function normalize(value: string) {
 function billBreakdowns(bill: BillSession) {
   return bill.mode === 'TIMELINE' ? calculateTimelineBreakdowns(bill) : calculateMemberBreakdowns(bill);
 }
-function statusFor(bill: BillSession, received: boolean, secure?: { bill: BillSession; keys: string[] | null }): 'PAID' | 'PENDING' | 'RECEIVED' | 'UNKNOWN' | 'NONE' {
+function statusFor(bill: BillSession, received: boolean, secure?: HistorySecurePayment): 'PAID' | 'PENDING' | 'RECEIVED' | 'UNKNOWN' | 'NONE' {
   if (received) return 'RECEIVED';
+  // The canonical server ledger already checked the complete financial revision.
+  // Never reinterpret its rounded transfer keys using local decimal calculations.
+  if (secure?.status !== undefined) return secure.bill === bill ? secure.status : 'UNKNOWN';
   const transfers = calculateSettlements(billBreakdowns(bill));
   if (!transfers.length) return 'NONE';
   const legacy = Array.isArray(bill.settled_transfers) ? bill.settled_transfers : [];

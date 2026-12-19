@@ -861,8 +861,7 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, onLedgerSnapsh
           <div role="status" aria-live="polite" className="settlement-p258-complete">
             <span className="settlement-p258-complete__art" aria-hidden="true">
               <CheckCircle2 size={38} />
-              <img src="/mascots/pip-settled-light.png" alt="" className="settlement-p258-complete__light" onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
-              <img src="/mascots/pip-settled-dark.png" alt="" className="settlement-p258-complete__dark" onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
+              <img src="/mascots/pip-settled-light.png" alt="" className="settlement-p258-complete__image" onError={event => { event.currentTarget.style.visibility = 'hidden'; }} />
             </span>
             <span className="settlement-p258-complete__copy">
               <strong>{locale === 'vi' ? 'Đã đánh dấu hoàn tất!' : locale === 'ru' ? 'Все переводы отмечены завершёнными!' : locale === 'zh' ? '所有转账已标记为完成！' : 'All transfers marked complete!'}</strong>
