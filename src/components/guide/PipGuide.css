@@ -24,3 +24,18 @@
 .pip-guide__actions button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 44px; min-width: 44px; padding: 0 10px; border-radius: 10px; font-size: 13px; font-weight: 650; }
 .pip-guide__actions button:first-child { margin-inline-end: auto; }
 .pip-guide__actions .pip-guide__next { background: var(--accent); color: var(--accent-ink); padding-inline: 13px; }
+
+
+/* Final release spotlight repair:
+   preserve the active guide shadow against component-specific styles. */
+.pip-guide__target[data-pip-guide="single-add"],
+.pip-guide__target[data-pip-guide="single-members"],
+.pip-guide__target[data-pip-guide="group-add-expense"],
+.pip-guide__target[data-pip-guide="reports-total"] {
+  position: relative !important;
+  z-index: 1001 !important;
+  box-shadow:
+    0 0 0 3px var(--fs-primary),
+    0 0 0 9999px rgb(5 12 28 / .7) !important;
+  border-radius: 12px;
+}
