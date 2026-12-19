@@ -30,6 +30,7 @@ import './components/groupBills/GroupBillsScreen.css';
 import { WorkspaceContent, type WorkspaceTab } from './components/WorkspaceContent';
 import { WorkspaceLoading, WorkspaceInitError } from './components/layout/WorkspaceStartup';
 import { FirstSignInGuide } from './components/guide/PipGuide';
+import { guideSessionId, prefetchGuideEligibility } from './components/guide/guideEligibility';
 import { LegacyRecoveryPanel } from './components/layout/LegacyRecoveryPanel';
 import { useOwnedBillRealtime } from './hooks/useOwnedBillRealtime';
 import { useWorkspaceBootstrap } from './hooks/useWorkspaceBootstrap';
@@ -80,6 +81,10 @@ function AppContent() {
   const { user, session, isTransitioning } = useAuthStore();
   const userId = user?.id;
   const identityEpoch = captureIdentitySession().epoch;
+  const pipSessionId = session?.user.id === userId ? guideSessionId(session?.access_token) : undefined;
+  useLayoutEffect(() => {
+    void prefetchGuideEligibility(userId, identityEpoch, pipSessionId);
+  }, [userId, identityEpoch, pipSessionId]);
   const { locale } = useLocale();
   useAutoSaveBill();
 
@@ -185,8 +190,11 @@ function AppContent() {
 
       {activePage === 'workspace' && session?.user.id === userId && !versioned &&
         !isBillReadOnly(currentBill, userId) && !isScanOpen && !isShareOpen && !isRouletteOpen && (
-          <FirstSignInGuide key={`${userId}:${identityEpoch}:${isTimelineViewer}`} kind={isTimelineViewer ? 'group' : 'single'} />
+          <FirstSignInGuide key={`${userId}:${identityEpoch}:${pipSessionId}:${isTimelineViewer}`} sessionId={pipSessionId} kind={isTimelineViewer ? 'group' : 'single'} />
         )}
+      {activePage === 'analytics' && session?.user.id === userId && (
+        <FirstSignInGuide key={`${userId}:${identityEpoch}:${pipSessionId}:reports`} sessionId={pipSessionId} kind="reports" />
+      )}
 
       <MobileNav
         activeTab={mobileTab}
@@ -218,7 +226,6 @@ function AppContent() {
           <main className="mx-auto max-w-7xl px-4 pt-6 lg:pb-6 sm:px-6 lg:px-8">
             <Suspense fallback={<p className="py-12 text-center text-ink-2">{t('loading', locale)}</p>}>
               <SpendingAnalyticsDashboard />
-              {session?.user.id === userId && <FirstSignInGuide key={`${userId}:${identityEpoch}:reports`} kind="reports" />}
             </Suspense>
           </main>
         )}

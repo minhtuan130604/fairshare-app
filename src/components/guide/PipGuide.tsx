@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { useLocale } from '../../hooks/useLocale';
 import { supabase } from '../../lib/supabase';
@@ -6,6 +6,7 @@ import { captureIdentitySession } from '../../lib/accountIdentity';
 import { bounded } from '../../store/saveQueue';
 import { PipCoverageArt } from '../ui/PipCoverageArt';
 import { guideCopy, type GuideKind } from './pipGuideCopy';
+import { claimWithGuideEligibility, guideEligibilityIsCurrent, guideEligibilityScope } from './guideEligibility';
 import './PipGuide.css';
 
 export type GuideRect = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom' | 'width' | 'height'>;
@@ -30,53 +31,65 @@ export function calculateGuidePlacement(target: GuideRect, dialog: Pick<GuideRec
 
 // App intentionally remounts this component when the workspace changes. Keep
 // server claim results outside that lifecycle, but never across identity epochs.
-type GuideClaim = { request: Promise<boolean>; delivered: boolean };
+type GuideClaim = { request: Promise<boolean>; presentation: Promise<boolean>; delivered: boolean; denied: boolean };
 const guideClaims = new Map<GuideKind, GuideClaim>();
 let guideScope = '';
 
-export function FirstSignInGuide({ kind }: { kind: GuideKind }) {
-  const [open, setOpen] = useState(false);
+export function FirstSignInGuide({ kind, sessionId }: { kind: GuideKind; sessionId?: string }) {
+  const [markDelivered, setMarkDelivered] = useState<(() => void) | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const session = captureIdentitySession();
     const client = supabase;
     if (!session.owner || !client || typeof HTMLDialogElement.prototype.show !== 'function') return;
-    const scope = `${session.owner}:${session.epoch}`;
+    const scope = guideEligibilityScope(session.owner, session.epoch, sessionId);
     if (guideScope !== scope) {
       guideClaims.clear();
       guideScope = scope;
     }
     let entry = guideClaims.get(kind);
     if (!entry) {
-      const request = Promise.resolve().then(async () => {
-        if (!session.current()) return false;
-        const { data, error } = await bounded(client.rpc('fairshare_claim_first_sign_in_bill_guide', { p_kind: kind }));
-        if (error || typeof data !== 'boolean') throw error || new Error('Invalid guide claim');
-        return data;
-      });
-      const created: GuideClaim = { request, delivered: false };
+      let show!: (eligible: boolean) => void;
+      const presentation = new Promise<boolean>(resolve => { show = resolve; });
+      const current = () => session.current() && guideScope === scope && guideEligibilityIsCurrent(scope, sessionId);
+      const request = Promise.resolve().then(() => claimWithGuideEligibility(
+        scope, sessionId, kind, current, () => show(true), async () => {
+          if (!current()) return false;
+          const { data, error } = await bounded(client.rpc('fairshare_claim_first_sign_in_bill_guide', { p_kind: kind }));
+          if (error || typeof data !== 'boolean') throw error || new Error('Invalid guide claim');
+          return data;
+        },
+      ));
+      const created: GuideClaim = { request, presentation, delivered: false, denied: false };
       guideClaims.set(kind, created);
-      // A failure is not proof that the guide was already claimed. Permit a
-      // later mount to retry without polling or repeating successful claims.
-      void request.catch(() => {
+      void request.then(claimed => {
+        created.denied = !claimed;
+        show(claimed);
+      }, () => {
+        created.denied = true;
+        show(false);
         if (guideClaims.get(kind) === created) guideClaims.delete(kind);
       });
       entry = created;
     }
     const claim = entry;
     let active = true;
-    void claim.request.then(claimed => {
-      if (!claimed || !active || !session.current() || claim.delivered) return;
-      claim.delivered = true;
-      setOpen(true);
+    void claim.presentation.then(claimed => {
+      if (!claimed || !active || !session.current() || claim.delivered || claim.denied || guideScope !== scope) return;
+      setMarkDelivered(() => () => { claim.delivered = true; });
     }, () => {});
+    const closeDenied = () => {
+      if (active && session.current() && guideScope === scope) setMarkDelivered(null);
+    };
+    void claim.request.then(claimed => { if (!claimed) closeDenied(); }, closeDenied);
     return () => { active = false; };
-  }, [kind]);
+  }, [kind, sessionId]);
 
-  return open ? <PipGuide kind={kind} onClose={() => setOpen(false)} /> : null;
+  return markDelivered ? <PipGuide kind={kind} onPresented={markDelivered}
+    onClose={() => { markDelivered(); setMarkDelivered(null); }} /> : null;
 }
 
-function PipGuide({ kind, onClose }: { kind: GuideKind; onClose: () => void }) {
+function PipGuide({ kind, onClose, onPresented }: { kind: GuideKind; onClose: () => void; onPresented: () => void }) {
   const { locale } = useLocale();
   const copy = guideCopy[locale];
   const [index, setIndex] = useState(0);
@@ -118,6 +131,7 @@ function PipGuide({ kind, onClose }: { kind: GuideKind; onClose: () => void }) {
     dialog.style.width = placement.width + 'px';
     dialog.style.margin = '0';
     dialog.style.visibility = 'visible';
+    onPresented();
   };
 
   useLayoutEffect(() => {
@@ -125,24 +139,33 @@ function PipGuide({ kind, onClose }: { kind: GuideKind; onClose: () => void }) {
     if (!dialog) return;
     // The guide is positioned over the current page and must not make the page inert.
     // showModal() disables document scrolling until the guide closes.
+    dialog.style.visibility = 'hidden';
     dialog.show();
-    const target = findTarget();
-    target?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-    let attempts = 0;
-    let retryTimer: number | undefined;
-    const positionWhenReady = () => {
-      if (findTarget() || attempts >= 20) {
-        positionGuide();
-        return;
-      }
-      attempts += 1;
-      retryTimer = window.setTimeout(positionWhenReady, 50);
+    // Position in this layout pass when the destination is already rendered.
+    // Watch only while waiting for a visible marker (e.g. a lazy reports page).
+    const present = () => {
+      const target = findTarget();
+      if (!target) return;
+      observer.disconnect();
+      target.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
+      positionGuide();
     };
-    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(positionWhenReady); });
-    window.addEventListener('resize', positionGuide);
-    window.addEventListener('scroll', positionGuide, true);
+    const observer = new MutationObserver(present);
+    const observe = () => observer.observe(document.body, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['class', 'style', 'hidden', 'aria-hidden'] });
+    const reposition = () => {
+      if (findTarget()) observer.disconnect();
+      else observe();
+      positionGuide();
+    };
+    observe();
+    present();
+    window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', reposition, true);
     return () => {
-      cancelAnimationFrame(frame); if (retryTimer !== undefined) window.clearTimeout(retryTimer); window.removeEventListener('resize', positionGuide); window.removeEventListener('scroll', positionGuide, true);
+      observer.disconnect();
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', reposition, true);
       targetRef.current?.classList.remove('pip-guide__target'); targetRef.current = null;
       if (dialog.open) dialog.close();
     };
