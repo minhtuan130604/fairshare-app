@@ -26,6 +26,8 @@ type Props = {
   bill: BillSession;
   locale: Locale;
   profileLookup?: ProfileLookup;
+  ownPaymentMissing?: boolean;
+  onOpenPaymentProfile?: () => void;
   saveVersion?: number;
   saving?: boolean;
   freshOnMount?: boolean;
@@ -83,16 +85,20 @@ const copy = {
   },
 } as const;
 
-function actionFor(row: SecureTransfer): PaymentAction | null {
-  if (row.status === 'legacy_locked') return null;
-  if (row.status === 'pending' && row.canReport) return 'report';
+function actionFor(row: SecureTransfer, viewerUserId: string | null): PaymentAction | null {
+  if (!viewerUserId || row.status === 'legacy_locked') return null;
+  const canConfirm = row.canConfirm && row.receiverUserId === viewerUserId && row.payerUserId !== viewerUserId;
+  const canReport = row.canReport && row.payerUserId === viewerUserId &&
+    !!row.receiverUserId && row.receiverUserId !== viewerUserId;
+  if (row.status === 'pending') {
+    if (canConfirm) return 'confirm';
+    if (canReport) return 'report';
+  }
   if (row.status === 'reported') {
-    if (row.canConfirm) return 'confirm';
-    if (row.canReport) return 'cancel_report';
+    if (canConfirm) return 'confirm';
+    if (canReport) return 'cancel_report';
   }
-  if (row.status === 'confirmed' && row.canConfirm) {
-    return 'undo_confirmation';
-  }
+  if (row.status === 'confirmed' && canConfirm) return 'undo_confirmation';
   return null;
 }
 
@@ -170,7 +176,7 @@ export function SecureDebtSettlementPanel(props: Props) {
     {...props} viewerUserId={viewerUserId} epoch={epoch} />;
 }
 
-function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, saveVersion, saving = false, freshOnMount = false, onLedgerSnapshot }: Props & {
+function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, ownPaymentMissing, onOpenPaymentProfile, saveVersion, saving = false, freshOnMount = false, onLedgerSnapshot }: Props & {
   viewerUserId: string | null; epoch: number;
 }) {
   const tr = copy[locale] ?? copy.vi;
@@ -316,6 +322,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
 
   async function act(row: SecureTransfer, action: PaymentAction) {
     if (actionLock.current || loading || !viewerUserId || !owns()) return;
+    if (!paymentV2Preview && (!currentRows.current?.includes(row) || actionFor(row, viewerUserId) !== action)) return;
     if (paymentV2Preview && (!paymentV2Actions || currentView.current.saving ||
         !currentRows.current?.includes(row) || !paymentSnapshotMatches(row, currentView.current.viewKey) ||
         paymentActionV2(row, viewerUserId) !== action)) return;
@@ -361,13 +368,30 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
     }
   }
 
+  // Clear the published snapshot when the panel actually leaves, not on
+  // every transient loading/action state change.
+  useLayoutEffect(() => () => onLedgerSnapshot?.(null), [onLedgerSnapshot]);
+
   useLayoutEffect(() => {
     if (!onLedgerSnapshot) return;
-    onLedgerSnapshot(scope && rows && readScope === scopeRef.current && !loading && !error && !saving && !acting && owns()
-      ? { scope, rows } : null);
-    return () => onLedgerSnapshot(null);
+    if (!scope || !rows || readScope !== scopeRef.current || error || saving || !owns()) {
+      onLedgerSnapshot(null);
+      return;
+    }
+    // While an RPC is pending, retain the last server-verified balance for
+    // this exact scope. Never publish optimistic or intermediate write rows.
+    if (!loading && !acting) onLedgerSnapshot({ scope, rows });
   }, [onLedgerSnapshot, scope, scopeKey, rows, readScope, loading, error, saving, acting, owns]);
 
+  const missingPayment = ({
+    vi: { title: 'Bạn chưa có thông tin chuyển khoản', hint: 'Thêm ngân hàng hoặc mã QR trong Hồ sơ để người trả biết cách chuyển tiền.', open: 'Thêm thông tin thanh toán', unlinked: 'Chưa có thông tin chuyển khoản được chia sẻ. Hãy hỏi người nhận.' },
+    en: { title: 'You have not set up payment details', hint: 'Add your bank or QR details in Profile so payers know how to transfer money.', open: 'Add payment details', unlinked: 'No shared payment details. Ask the recipient.' },
+    ru: { title: 'Вы не указали реквизиты', hint: 'Добавьте реквизиты или QR-код в профиле.', open: 'Добавить реквизиты', unlinked: 'Нет доступных реквизитов. Уточните у получателя.' },
+    zh: { title: '您尚未设置收款信息', hint: '请在个人资料中添加银行信息或二维码，以便付款人转账。', open: '添加收款信息', unlinked: '没有共享的收款信息，请联系收款人。' },
+  })[locale];
+  const showOwnMissing = ownPaymentMissing && !loading && !error &&
+    rows?.some(row => row.receiverUserId === viewerUserId && row.status !== 'confirmed');
+  const guestPending = { vi: 'Chưa xác nhận', en: 'Not confirmed', ru: 'Не подтверждено', zh: '未确认' }[locale];
   const confirmedCount = rows?.filter(row => row.status === 'confirmed').length ?? 0;
   const receiverTransfersConfirmed = !loading && !error && rows !== null && rows.length > 0 &&
     rows.every(row => row.status === 'confirmed' && !row.server?.historical && (!paymentV2Preview || paymentSnapshotMatches(row, viewKey)));
@@ -415,6 +439,13 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
       {paymentV2Preview && !paymentV2Actions && <p className="mb-3 text-xs text-slate-500 dark:text-slate-400">{hint.preview}</p>}
       {paymentV2Preview && (saving || rows?.some(row => !paymentSnapshotMatches(row, viewKey))) &&
         <p role="status" className="mb-3 text-xs text-amber-700 dark:text-amber-300">{hint.changed}</p>}
+      {showOwnMissing && (
+        <div role="status" className="mb-3 rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-sm text-amber-700 dark:text-amber-300">
+          <p className="font-semibold">{missingPayment.title}</p>
+          <p className="mt-1 text-xs">{missingPayment.hint}</p>
+          {onOpenPaymentProfile && <button type="button" className="mt-2 text-xs font-semibold underline" onClick={onOpenPaymentProfile}>{missingPayment.open}</button>}
+        </div>
+      )}
       {receiverTransfersConfirmed && (
         <div role="status" aria-live="polite" className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 dark:bg-emerald-400/10 sm:flex-nowrap">
           <span className="relative grid h-[104px] w-[104px] shrink-0 place-items-center text-emerald-700 dark:text-emerald-200" aria-hidden="true">
@@ -455,7 +486,7 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
           const to = row.server ? { ...localTo, name: row.server.toName } : localTo;
           const currency = row.server?.currency ?? bill.currency;
           const usable = !paymentV2Preview || (paymentV2Actions && !saving && paymentSnapshotMatches(row, viewKey));
-          const action = usable ? (paymentV2Preview ? paymentActionV2(row, viewerUserId) : actionFor(row)) : null;
+          const action = usable ? (paymentV2Preview ? paymentActionV2(row, viewerUserId) : actionFor(row, viewerUserId)) : null;
           const permissionOnly = Boolean(row.server && (row.server.locked || row.status === 'confirmed'));
           const showDetails = !loading && !acting && usable && (!paymentV2Preview || Boolean(
             row.server?.ready && (!permissionOnly || row.receiverUserId === viewerUserId)));
@@ -493,13 +524,15 @@ function PaymentPanel({ bill, locale, profileLookup = {}, viewerUserId, epoch, s
                     : 'bg-slate-200/70 text-slate-600 dark:bg-slate-700 dark:text-slate-300')
                 }>
                   {done ? <CheckCheck size={13} /> : reported ? <Check size={13} /> : null}
-                  {tr[row.status]}
+                  {!paymentV2Preview && !row.payerUserId && row.status === 'pending' ? guestPending : tr[row.status]}
                 </span>
               </div>
 
               {row.server?.historical && <p className="mt-3 text-xs font-medium text-amber-700 dark:text-amber-300">{hint.history}</p>}
               {row.server?.locked && !row.server.historical && row.status !== 'confirmed' &&
                 <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{hint.previous}</p>}
+              {!done && !loading && viewerUserId === row.payerUserId && !row.receiverUserId &&
+                <p className="mt-3 text-xs text-amber-700 dark:text-amber-300">{missingPayment.unlinked}</p>}
               {showDetails && <SecurePaymentDetails
                 key={JSON.stringify([row.key, row.payerUserId, row.receiverUserId, currency, row.server?.revisionToken, viewerUserId])}
                 billId={bill.id}

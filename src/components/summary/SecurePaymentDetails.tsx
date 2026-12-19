@@ -67,6 +67,7 @@ const labels = {
     phone: 'Số điện thoại СБП',
     amount: 'Số tiền',
     missing: 'Người nhận chưa có thông tin thanh toán',
+    ownMissing: 'Bạn chưa có thông tin chuyển khoản',
     check: 'Kiểm tra thông tin người nhận trước khi chuyển tiền',
   },
   en: {
@@ -77,6 +78,7 @@ const labels = {
     phone: 'SBP phone number',
     amount: 'Amount',
     missing: 'Recipient has no payment details',
+    ownMissing: 'You have not set up payment details',
     check: 'Verify recipient details before paying',
   },
   ru: {
@@ -87,6 +89,7 @@ const labels = {
     phone: 'Телефон СБП',
     amount: 'Сумма',
     missing: 'Получатель не указал реквизиты',
+    ownMissing: 'Вы не указали реквизиты для перевода',
     check: 'Проверьте реквизиты перед переводом',
   },
   zh: {
@@ -97,6 +100,7 @@ const labels = {
     phone: 'SBP手机号',
     amount: '金额',
     missing: '收款人尚未填写付款信息',
+    ownMissing: '您尚未设置收款信息',
     check: '转账前请核对收款信息',
   },
 } as const;
@@ -116,6 +120,7 @@ export function SecurePaymentDetails({
   permissionOnly = false,
 }: Props) {
   const [info, setInfo] = useState<Record<string, unknown> | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -168,7 +173,7 @@ export function SecurePaymentDetails({
     if (session.owner !== viewerUserId) return;
     const id = ++generation.current;
     const valid = () => id === generation.current && session.current();
-    lock.current = true; setExpanded(true); setBusy(true); setFailed(false); setInfo(null); setAllowed(null);
+    lock.current = true; setExpanded(true); setBusy(true); setFailed(false); setInfo(null); setUnavailable(false); setAllowed(null);
     try {
       const permissions = recipient
         ? (revisionToken ? readPaymentPermissions(billId, revisionToken) : readPaymentPermissions(billId))
@@ -178,7 +183,7 @@ export function SecurePaymentDetails({
       const [grants, data] = await Promise.all([permissions, details]);
       if (valid()) {
         if (recipient) setAllowed(grants.includes(payerUserId));
-        if (!permissionOnly) setInfo(data ?? {});
+        if (!permissionOnly) { setInfo(data); setUnavailable(data === null); }
       }
     } catch { if (valid()) { setFailed(true); setInfo(null); setAllowed(null); } }
     finally { lock.current = false; if (valid()) setBusy(false); }
@@ -235,6 +240,9 @@ export function SecurePaymentDetails({
       </div>
     </dialog>}
   </div>;
+  if (expanded && !permissionOnly && unavailable && !busy && !failed) {
+    return <>{controls}<p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{words.unavailable}</p></>;
+  }
   if (!expanded || permissionOnly || !info) return controls;
 
   const bank = readText(info.bank_name);
@@ -256,7 +264,7 @@ export function SecurePaymentDetails({
 
   if (!hasVietQr && !hasSbp && !hasCustomQr) {
     return (
-      <>{controls}<p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{words.unavailable}</p></>
+      <>{controls}<p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{recipient ? t.ownMissing : t.missing}</p></>
     );
   }
 

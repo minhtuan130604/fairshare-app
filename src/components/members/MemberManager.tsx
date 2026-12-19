@@ -10,6 +10,7 @@ import { Avatar } from '../ui/Avatar';
 import { useLocale, t } from '../../hooks/useLocale';
 import { supabase } from '../../lib/supabase';
 import { getCachedFriendProfiles, getCachedFriendships } from '../../lib/socialCache';
+import { getAccountIdentities } from '../../lib/accountIdentity';
 import { MemberSavedGroupsPicker } from './MemberSavedGroupsPicker';
 import './MemberManager.css';
 // Hàm chuẩn hóa chuỗi tiếng Việt không dấu để tìm kiếm chính xác
@@ -90,21 +91,33 @@ export function MemberManager({ mobilePresentation = false, desktopPresentation 
         // directory remains available through an explicit, exact @username.
         const [friendships, profiles] = await Promise.all([
           getCachedFriendships(),
-          getCachedFriendProfiles(),
+          getCachedFriendProfiles().catch(() => []),
         ]);
         if (!active) return;
         const acceptedFriendIds = new Set(
           friendships
             .filter((f) => f.status === 'accepted' && (f.user_id === user.id || f.friend_id === user.id))
             .map((f) => f.user_id === user.id ? f.friend_id : f.user_id)
-            .filter((id): id is string => typeof id === 'string'),
+            .filter((id): id is string => typeof id === 'string' && id !== user.id),
         );
 
-        const candidates: CloudProfileCandidate[] = profiles
-          .filter((p: any) => acceptedFriendIds.has(p.id) && p.id !== user.id && (p.display_name?.trim() || p.username?.trim()))
-          .map((p: any) => ({
+        const identityMap = new Map(profiles.filter(p => acceptedFriendIds.has(p.id)).map(p => [p.id, p]));
+        const missingIds = [...acceptedFriendIds].filter(id => {
+          const profile = identityMap.get(id);
+          return !profile?.display_name?.trim() && !profile?.username?.trim();
+        });
+        if (missingIds.length) {
+          const identities = await getAccountIdentities(missingIds).catch(() => []);
+          if (!active) return;
+          for (const identity of identities) {
+            if (missingIds.includes(identity.id)) identityMap.set(identity.id, identity);
+          }
+        }
+        const candidates: CloudProfileCandidate[] = [...identityMap.values()]
+          .filter(p => p.display_name?.trim() || p.username?.trim())
+          .map(p => ({
             id: p.id,
-            name: p.display_name?.trim() || ({ vi: 'Người dùng', en: 'Account', ru: 'Пользователь', zh: '用户' } as const)[locale],
+            name: p.display_name?.trim() || `@${p.username?.trim()}`,
             username: p.username || '',
             avatar_url: p.avatar_url || '',
           }));

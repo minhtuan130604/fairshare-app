@@ -3,7 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { PERSISTENCE_TIMEOUT_MS } from '../../store/saveQueue';
-import type { BillSession } from '../../types/bill';
+import type { BillSession, SettlementTransaction } from '../../types/bill';
+import { deferred } from '../../test/fixtures/persistence';
 
 const { readSecureLedger, writeSecurePayment, invalidateSecureLedger, authState, transport } = vi.hoisted(() => ({
   readSecureLedger: vi.fn(), writeSecurePayment: vi.fn(), invalidateSecureLedger: vi.fn(),
@@ -80,6 +81,40 @@ describe('SecureDebtSettlementPanel lifecycle', () => {
     expect(invalidateSecureLedger).toHaveBeenCalledWith('bill-a');
     expect(readSecureLedger).toHaveBeenCalledWith('bill-a', 'account-a');
     expect(invalidateSecureLedger.mock.invocationCallOrder[0]).toBeLessThan(readSecureLedger.mock.invocationCallOrder[0]);
+  });
+
+  it('shows a setup hint for the authenticated receiver even when the payer is not linked', async () => {
+    const openProfile = vi.fn();
+    readSecureLedger.mockResolvedValue([{ ...transfer(), payerUserId: null, receiverUserId: 'account-a', canReport: false }]);
+    await act(async () => root.render(<SecureDebtSettlementPanel bill={bill('bill-a')} locale="en"
+      ownPaymentMissing onOpenPaymentProfile={openProfile} />));
+    expect(text()).toContain('You have not set up payment details');
+    act(() => buttonByText('Add payment details').click());
+    expect(openProfile).toHaveBeenCalledOnce();
+    await act(async () => root.render(<SecureDebtSettlementPanel bill={bill('bill-a')} locale="en" ownPaymentMissing={false} />));
+    expect(text()).not.toContain('You have not set up payment details');
+  });
+
+  it.each([null, 'account-b'])('allows the recipient to confirm without a payer report (payer %s)', async payerUserId => {
+    const pending = { ...transfer(), payerUserId, receiverUserId: 'account-a',
+      canReport: false, canConfirm: true };
+    readSecureLedger.mockResolvedValue([pending]);
+    await act(async () => renderPanel(bill('bill-a')));
+    expect(text()).not.toContain('Report sent');
+    readSecureLedger.mockResolvedValue([{ ...pending, status: 'confirmed' }]);
+    await act(async () => buttonByText('Confirm received').click());
+    expect(writeSecurePayment).toHaveBeenLastCalledWith('bill-a', pending.key, 'confirm', 'account-a');
+    readSecureLedger.mockResolvedValue([pending]);
+    await act(async () => buttonByText('Undo confirmation').click());
+    expect(writeSecurePayment).toHaveBeenLastCalledWith('bill-a', pending.key, 'undo_confirmation', 'account-a');
+    expect(text()).toContain('Confirm received');
+  });
+
+  it('does not let the bill viewer confirm a transfer for another receiver', async () => {
+    readSecureLedger.mockResolvedValue([{ ...transfer(), payerUserId: null, receiverUserId: 'account-b', canReport: false, canConfirm: true }]);
+    await act(async () => renderPanel(bill('bill-a')));
+    expect(text()).not.toContain('Confirm received');
+    expect(writeSecurePayment).not.toHaveBeenCalled();
   });
 
   it('clears old rows when the bill changes and ignores the old response', async () => {
@@ -160,9 +195,10 @@ describe('SecureDebtSettlementPanel lifecycle', () => {
     canReport: false, canConfirm: status === 'reported' || status === 'confirmed',
   });
   const noop = () => undefined;
-  const renderAggregate = (current: BillSession, viewerMemberId = 'receiver', amount = 50000) => root.render(
+  const renderAggregate = (current: BillSession, viewerMemberId = 'receiver', amount = 50000,
+    transfers: SettlementTransaction[] = [{ fromMemberId: 'payer', toMemberId: 'receiver', amount }]) => root.render(
     <SingleBillPresentation bill={current} members={current.members} breakdowns={[]}
-      transfers={[{ ...aggregateRow('pending'), amount }]} billTotal={amount * 2} subtotal={amount * 2} tax={0} tip={0}
+      transfers={transfers} billTotal={amount * current.members.length} subtotal={amount * current.members.length} tax={0} tip={0}
       viewerMemberId={viewerMemberId} readOnly={!!current.isSharedBill} labels={SINGLE_BILL_COPY.en}
       controls={null} itemList={null} ledgerAccountId={authState.user.id}
       renderSettlement={(summary, onLedgerSnapshot) => <>{summary}<SecureDebtSettlementPanel bill={current} locale="en" onLedgerSnapshot={onLedgerSnapshot} /></>}
@@ -193,6 +229,44 @@ describe('SecureDebtSettlementPanel lifecycle', () => {
     await act(async () => buttonByText('Undo confirmation').click());
     expectAggregate(50000, 'receive', 'verified');
     expect(readSecureLedger).toHaveBeenCalledTimes(4);
+  });
+
+  it('retains the last verified balance during a second confirmation, undo and manual refresh', async () => {
+    const current = aggregateBill();
+    current.members.push({ id: 'payer-2', name: 'Second payer', avatarColor: '#333', userId: 'account-c' });
+    current.items[0].price = 150000;
+    current.items[0].assignedMemberIds.push('payer-2');
+    const first = aggregateRow('confirmed');
+    const second = { ...aggregateRow('reported'), key: 'transfer-2', fromMemberId: 'payer-2', payerUserId: 'account-c' };
+    const confirmedSecond = { ...second, status: 'confirmed' as const };
+    const undoneFirst = { ...first, status: 'reported' as const };
+    readSecureLedger.mockResolvedValue([first, second]);
+    await act(async () => renderAggregate(current, 'receiver', 50000, [first, second]));
+    expectAggregate(50000, 'receive', 'verified');
+
+    for (const [action, before, after, nextRows] of [
+      ['Confirm received', 50000, 0, [first, confirmedSecond]],
+      ['Undo confirmation', 0, 50000, [undoneFirst, confirmedSecond]],
+    ] as const) {
+      const write = deferred<void>();
+      const read = deferred<typeof first[]>();
+      writeSecurePayment.mockReturnValueOnce(write.promise);
+      readSecureLedger.mockReturnValueOnce(read.promise);
+      await act(async () => buttonByText(action).click());
+      expectAggregate(before, before ? 'receive' : 'neutral', 'verified');
+      await act(async () => write.resolve(undefined));
+      expect(readSecureLedger).toHaveBeenLastCalledWith(current.id, 'account-a');
+      expectAggregate(before, before ? 'receive' : 'neutral', 'verified');
+      await act(async () => read.resolve([...nextRows]));
+      expectAggregate(after, after ? 'receive' : 'neutral', 'verified');
+    }
+
+    const refresh = deferred<typeof first[]>();
+    readSecureLedger.mockReturnValueOnce(refresh.promise);
+    await act(async () => buttonByText('Refresh').click());
+    expectAggregate(50000, 'receive', 'verified');
+    await act(async () => refresh.resolve([undoneFirst, confirmedSecond]));
+    expectAggregate(50000, 'receive', 'verified');
   });
 
   it('renders the receiver balance from the authorized ledger without legacy metadata and rejects stale financial data', async () => {

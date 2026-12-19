@@ -1,5 +1,5 @@
 import { readDefaultCurrency } from '../utils/currencyPreference';
-import { useEffect, useLayoutEffect, useState, useRef, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useState, useRef, type CSSProperties, type FormEvent, type KeyboardEvent } from 'react';
 import { 
   Check, 
   CreditCard, 
@@ -158,6 +158,8 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   const [message, setMessage] = useState('');
   const [activeDialog, setActiveDialog] = useState<ProfileDialog | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const [paymentSheetHeight, setPaymentSheetHeight] = useState(58);
+  const paymentDrag = useRef<{ pointer: number; startY: number; startHeight: number } | null>(null);
   const hydratedAccountIdRef = useRef<string | null>(null);
   const activeDialogRef = useRef<ProfileDialog | null>(null);
   const profileSaveSessionRef = useRef(0);
@@ -296,6 +298,8 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
     if (dialog === 'profile' || dialog === 'payments') {
       hydrateDraftFromProfile(profile, user);
     }
+    paymentDrag.current = null;
+    setPaymentSheetHeight(58);
     activeDialogRef.current = dialog;
     profileSaveSessionRef.current += 1;
     setActiveDialog(dialog);
@@ -308,6 +312,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
     profileSaveSessionRef.current += 1;
     nameSaveOperationRef.current += 1;
     paymentSaveOperationRef.current += 1;
+    paymentDrag.current = null;
     setActiveDialog(null);
     setIsAddMenuOpen(false);
   };
@@ -608,6 +613,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   const handleAddMethod = (type: PaymentMethodType) => {
     if (!activeMethods.includes(type)) {
       setActiveMethods((prev) => [...prev, type]);
+      setPaymentSheetHeight(90);
     }
     setIsAddMenuOpen(false);
   };
@@ -730,6 +736,14 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
   const shownAvatar = profile?.avatar_url || user?.user_metadata?.avatar_url || '';
   const configuredMethods = Number(Boolean(profile?.account_number || profile?.account_holder)) +
     Number(Boolean(profile?.phone_number || profile?.russia_account_holder || profile?.russia_qr_url));
+  const emptyPaymentSetup = activeMethods.length === 0;
+  const skipPaymentSetup = emptyPaymentSetup && configuredMethods === 0 && !profile?.bank_name && !profile?.russia_bank;
+  const paymentSetupCopy = {
+    vi: { hint: 'Chọn cách nhận tiền khi chia hóa đơn.', vietqr: 'Số tài khoản ngân hàng · VND', sbp: 'Số điện thoại hoặc mã QR · RUB', later: 'Để sau' },
+    en: { hint: 'Choose how to receive money when splitting bills.', vietqr: 'Bank account · VND', sbp: 'Phone number or QR code · RUB', later: 'Maybe later' },
+    ru: { hint: 'Выберите способ получения денег при разделении счёта.', vietqr: 'Банковский счёт · VND', sbp: 'Номер телефона или QR-код · RUB', later: 'Позже' },
+    zh: { hint: '选择分账时的收款方式。', vietqr: '银行账号 · VND', sbp: '手机号或二维码 · RUB', later: '稍后设置' },
+  }[locale];
   const dialogTitle = activeDialog === 'profile' ? labels.editProfile
     : activeDialog === 'preferences' ? labels.preferences
     : activeDialog === 'payments' ? labels.paymentTitle : labels.security;
@@ -863,8 +877,48 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
 
       {activeDialog && (
         <div className="neo-profile-dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeDialog(); }}>
-          <div className="neo-profile-dialog" role="dialog" aria-modal="true" aria-labelledby="neo-profile-dialog-title" tabIndex={-1} ref={dialogRef}>
-            <div className="neo-profile-dialog-grip" aria-hidden="true" />
+          <div className={`neo-profile-dialog${activeDialog === 'payments' ? ' neo-profile-dialog--payments' : ''}`}
+            style={activeDialog === 'payments' ? { '--payment-sheet-height': `${paymentSheetHeight}dvh` } as CSSProperties : undefined}
+            role="dialog" aria-modal="true" aria-labelledby="neo-profile-dialog-title" tabIndex={-1} ref={dialogRef}>
+            {activeDialog === 'payments' ? (
+              <button type="button" className="neo-profile-payment-grip"
+                aria-label={{ vi: 'Mở rộng hoặc thu gọn thẻ thanh toán', en: 'Expand or collapse payment sheet', ru: 'Развернуть или свернуть реквизиты', zh: '展开或收起付款设置' }[locale]}
+                aria-expanded={paymentSheetHeight > 70}
+                onClick={event => { if (event.detail === 0) setPaymentSheetHeight(height => height > 70 ? 58 : 90); }}
+                onPointerDown={event => {
+                  if (!event.isPrimary || event.button !== 0) return;
+                  paymentDrag.current = { pointer: event.pointerId, startY: event.clientY, startHeight: paymentSheetHeight };
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={event => {
+                  const drag = paymentDrag.current;
+                  if (drag?.pointer !== event.pointerId) return;
+                  setPaymentSheetHeight(Math.max(38, Math.min(90, drag.startHeight + (drag.startY - event.clientY) / window.innerHeight * 100)));
+                }}
+                onPointerCancel={() => {
+                  const drag = paymentDrag.current;
+                  if (drag) setPaymentSheetHeight(drag.startHeight);
+                  paymentDrag.current = null;
+                }}
+                onPointerUp={event => {
+                  const drag = paymentDrag.current;
+                  if (drag?.pointer !== event.pointerId) return;
+                  paymentDrag.current = null;
+                  const distance = event.clientY - drag.startY;
+                  if (distance > 100 && drag.startHeight <= 58 && !isSavingPayment && !isUploadingImage && !pendingRemoveMethod) {
+                    const dirty = bankName !== (profile?.bank_name || '') || accountNumber !== (profile?.account_number || '') ||
+                      accountHolder !== (profile?.account_holder || '') || phoneNumber !== (profile?.phone_number || '') ||
+                      russiaBank !== (profile?.russia_bank || '') || russiaAccountHolder !== (profile?.russia_account_holder || '') ||
+                      russiaQrUrl !== (profile?.russia_qr_url || '');
+                    if (!dirty || window.confirm({ vi: 'Đóng mà không lưu thay đổi?', en: 'Close without saving changes?', ru: 'Закрыть без сохранения?', zh: '关闭且不保存更改？' }[locale])) {
+                      closeDialog();
+                      return;
+                    }
+                  }
+                  setPaymentSheetHeight(distance < -25 ? 90 : distance > 25 ? 58 : drag.startHeight > 70 ? 58 : 90);
+                }}
+              />
+            ) : <div className="neo-profile-dialog-grip" aria-hidden="true" />}
             <div className="neo-profile-dialog-heading">
               <div><h2 id="neo-profile-dialog-title">{dialogTitle}</h2><p>{dialogSubtitle}</p></div>
               <button type="button" aria-label={labels.close} className="neo-profile-close" onClick={closeDialog}><X size={21} /></button>
@@ -909,10 +963,17 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                 <div className="neo-profile-payment-fields">
                           <div className="neo-profile-editor-card neo-profile-payment-form">
           <div>
-            <h2 className="flex items-center gap-2 text-xl font-bold text-ink-1">
-              <CreditCard className="text-primary" />
-              {t('tabPayment', locale)}
-            </h2>
+            {emptyPaymentSetup ? (
+              <div className="neo-profile-payment-intro">
+                <h2>{t('selectPaymentRegion', locale)}</h2>
+                <p>{paymentSetupCopy.hint}</p>
+              </div>
+            ) : (
+              <h2 className="flex items-center gap-2 text-xl font-bold text-ink-1">
+                <CreditCard className="text-primary" />
+                {t('tabPayment', locale)}
+              </h2>
+            )}
 
             <div className="mt-5 space-y-5">
               {/* 1. VietQR */}
@@ -956,11 +1017,25 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
               )}
 
               {/* Nút thêm phương thức mới */}
-              {unaddedMethods.length > 0 && (
+              {emptyPaymentSetup ? (
+                <div className="neo-profile-payment-choices">
+                  {availableMethods.map(item => (
+                    <button key={item.type} type="button" className="neo-profile-payment-choice"
+                      data-payment-method={item.type} onClick={() => handleAddMethod(item.type)}>
+                      <span className="neo-profile-payment-choice-icon" aria-hidden="true">{item.icon}</span>
+                      <span className="neo-profile-payment-choice-label">
+                        <strong>{item.label}</strong>
+                        <small>{paymentSetupCopy[item.type]}</small>
+                      </span>
+                      <Plus size={19} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              ) : unaddedMethods.length > 0 && (
                 <div className="relative" ref={addMenuRef}>
                   <button
                     type="button"
-                    onClick={() => setIsAddMenuOpen((prev) => !prev)}
+                    onClick={() => { if (!isAddMenuOpen) setPaymentSheetHeight(90); setIsAddMenuOpen(prev => !prev); }}
                     className="w-full flex items-center justify-center gap-2 rounded-2xl border border-dashed border-primary/30 bg-primary/5 py-3 text-xs font-semibold text-primary hover:bg-primary/10 hover:border-primary/60 transition cursor-pointer"
                   >
                     <Plus className="h-4 w-4" />
@@ -969,7 +1044,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                   </button>
 
                   {isAddMenuOpen && (
-                    <div className="absolute left-0 right-0 top-full mt-2 z-50 rounded-2xl border border-line bg-surface p-2 shadow-2xl shadow-black/90">
+                    <div className="neo-profile-method-menu absolute left-0 right-0 top-full mt-2 z-50 rounded-2xl border border-line bg-surface p-2 shadow-2xl shadow-black/90">
                       <p className="px-3 py-1.5 text-[11px] font-medium text-ink-3">
                         {t('selectPaymentRegion', locale)}
                       </p>
@@ -994,8 +1069,15 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
           </div>
 
           {/* Nút lưu thông tin thanh toán */}
-          <div className="pt-6">
-            <button
+          <div className="neo-profile-payment-footer">
+            {skipPaymentSetup ? (
+              <>
+                <p>{labels.payOutside}</p>
+                <button type="button" className="neo-profile-payment-later" onClick={closeDialog}>
+                  {paymentSetupCopy.later}
+                </button>
+              </>
+            ) : <button
               type="button"
               onClick={() => void handleSavePaymentProfile()}
               disabled={isLoading || isSavingPayment || isUploadingImage}
@@ -1021,7 +1103,7 @@ export function ProfilePage({ onBack, onOpenSupport, onSwitchAccount }: { onBack
                   <span>{t('saveProfileBtn', locale)}</span>
                 </>
               )}
-            </button>
+            </button>}
           </div>
         </div>
                 </div>

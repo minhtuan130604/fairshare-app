@@ -82,9 +82,9 @@ it('renders one direct QR action in the embedded transfer flow', () => {
   expect(Array.from(host.querySelectorAll('button')).some(button => button.textContent?.includes('VietQR'))).toBe(true);
 });
 
-it('mounts the legacy server ledger only for the verified owned CAS revision', () => {
-  vi.stubEnv('MODE', 'financial-staging');
-  vi.stubEnv('VITE_LEGACY_CAS_R22', 'true');
+it.each(['financial-staging', 'production'])('mounts the legacy server ledger only for the verified owned revision (%s)', mode => {
+  vi.stubEnv('MODE', mode);
+  vi.stubEnv('VITE_LEGACY_CAS_R22', mode === 'financial-staging' ? 'true' : 'false');
   vi.stubEnv('VITE_FINANCIAL_SAVE_V2', 'false');
   state.user = { id: 'owner' };
   state.cloud = true;

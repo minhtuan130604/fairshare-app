@@ -511,10 +511,8 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, onLedgerSnapsh
   // Do not fall back to the legacy writer on RPC errors.
   if (supabase && user?.id) {
     const save = store.cloudSaves?.[`${user.id}:${currentBill.id}`];
-    const waitForOwnedCasSave = import.meta.env.MODE === 'financial-staging' &&
-      import.meta.env.VITE_LEGACY_CAS_R22 === 'true' &&
-      import.meta.env.VITE_FINANCIAL_SAVE_V2 !== 'true' && !paymentV2Preview && !isReceivedBill;
-    const ledgerReady = !waitForOwnedCasSave ||
+    const waitForOwnedSave = import.meta.env.VITE_FINANCIAL_SAVE_V2 !== 'true' && !paymentV2Preview && !isReceivedBill;
+    const ledgerReady = !waitForOwnedSave ||
       hasVerifiedLegacyLedgerRevision(currentBill, user.id, verifiedOwnedLegacyLedgerRevision(user.id, currentBill.id));
     return (
       <>
@@ -586,13 +584,17 @@ function LegacyDebtSettlementFlow({ onNavigate, workspaceSummary, onLedgerSnapsh
         ) : allSettlements.length > 0 ? (
           ledgerReady ? (
             <SecureDebtSettlementPanel
-              key={`${currentBill.id}:${user.id}:${waitForOwnedCasSave && save?.status === 'saved' ? save.requestId : ''}`}
+              key={`${currentBill.id}:${user.id}:${waitForOwnedSave && save?.status === 'saved' ? save.requestId : ''}`}
               bill={currentBill}
               locale={locale}
               profileLookup={profileLookup}
+              ownPaymentMissing={!!profile && profile.id === user.id && (currentBill.currency === 'RUB'
+                ? !profile.phone_number?.trim() && !profile.russia_qr_url?.trim()
+                : currentBill.currency === 'VND' && !(profile.bank_name?.trim() && profile.account_number?.trim()))}
+              onOpenPaymentProfile={onNavigate ? () => onNavigate('profile') : undefined}
               saveVersion={save?.status === 'saved' ? save.requestId : undefined}
               saving={['queued', 'saving'].includes(save?.status)}
-              freshOnMount={waitForOwnedCasSave || !!onLedgerSnapshot}
+              freshOnMount={waitForOwnedSave || !!onLedgerSnapshot}
               onLedgerSnapshot={onLedgerSnapshot}
             />
           ) : (

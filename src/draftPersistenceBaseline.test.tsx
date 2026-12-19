@@ -832,6 +832,21 @@ it('OCR requires explicit acceptance of a printed total mismatch before confirma
   expect(boundary.addItem).toHaveBeenCalledWith(expect.objectContaining({ price: 123, quantity: 1 }));
 });
 
+it('offers both payment methods directly and skips writing an empty profile', async () => {
+  await mountApp(); await openProfilePage();
+  const trigger = host.querySelector('.neo-profile-payment-action');
+  await click(trigger);
+  expect(host.querySelectorAll('.neo-profile-payment-choice')).toHaveLength(2);
+  expect(host.querySelector('.neo-profile-payment-footer')?.textContent).toContain('Maybe later');
+  await click(host.querySelector('.neo-profile-payment-later'));
+  expect(vi.mocked(useProfileStore.getState().saveProfile)).not.toHaveBeenCalled();
+  await click(trigger);
+  await click(host.querySelector('[data-payment-method="vietqr"]'));
+  expect(host.querySelector('.neo-profile-payment-choices')).toBeNull();
+  expect(host.querySelector('.neo-profile-payment-grip')?.getAttribute('aria-expanded')).toBe('true');
+  expect(host.querySelector('.neo-profile-payment-footer')?.textContent).toContain(t('saveProfileBtn', 'en'));
+});
+
 it('payment save waits for the result, retains the draft on failure and permits retry', async () => {
   vi.useFakeTimers();
 
@@ -858,6 +873,13 @@ it('payment save waits for the result, retains the draft on failure and permits 
     expect(paymentTrigger).not.toBeNull();
 
     await click(paymentTrigger);
+
+    const grip = host.querySelector<HTMLButtonElement>('.neo-profile-payment-grip');
+    expect(grip?.getAttribute('aria-expanded')).toBe('false');
+    await click(grip);
+    expect(grip?.getAttribute('aria-expanded')).toBe('true');
+    await click(grip);
+    expect(grip?.getAttribute('aria-expanded')).toBe('false');
 
     const dialog = () =>
       host.querySelector<HTMLElement>(

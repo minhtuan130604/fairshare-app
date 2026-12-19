@@ -69,6 +69,18 @@ describe('payment details consent UI', () => {
     expect(mock.set).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['payer', 'Recipient has no payment details', 'You have not set up payment details'],
+    ['recipient', 'You have not set up payment details', 'Recipient has no payment details'],
+  ])('uses the correct viewer wording for empty details (%s)', async (viewer, expected, other) => {
+    mock.read.mockResolvedValue({});
+    render(viewer);
+    await click('View payment details');
+    expect(host.textContent).toContain(expected);
+    expect(host.textContent).not.toContain(other);
+    expect(host.textContent).not.toContain('Payment details unavailable or not shared');
+  });
+
   it('lets the recipient grant and revoke only the displayed payer permission', async () => {
     render('recipient');
     await click('View payment details');

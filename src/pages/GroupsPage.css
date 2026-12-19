@@ -58,7 +58,6 @@
 .groups-neo__requests { margin-bottom: 18px; }
 .groups-neo__requests h3, .groups-neo__dialog h3 { color: var(--groups-muted); font-size: 12px; font-weight: 650; margin: 0 0 9px; }
 .groups-neo__request { display: flex; align-items: center; gap: 6px; border: 1px solid var(--groups-border); border-radius: 11px; padding: 6px 9px; margin-bottom: 8px; }
-.groups-neo__request span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
 .groups-neo__friends-list { margin-top: 8px; }
 .groups-neo__friend { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--groups-border); }
 .groups-neo__friend-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }

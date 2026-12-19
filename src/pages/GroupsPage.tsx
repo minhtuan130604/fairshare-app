@@ -12,13 +12,25 @@ import { useProfileStore } from '../store/useProfileStore';
 import { useBillStore } from '../store/useBillStore';
 import type { Member } from '../types/bill';
 import { uploadProfileImage } from '../lib/storage';
-import { captureIdentitySession } from '../lib/accountIdentity';
+import { captureIdentitySession, getAccountIdentities } from '../lib/accountIdentity';
 import { getCachedFriendProfiles, getCachedFriendships, invalidateSocialCache } from '../lib/socialCache';
 import { sendFriendRequest, respondFriendRequest, removeFriendship, friendshipErrorMessage } from '../lib/friendshipService';
 
 type PendingRequest = {
   id: string;
-  email: string;
+  senderId: string;
+  label: string;
+  avatarUrl?: string;
+  username?: string;
+};
+
+const friendSubtitle = (friend: FriendProfile) => friend.email || (friend.username ? `@${friend.username}` : '');
+const friendSearchText = (friend: FriendProfile) => `${friend.display_name} ${friendSubtitle(friend)} ${friend.username || ''}`.toLocaleLowerCase();
+const friendMatches = (friend: FriendProfile, name: string) => {
+  const term = name.toLocaleLowerCase();
+  return friend.display_name.toLocaleLowerCase() === term ||
+    (friend.email !== '' && friend.email.toLocaleLowerCase() === term) ||
+    (!!friend.username && (friend.username.toLocaleLowerCase() === term || `@${friend.username.toLocaleLowerCase()}` === term));
 };
 
 export function GroupsPage(_props: { onBack: () => void }) {
@@ -179,39 +191,61 @@ export function GroupsPage(_props: { onBack: () => void }) {
       const data = await getCachedFriendships();
       if (!isCurrentRequest()) return;
 
+      const fallbackName = { vi: 'Bạn FairShare', en: 'FairShare friend', ru: 'Друг FairShare', zh: 'FairShare 好友' }[locale];
       const incoming: PendingRequest[] = [];
       const accepted: { id: string; friendshipId: string; email: string }[] = [];
+      const ownEmail = user.email?.trim().toLowerCase();
 
       for (const f of data ?? []) {
-        if (
-          f.status === 'pending' &&
-          (f.friend_email?.toLowerCase() === user.email?.toLowerCase() || f.friend_id === user.id)
-        ) {
-          incoming.push({ id: f.id, email: f.friend_email });
+        if (typeof f.user_id !== 'string' || typeof f.id !== 'string') continue;
+        const sentByMe = f.user_id === user.id;
+        const recipientEmail = typeof f.friend_email === 'string' ? f.friend_email.trim() : '';
+        const addressedToMe = f.friend_id === user.id ||
+          (f.friend_id == null && !!ownEmail && recipientEmail.toLowerCase() === ownEmail);
+        if (f.status === 'pending' && !sentByMe && addressedToMe) {
+          incoming.push({ id: f.id, senderId: f.user_id, label: fallbackName });
         }
         if (f.status === 'accepted') {
-          accepted.push({
-            id: f.user_id === user.id ? f.friend_id : f.user_id,
-            friendshipId: f.id,
-            email: f.user_id === user.id ? f.friend_email : user.email || f.friend_email,
-          });
+          const otherId = sentByMe ? f.friend_id : f.friend_id === user.id ? f.user_id : null;
+          if (typeof otherId !== 'string' || !otherId || otherId === user.id) continue;
+          // friend_email belongs to the recipient, never the sender.
+          const email = sentByMe && recipientEmail.toLowerCase() !== ownEmail ? recipientEmail : '';
+          accepted.push({ id: otherId, friendshipId: f.id, email });
         }
       }
       setPending(incoming);
 
-      const ids = accepted.map((x) => x.id).filter(Boolean);
-      const allProfiles = ids.length ? await getCachedFriendProfiles() : [];
+      const ids = new Set(accepted.map(x => x.id));
+      const profiles = ids.size ? await getCachedFriendProfiles().catch(() => []) : [];
       if (!isCurrentRequest()) return;
-      const idSet = new Set(ids);
-      const profiles = allProfiles.filter((profile) => idSet.has(profile.id));
-      const profileMap = new Map(profiles.map((p) => [p.id, p]));
+      const profileMap = new Map(profiles.filter(p => ids.has(p.id)).map(p => [p.id, p]));
+      const lookupIds = [...new Set([...incoming.map(r => r.senderId),
+        ...accepted.filter(x => !profileMap.get(x.id)?.display_name && !profileMap.get(x.id)?.username).map(x => x.id)])];
+      if (lookupIds.length) {
+        const identities = await getAccountIdentities(lookupIds).catch(() => []);
+        if (!isCurrentRequest()) return;
+        for (const identity of identities) {
+          if (lookupIds.includes(identity.id)) profileMap.set(identity.id, identity);
+        }
+      }
+      const identityName = (id: string, email = '') => {
+        const p = profileMap.get(id);
+        return p?.display_name?.trim() || (p?.username ? `@${p.username}` : '') || email.split('@')[0] || fallbackName;
+      };
+      setPending(incoming.map(r => ({
+        ...r,
+        label: identityName(r.senderId),
+        avatarUrl: profileMap.get(r.senderId)?.avatar_url ?? undefined,
+        username: profileMap.get(r.senderId)?.username ?? undefined,
+      })));
       setFriends(accepted.map((x) => {
         const p = profileMap.get(x.id);
         return {
           id: x.id,
           email: x.email,
+          username: p?.username ?? undefined,
           friendship_id: x.friendshipId,
-          display_name: p?.display_name || x.email.split('@')[0],
+          display_name: identityName(x.id, x.email),
           avatar_url: p?.avatar_url ?? undefined,
         };
       }));
@@ -243,13 +277,13 @@ export function GroupsPage(_props: { onBack: () => void }) {
   }, [user?.id, fetchUserGroups]);
 
   const uniqueFriends = useMemo(
-    () => Array.from(new Map(friends.map((f) => [f.friend_id || f.email || f.id, f])).values()),
+    () => Array.from(new Map(friends.map((f) => [f.id, f])).values()),
     [friends]
   );
 
   const filteredFriends = useMemo(() => {
     return uniqueFriends.filter((f) =>
-      `${f.display_name} ${f.email}`.toLowerCase().includes(friendSearch.toLowerCase())
+      friendSearchText(f).includes(friendSearch.toLowerCase())
     );
   }, [uniqueFriends, friendSearch]);
 
@@ -272,7 +306,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
     const term = memberEntry.trim().toLocaleLowerCase();
     if (!term) return [];
     return uniqueFriends.filter(friend =>
-      `${friend.display_name} ${friend.email}`.toLocaleLowerCase().includes(term) &&
+      friendSearchText(friend).includes(term) &&
       !selectedFriendIds.includes(friend.id) &&
       friend.display_name.toLocaleLowerCase() !== currentUserMember.name.toLocaleLowerCase() &&
       !guestNames.some(name => name.toLocaleLowerCase() === friend.display_name.toLocaleLowerCase())
@@ -288,8 +322,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
     const name = memberEntry.trim();
     if (!name || name.toLocaleLowerCase() === currentUserMember.name.toLocaleLowerCase()) return;
     const exact = uniqueFriends.find(friend =>
-      friend.display_name.toLocaleLowerCase() === name.toLocaleLowerCase() ||
-      friend.email.toLocaleLowerCase() === name.toLocaleLowerCase()
+      friendMatches(friend, name)
     );
     if (exact) {
       selectMemberFriend(exact);
@@ -306,7 +339,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
     const group = savedGroups.find(entry => entry.id === groupId);
     if (!term || !group) return [];
     return uniqueFriends.filter(friend =>
-      `${friend.display_name} ${friend.email}`.toLocaleLowerCase().includes(term) &&
+      friendSearchText(friend).includes(term) &&
       !group.members.some(member => member.userId === friend.id || member.name.toLocaleLowerCase() === friend.display_name.toLocaleLowerCase())
     ).slice(0, 4);
   };
@@ -322,7 +355,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
     const name = (groupGuestInputs[groupId] || '').trim();
     const group = savedGroups.find(entry => entry.id === groupId);
     if (!name || !group) return;
-    const matches = uniqueFriends.filter(friend => friend.display_name.toLocaleLowerCase() === name.toLocaleLowerCase() || friend.email.toLocaleLowerCase() === name.toLocaleLowerCase());
+    const matches = uniqueFriends.filter(friend => friendMatches(friend, name));
     // Never link an ambiguous display name to an account automatically.
     const exact = matches.length === 1 ? matches[0] : undefined;
     const member = exact ? memberFromFriend(exact) : { name, avatarColor: 'bg-blue-500' };
@@ -336,7 +369,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
     if (!newGroupName.trim() || groupSaving) return;
     const finalGuestNames = [...guestNames];
     const draft = memberEntry.trim();
-    const exact = uniqueFriends.find(friend => friend.display_name.toLocaleLowerCase() === draft.toLocaleLowerCase() || friend.email.toLocaleLowerCase() === draft.toLocaleLowerCase());
+    const exact = uniqueFriends.find(friend => friendMatches(friend, draft));
     const finalFriendIds = [...selectedFriendIds];
     if (draft && exact && !finalFriendIds.includes(exact.id)) finalFriendIds.push(exact.id);
     if (draft && !exact && !finalGuestNames.some(name => name.toLocaleLowerCase() === draft.toLocaleLowerCase())) finalGuestNames.push(draft);
@@ -532,7 +565,11 @@ export function GroupsPage(_props: { onBack: () => void }) {
           {pending.length > 0 && (
             <div className="groups-neo__requests"><h3>{ui.pending}</h3>
               {pending.map(req => <div className="groups-neo__request" key={req.id}>
-                <span>{req.email}</span>
+                <Avatar avatarUrl={req.avatarUrl} name={req.label} size="md" />
+                <div className="groups-neo__friend-info">
+                  <strong>{req.label}</strong>
+                  {req.username && req.label !== `@${req.username}` && <small>@{req.username}</small>}
+                </div>
                 <button type="button" disabled={responsePending(req.id)} onClick={() => void handleRespond(req.id, 'accepted')} aria-label={t('acceptFriend', locale)}><Check size={18}/></button>
                 <button type="button" disabled={responsePending(req.id)} onClick={() => void handleRespond(req.id, 'rejected')} aria-label={ui.dismiss}><X size={18}/></button>
               </div>)}
@@ -543,7 +580,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
             {loading ? <p className="groups-neo__muted">{t('loading', locale)}</p> : filteredFriends.length === 0 ? <p className="groups-neo__muted">{ui.friendEmpty}</p> : filteredFriends.map(f => (
               <div className="groups-neo__friend" key={f.friendship_id}>
                 <Avatar avatarUrl={f.avatar_url} name={f.display_name} size="md"/>
-                <div className="groups-neo__friend-info"><strong>{f.display_name}</strong><small>{f.email}</small></div>
+                <div className="groups-neo__friend-info"><strong>{f.display_name}</strong>{friendSubtitle(f) && <small>{friendSubtitle(f)}</small>}</div>
                 <button type="button" className="groups-neo__friend-remove" disabled={removalPending(f.friendship_id)} onClick={() => setFriendRemoval(f)} title={t('removeFriend', locale)} aria-label={`${t('removeFriend', locale)}: ${f.display_name}`}><X size={17}/></button>
               </div>
             ))}
@@ -579,7 +616,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
               {memberSuggestions.map(friend => (
                 <button key={friend.id} type="button" onClick={() => selectMemberFriend(friend)}>
                   <Avatar avatarUrl={friend.avatar_url} name={friend.display_name} size="sm" />
-                  <span><strong>{friend.display_name}</strong><small>{friend.email}</small></span>
+                  <span><strong>{friend.display_name}</strong>{friendSubtitle(friend) && <small>{friendSubtitle(friend)}</small>}</span>
                   <Plus size={17} aria-hidden="true" />
                 </button>
               ))}
@@ -635,7 +672,7 @@ export function GroupsPage(_props: { onBack: () => void }) {
           </div>
           <div className="groups-neo__member-confirm-target">
             <Avatar avatarUrl={friendRemoval.avatar_url} name={friendRemoval.display_name} size="md" />
-            <div><strong>{friendRemoval.display_name}</strong><small>{friendRemoval.email}</small></div>
+            <div><strong>{friendRemoval.display_name}</strong>{friendSubtitle(friendRemoval) && <small>{friendSubtitle(friendRemoval)}</small>}</div>
           </div>
           <p id="groups-friend-remove-description">{friendRemovalCopy.description}</p>
           <div className="groups-neo__dialog-actions">

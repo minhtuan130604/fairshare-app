@@ -529,8 +529,8 @@ const persistedBillFingerprints = new Map<string, string>();
 export function verifiedOwnedLegacyLedgerRevision(owner: string, billId: string): string | undefined {
   const key = ownedDeleteKey(owner, billId);
   const status = useBillStore.getState().cloudSaves[key]?.status;
-  if (!legacyCasEnabled || useAuthStore.getState().user?.id !== owner ||
-      ownedDeleteBlocked(key) || legacyWorkspace.hasRecovery(billId) ||
+  if (useAuthStore.getState().user?.id !== owner ||
+      ownedDeleteBlocked(key) || (legacyCasEnabled && legacyWorkspace.hasRecovery(billId)) ||
       status === 'queued' || status === 'saving') return undefined;
   return persistedBillFingerprints.get(key);
 }

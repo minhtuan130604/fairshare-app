@@ -9,7 +9,7 @@ const cloud = vi.hoisted(() => ({
   insert: vi.fn(), update: vi.fn(), delete: vi.fn(),
 }));
 const social = vi.hoisted(() => ({
-  friendships: vi.fn(), profiles: vi.fn(), invalidate: vi.fn(),
+  friendships: vi.fn(), profiles: vi.fn(), identities: vi.fn(), invalidate: vi.fn(),
 }));
 const auth = vi.hoisted(() => ({
   user: { id: 'owner-a', email: 'owner@example.test', user_metadata: { display_name: 'Owner' } } as { id: string; email: string; user_metadata: Record<string, string> } | null,
@@ -41,10 +41,14 @@ vi.mock('../lib/socialCache', () => ({
   getCachedFriendProfiles: () => social.profiles(),
   invalidateSocialCache: () => social.invalidate(),
 }));
+vi.mock('../lib/accountIdentity', async importOriginal => ({
+  ...await importOriginal<typeof import('../lib/accountIdentity')>(),
+  getAccountIdentities: (ids: string[]) => social.identities(ids),
+}));
 vi.mock('../lib/storage', () => ({ uploadProfileImage: vi.fn() }));
 import { uploadProfileImage } from '../lib/storage';
 vi.mock('../components/mascot/PipEmptyArtwork', () => ({ PipEmptyArtwork: () => null }));
-vi.mock('../components/ui/Avatar', () => ({ Avatar: ({ name }: { name: string }) => <span>{name}</span> }));
+vi.mock('../components/ui/Avatar', () => ({ Avatar: ({ name, avatarUrl }: { name: string; avatarUrl?: string }) => <span data-avatar-url={avatarUrl}>{name}</span> }));
 vi.mock('../store/useAuthStore', () => {
   const useAuthStore = Object.assign(() => ({ user: auth.user }), { getState: () => ({ user: auth.user }), subscribe: () => () => {} });
   return { useAuthStore };
@@ -80,6 +84,7 @@ beforeEach(() => {
   cloud.delete.mockReturnValue(new Promise(() => undefined));
   social.friendships.mockResolvedValue([]);
   social.profiles.mockResolvedValue([]);
+  social.identities.mockResolvedValue([]);
   groupStore.savedGroups = [];
   groupStore.addMemberToGroup.mockReset();
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
@@ -113,6 +118,36 @@ describe('P3.0B.1-A GroupsPage friend reliability', () => {
     expect(cloud.update).toHaveBeenCalledTimes(1);
     expect(cloud.update).toHaveBeenCalledWith({ p_request_id: 'request-1', p_status: 'accepted' });
     expect(cloud.delete).not.toHaveBeenCalled();
+  });
+
+  it('shows the sender of incoming invitations, never the invitation target email', async () => {
+    social.friendships.mockResolvedValue([
+      { id: 'incoming', user_id: 'friend-1', friend_id: null, friend_email: 'owner@example.test', status: 'pending' },
+      { id: 'outgoing', user_id: 'owner-a', friend_id: null, friend_email: 'friend@example.test', status: 'pending' },
+      { id: 'self', user_id: 'owner-a', friend_id: 'owner-a', friend_email: 'owner@example.test', status: 'pending' },
+    ]);
+    social.identities.mockResolvedValue([{ id: 'friend-1', display_name: 'Actual sender', username: 'sender', avatar_url: 'https://example.test/sender.png' }]);
+    await render(); await click(friendsTab());
+    const requests = host.querySelectorAll('.groups-neo__request');
+    expect(requests).toHaveLength(1);
+    expect(requests[0].textContent).toContain('Actual sender');
+    expect(requests[0].querySelector('[data-avatar-url]')?.getAttribute('data-avatar-url')).toBe('https://example.test/sender.png');
+    expect(requests[0].textContent).toContain('@sender');
+    expect(requests[0].textContent).not.toContain('owner@example.test');
+  });
+
+  it('uses the opposite account for an accepted incoming friendship and rejects unrelated rows', async () => {
+    social.friendships.mockResolvedValue([
+      { id: 'accepted', user_id: 'friend-1', friend_id: 'owner-a', friend_email: 'owner@example.test', status: 'accepted' },
+      { id: 'foreign', user_id: 'friend-2', friend_id: 'friend-3', friend_email: 'other@example.test', status: 'accepted' },
+    ]);
+    social.identities.mockResolvedValue([{ id: 'friend-1', display_name: 'Actual friend', username: 'actual' }]);
+    await render(); await click(friendsTab());
+    const friends = host.querySelectorAll('.groups-neo__friend');
+    expect(friends).toHaveLength(1);
+    expect(friends[0].textContent).toContain('Actual friend');
+    expect(friends[0].textContent).toContain('@actual');
+    expect(friends[0].textContent).not.toContain('owner@example.test');
   });
 
   it('sends one removal mutation when the same friend removal is confirmed twice', async () => {
