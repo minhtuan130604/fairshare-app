@@ -1,13 +1,14 @@
 import type { BillSession, MemberGroup } from '../types/bill';
 import { calculateBillTotals } from '../utils/calculations';
 import { isVersionedBill } from '../utils/billFinancialLifecycle';
+import { billTotalOrLegacy } from '../utils/financialRead';
 
 const BASE64_DATA_URL_RE = /^data:image\/[^;]+;base64,/i;
 
 export function createBillSummary(bill: BillSession) {
   const clean = stripBase64Images(bill);
   const mode = clean.mode || (clean.expenses?.length ? 'TIMELINE' : 'SINGLE');
-  const total = calculateBillTotals(clean).total;
+  const total = clean.calculationVersion === undefined ? calculateBillTotals(clean).total : billTotalOrLegacy(clean);
   const members = mode === 'TIMELINE'
     ? (clean.timelineMembers?.length ? clean.timelineMembers : clean.members || [])
     : clean.members || [];
@@ -46,7 +47,7 @@ export const isValidHistoryBill = (bill: BillSession): boolean => {
   if (isVersionedBill(bill)) return Boolean(bill.id);
   const normalizedTitle = bill.title?.trim().toLowerCase();
   const hasTitle = Boolean(normalizedTitle && normalizedTitle !== 'hóa đơn' && normalizedTitle !== 'hoa don');
-  const hasValidTotal = createBillSummary(bill).total > 0;
+  const hasValidTotal = (createBillSummary(bill).total ?? 0) > 0;
   // Preserve manually created members, zero-priced items and empty Timeline legs.
   // An untouched initial bill with only its owner is still not pushed to cloud.
   const hasManualContent = Boolean(bill.items?.length || bill.expenses?.length || (bill.members?.length || 0) > 1);

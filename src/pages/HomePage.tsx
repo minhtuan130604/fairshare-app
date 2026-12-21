@@ -7,6 +7,7 @@ import { useAuthStore } from '../store/useAuthStore';
 import { useProfileStore } from '../store/useProfileStore';
 import { useLocale } from '../hooks/useLocale';
 import { calculateBillTotals, calculateMemberBreakdowns } from '../utils/calculations';
+import { formatBillTotal, isRenderableFinancialBill } from '../utils/financialRead';
 import type { BillSession, MemberGroup, CurrencyCode } from '../types/bill';
 import { formatCurrency, formatShortDate } from '../utils/formatters';
 import { SINGLE_BILL_COPY } from '../components/singleBill/singleBillCopy';
@@ -153,6 +154,7 @@ function estimateGroupBalance(
   let count = 0;
 
   for (const entry of bills) {
+    if (entry.calculationVersion !== undefined) continue;
     if (!entry || !Array.isArray(entry.members) || entry.members.length !== group.members.length) continue;
     if (rosterKey(entry.members.map(member => member.name)) !== key) continue;
     if (!['VND', 'RUB'].includes(entry.currency)) continue;
@@ -186,17 +188,17 @@ export function HomePage({ onNavigate, onScan, onNewBill }: {
   const name = (profile?.display_name || user?.user_metadata?.display_name || user?.email?.split('@')[0] || '').trim();
   const shortName = name.split(/\s+/)[0];
   const hasCurrentContent = useMemo(
-    () => Boolean(bill && (calculateBillTotals(bill).itemCount > 0 || bill.title?.trim())),
+    () => Boolean(bill && isRenderableFinancialBill(bill) && (bill.calculationVersion !== undefined || calculateBillTotals(bill).itemCount > 0 || bill.title?.trim())),
     [bill],
   );
-  const recentBills = useMemo(() => [...history].filter(entry => Boolean(entry?.id)).sort((a, b) => {
+  const recentBills = useMemo(() => [...history].filter(entry => Boolean(entry?.id) && isRenderableFinancialBill(entry)).sort((a, b) => {
     const aTime = Date.parse(a.date || '') || 0;
     const bTime = Date.parse(b.date || '') || 0;
     return bTime - aTime;
   }), [history]);
   const billTotals = useMemo(() => {
-    const totals = new Map(recentBills.map(entry => [entry.id, calculateBillTotals(entry)]));
-    if (bill) totals.set(bill.id, calculateBillTotals(bill));
+    const totals = new Map(recentBills.filter(entry => entry.calculationVersion === undefined).map(entry => [entry.id, calculateBillTotals(entry)]));
+    if (bill && bill.calculationVersion === undefined) totals.set(bill.id, calculateBillTotals(bill));
     return totals;
   }, [bill, recentBills]);
   const latest = hasCurrentContent ? bill : recentBills[0];
@@ -212,7 +214,7 @@ export function HomePage({ onNavigate, onScan, onNewBill }: {
       : bill.items.filter(item => !item.assignedMemberIds?.length).length
     : 0;
 
-  const total = latest ? billTotals.get(latest.id)?.total ?? 0 : 0;
+  const total = latest && latest.calculationVersion === undefined ? billTotals.get(latest.id)?.total ?? 0 : 0;
   const openLatest = () => {
     if (hasCurrentContent) {
       onNavigate('workspace');
@@ -332,7 +334,7 @@ export function HomePage({ onNavigate, onScan, onNewBill }: {
               <button className="neo-home-v2-recent-row" type="button" key={entry.id} onClick={() => openHistoryBill(entry.id)}>
                 <span className="neo-home-v2-recent-icon"><ReceiptText size={19} aria-hidden="true"/></span>
                 <span className="neo-home-v2-recent-copy"><strong>{entry.title || SINGLE_BILL_COPY[locale].untitled}</strong><small>{formatShortDate(entry.date, locale)}</small></span>
-                <span className="neo-home-v2-recent-amount">{formatCurrency(billTotals.get(entry.id)?.total ?? 0, entry.currency, locale)}</span>
+                <span className="neo-home-v2-recent-amount">{formatBillTotal(entry, locale, entry.calculationVersion === undefined ? billTotals.get(entry.id)?.total : undefined) || '—'}</span>
                 <ArrowRight size={17} aria-hidden="true" />
               </button>
             ))}

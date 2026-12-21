@@ -17,7 +17,9 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
 import { useLocale } from '../../hooks/useLocale';
 import { isVersionedBill } from '../../utils/billFinancialLifecycle';
-import { versionedReportMetrics } from '../../utils/financialReportMetrics';
+import { versionedReportMetrics, versionedReportMinorMetrics } from '../../utils/financialReportMetrics';
+import { aggregateCheckedNumber, billTotalOrLegacy, readFinancialMinorUnits, readLegacyAmount } from '../../utils/financialRead';
+import { minorUnitsToCheckedNumber } from '../../utils/financialMoney';
 import { FINANCIAL_REPORT_NOTICE } from '../../utils/financialConsumerNotice';
 import { calculateBillTotals, calculateMemberBreakdowns } from '../../utils/calculations';
 import { formatCurrency } from '../../utils/formatters';
@@ -36,7 +38,7 @@ interface CategoryMetric {
   name: string;
   icon: any;
   color: string;
-  amount: number;
+  amount: bigint;
   percentage: number;
   currency: DashboardCurrency;
 }
@@ -315,7 +317,7 @@ export function SpendingAnalyticsDashboard() {
       if (isVersionedBill(bill) && !versionedMetrics.has(bill)) return false;
       const hasItems = Array.isArray(bill.items) && bill.items.length > 0;
       const hasExpenses = Array.isArray(bill.expenses) && bill.expenses.length > 0;
-      const billTotal = versionedMetrics.get(bill)?.total ?? calculateBillTotals(bill).total;
+      const billTotal = versionedMetrics.get(bill)?.total ?? (bill.calculationVersion === undefined ? calculateBillTotals(bill).total : billTotalOrLegacy(bill) ?? 0);
       if (!hasItems && !hasExpenses && billTotal <= 0) return false;
 
       const billDate = new Date(bill.date);
@@ -340,20 +342,26 @@ export function SpendingAnalyticsDashboard() {
   };
 
   const stats = useMemo(() => {
-    const spent: Record<DashboardCurrency, number> = { VND: 0, RUB: 0 };
-    const group: Record<DashboardCurrency, number> = { VND: 0, RUB: 0 };
-    const categoryTotals: Record<DashboardCurrency, number> = { VND: 0, RUB: 0 };
-    const catMap: Record<string, { name: string; amount: number; color: string; icon: any; currency: DashboardCurrency }> = {};
+    const spent: Record<DashboardCurrency, bigint> = { VND: 0n, RUB: 0n };
+    const legacySpent: Record<DashboardCurrency, number> = { VND: 0, RUB: 0 };
+    const group: Record<DashboardCurrency, bigint> = { VND: 0n, RUB: 0n };
+    const legacyGroup: Record<DashboardCurrency, number> = { VND: 0, RUB: 0 };
+    const categoryTotals: Record<DashboardCurrency, bigint> = { VND: 0n, RUB: 0n };
+    const catMap: Record<string, { name: string; amount: bigint; color: string; icon: any; currency: DashboardCurrency }> = {};
     let customColorIndex = 0;
 
     filteredBills.forEach((bill) => {
       const exact = versionedMetrics.get(bill);
       const currency: DashboardCurrency = exact?.currency ?? (bill.currency === 'RUB' ? 'RUB' : 'VND');
-      const billTotal = exact?.total ?? calculateBillTotals(bill).total;
-      group[currency] += billTotal;
-      const myShare = exact ? exact.share : legacyShare(bill, billTotal);
-      spent[currency] += myShare;
-      categoryTotals[currency] += myShare;
+      const legacyTotal = bill.calculationVersion === undefined ? calculateBillTotals(bill).total : undefined;
+      const billMinor = readFinancialMinorUnits(bill);
+      const legacyAmount = readLegacyAmount(bill, legacyTotal);
+      const minor = exact ? versionedReportMinorMetrics(bill, user?.id) : null;
+      const shareMinor = minor?.shareMinor ?? (bill.calculationVersion === undefined ? readFinancialMinorUnits(bill, legacyShare(bill, calculateBillTotals(bill).total)) : null);
+      if ((billMinor === null && legacyAmount === null) || shareMinor === null) return;
+      if (billMinor !== null) group[currency] += billMinor;
+      spent[currency] += shareMinor;
+      categoryTotals[currency] += shareMinor;
 
       const rawCat = (bill.category || 'dining').trim();
       const categoryKey = `${currency}:${rawCat}`;
@@ -363,7 +371,7 @@ export function SpendingAnalyticsDashboard() {
           const localizedName = meta.label[locale as 'vi' | 'en' | 'ru' | 'zh'] || meta.label.en;
           catMap[categoryKey] = {
             name: localizedName,
-            amount: 0,
+            amount: 0n,
             color: meta.color,
             icon: meta.icon,
             currency,
@@ -373,14 +381,14 @@ export function SpendingAnalyticsDashboard() {
           customColorIndex += 1;
           catMap[categoryKey] = {
             name: rawCat,
-            amount: 0,
+            amount: 0n,
             color: assignedColor,
             icon: Tag,
             currency,
           };
         }
       }
-      catMap[categoryKey].amount += myShare;
+      if (shareMinor !== null) catMap[categoryKey].amount += shareMinor;
     });
 
     const categories: CategoryMetric[] = Object.entries(catMap)
@@ -391,12 +399,20 @@ export function SpendingAnalyticsDashboard() {
         color: val.color,
         currency: val.currency,
         amount: val.amount,
-        percentage: categoryTotals[val.currency] > 0 ? (val.amount / categoryTotals[val.currency]) * 100 : 0,
+        percentage: categoryTotals[val.currency] > 0n ? Number((val.amount * 10000n) / categoryTotals[val.currency]) / 100 : 0,
       }))
-      .filter((cat) => cat.amount > 0)
-      .sort((a, b) => b.amount - a.amount);
+      .filter((cat) => cat.amount > 0n)
+      .sort((a, b) => a.amount === b.amount ? 0 : a.amount > b.amount ? -1 : 1);
 
-    return { spent, group, categories };
+    const displayedSpent: Record<DashboardCurrency, number | null> = {
+      VND: aggregateCheckedNumber(legacySpent.VND || null, spent.VND || null, 'VND'),
+      RUB: aggregateCheckedNumber(legacySpent.RUB || null, spent.RUB || null, 'RUB'),
+    };
+    const displayedGroup: Record<DashboardCurrency, number | null> = {
+      VND: aggregateCheckedNumber(legacyGroup.VND || null, group.VND || null, 'VND'),
+      RUB: aggregateCheckedNumber(legacyGroup.RUB || null, group.RUB || null, 'RUB'),
+    };
+    return { spent, group, categories, legacySpent, legacyGroup, displayedSpent, displayedGroup };
   }, [filteredBills, locale, myNamesList, myId, versionedMetrics]);
 
   // Phân tích CẠ CỨNG: Tự động gom nhóm theo ID, Avatar URL hoặc STK/SĐT để xử lý triệt để việc đổi tên cho MỌI tài khoản
@@ -586,7 +602,7 @@ export function SpendingAnalyticsDashboard() {
         : ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'])
       : filterMode === 'month' ? ['W1','W2','W3','W4']
       : Array.from({ length: 12 }, (_, i) => `${i + 1}`);
-    const values = labels.map(() => 0);
+    const values = labels.map(() => 0n);
     filteredBills.forEach(bill => {
       const exact = versionedMetrics.get(bill);
       const currency: DashboardCurrency = exact?.currency ?? (bill.currency === 'RUB' ? 'RUB' : 'VND');
@@ -596,13 +612,17 @@ export function SpendingAnalyticsDashboard() {
       const bucket = filterMode === 'week' ? (date.getDay() + 6) % 7
         : filterMode === 'month' ? Math.min(3, Math.floor((date.getDate() - 1) / 7))
         : date.getMonth();
-      const share = exact ? exact.share : legacyShare(bill, calculateBillTotals(bill).total);
-      if (Number.isFinite(share)) values[bucket] += share;
+      const share = readFinancialMinorUnits(bill);
+      const legacyShareAmount = readLegacyAmount(bill, bill.calculationVersion === undefined ? legacyShare(bill, calculateBillTotals(bill).total) : undefined);
+      if (share !== null) values[bucket] += share;
+      else if (legacyShareAmount !== null) values[bucket] += BigInt(Math.trunc(legacyShareAmount));
     });
-    const max = Math.max(...values, 0);
+    const maxMinor = values.reduce((max, value) => value > max ? value : max, 0n);
+    let max = 0;
+    try { max = minorUnitsToCheckedNumber(maxMinor, displayedCurrency); } catch { max = 0; }
     const x = (index: number) => labels.length > 1 ? 12 + index * 296 / (labels.length - 1) : 160;
     const y = (value: number) => max > 0 ? 65 - (value / max) * 49 : 55;
-    const points = values.map((value, index) => ({ x: x(index), y: y(value), value, label: labels[index] }));
+    const points = values.map((value, index) => { let numeric = 0; try { numeric = minorUnitsToCheckedNumber(value, displayedCurrency); } catch { numeric = 0; } return { x: x(index), y: y(numeric), value: numeric, label: labels[index] }; });
     return { points, polyline: points.map(p => `${p.x},${p.y}`).join(' '), max };
   }, [filterMode, locale, filteredBills, displayedCurrency, myId, myNamesList, versionedMetrics]);
 
@@ -616,7 +636,7 @@ export function SpendingAnalyticsDashboard() {
       <p className="analytics-v3__detail-subtitle">{timeLabel} · {hasPeriodData ? displayedCurrency : reportsCopy.noData}</p>
       <div className="analytics-v3__panel analytics-v3__detail-total">
         <span className="analytics-v3__eyebrow muted">{reportsCopy.share}</span>
-        <strong>{hasPeriodData ? formatCurrency(stats.spent[displayedCurrency], displayedCurrency) : '—'}</strong>
+        <strong>{hasPeriodData && stats.displayedSpent[displayedCurrency] !== null ? formatCurrency(stats.displayedSpent[displayedCurrency]!, displayedCurrency) : '—'}</strong>
       </div>
       <h3 className="analytics-v3__detail-list-heading">{reportsCopy.where}</h3>
       {!activeBreakdown || activeBreakdown.categories.length===0 ? <div className="analytics-v3__panel analytics-v3__empty">{i18n.noExpensePeriod(timeLabel)}</div> :
@@ -625,7 +645,7 @@ export function SpendingAnalyticsDashboard() {
           return <div className="analytics-v3__detail-category analytics-v3__panel" key={cat.key}>
             <span className="analytics-v3__category-icon" style={{color:cat.color,backgroundColor:`${cat.color}17`}}><Icon size={18}/></span>
             <div className="analytics-v3__detail-category-name"><strong>{cat.name}</strong><small>{cat.percentage.toFixed(1)}%</small></div>
-            <strong className="analytics-v3__detail-category-amount">{formatCurrency(cat.amount,cat.currency)}</strong>
+            <strong className="analytics-v3__detail-category-amount">{formatCurrency(minorUnitsToCheckedNumber(cat.amount, cat.currency),cat.currency)}</strong>
           </div>;
         })}</div>}
     </section>
@@ -668,7 +688,7 @@ export function SpendingAnalyticsDashboard() {
           {availableCurrencies.length===1 && <span className="analytics-v3__currency-label">{displayedCurrency}</span>}
         </div>
         {hasPeriodData ? <>
-          <strong className="analytics-v3__share-amount">{formatCurrency(stats.spent[displayedCurrency],displayedCurrency)}</strong>
+          <strong className="analytics-v3__share-amount">{stats.displayedSpent[displayedCurrency] === null ? '—' : formatCurrency(stats.displayedSpent[displayedCurrency]!,displayedCurrency)}</strong>
           <p className="analytics-v3__share-meta">{i18n.fromBills(filteredBills.length,timeLabel)}</p>
           <div className="analytics-v3__trend" aria-label={reportsCopy.trend}>
             <div className="analytics-v3__trend-caption">{reportsCopy.trend}</div>
@@ -682,7 +702,7 @@ export function SpendingAnalyticsDashboard() {
             </svg>
             <div className="analytics-v3__trend-labels">{trend.points.map((point,index)=><span key={index}>{point.label}</span>)}</div>
           </div>
-          <div className="analytics-v3__share-secondary"><span>{reportsCopy.group}</span><strong>{formatCurrency(stats.group[displayedCurrency],displayedCurrency)}</strong></div>
+          <div className="analytics-v3__share-secondary"><span>{reportsCopy.group}</span><strong>{stats.displayedGroup[displayedCurrency] === null ? '—' : formatCurrency(stats.displayedGroup[displayedCurrency]!,displayedCurrency)}</strong></div>
         </> : <div className="analytics-v3__share-empty"><strong>{reportsCopy.noData}</strong><span>{reportsCopy.neutral}</span></div>}
       </article>
 
@@ -702,14 +722,14 @@ export function SpendingAnalyticsDashboard() {
                     strokeWidth="4.6" strokeDasharray={`${slice.percentage} ${100-slice.percentage}`} strokeDashoffset={100-slice.startAngle/3.6}/>)}
                 </svg>
                 <div className="analytics-v3__donut-center"><span>{currencyName}</span>
-                  <strong>{formatCurrency(stats.spent[displayedCurrency],displayedCurrency)}</strong></div>
+                  <strong>{stats.displayedSpent[displayedCurrency] === null ? '—' : formatCurrency(stats.displayedSpent[displayedCurrency]!,displayedCurrency)}</strong></div>
               </div>
               <div className="analytics-v3__categories">
                 {activeBreakdown.categories.slice(0,4).map(cat=>{
                   const Icon=cat.icon;
                   return <div className="analytics-v3__category" key={cat.key}>
                     <span className="analytics-v3__category-icon" style={{color:cat.color,backgroundColor:`${cat.color}17`}}><Icon size={16}/></span>
-                    <div className="analytics-v3__category-text"><strong>{cat.name}</strong><span>{formatCurrency(cat.amount,cat.currency)} · {cat.percentage.toFixed(0)}%</span></div>
+                    <div className="analytics-v3__category-text"><strong>{cat.name}</strong><span>{formatCurrency(minorUnitsToCheckedNumber(cat.amount, cat.currency),cat.currency)} · {cat.percentage.toFixed(0)}%</span></div>
                     <span className="analytics-v3__category-bar" style={{backgroundColor:cat.color}} aria-hidden="true"/>
                   </div>;
                 })}

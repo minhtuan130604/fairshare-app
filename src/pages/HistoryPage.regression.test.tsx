@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BillSession } from '../types/bill';
 import type { HistorySecurePayment } from '../store/billStoreTypes';
 import { settlementKey } from '../utils/settlementKeys';
+import { CALCULATION_VERSION_V2 } from '../utils/financialEngineV2';
 
 const storeState = vi.hoisted(() => ({
   history: [] as BillSession[], recordedHistory: [] as BillSession[], localHistory: [] as BillSession[], sharedBills: [] as BillSession[], cloudSaves: {}, historySecurePayments: {} as Record<string, HistorySecurePayment>, historyFetchState: 'success', isSyncing: false, syncError: null as string | null,
@@ -17,6 +18,9 @@ import { HistoryPage } from './HistoryPage';
 
 function bill(id: string, amount: number, settled: string[] = []): BillSession {
   return { id, title: id, date: '2026-12-10T12:00:00.000Z', currency: 'RUB', mode: 'SINGLE', splitMode: 'ITEMIZED', taxPercent: 0, tipPercent: 0, paidByMemberId: 'a', members: [{ id: 'a', name: 'Owner', avatarColor: '' }, { id: 'b', name: 'Payer', avatarColor: '' }], items: [{ id: 'item', name: 'Item', price: amount, quantity: 1, assignedMemberIds: ['a', 'b'] }], settled_transfers: settled, transfer_confirmations: {} };
+}
+function v2Bill(id: string, currency: 'VND' | 'RUB' = 'VND', amount = currency === 'RUB' ? '1.23' : '100'): BillSession {
+  return { id, title: id, date: '2026-12-10T12:00:00.000Z', currency, mode: 'SINGLE', splitMode: 'ITEMIZED', calculationVersion: CALCULATION_VERSION_V2, taxBase: 'SUBTOTAL', taxPercent: 0, tipPercent: 0, paidByMemberId: 'a', members: [{ id: 'a', name: 'Owner', avatarColor: '' }, { id: 'b', name: 'Payer', avatarColor: '' }], items: [{ id: 'item', name: 'Item', price: amount as unknown as number, quantity: 1, assignedMemberIds: ['a', 'b'] }], settled_transfers: [], transfer_confirmations: {} };
 }
 
 describe('HistoryPage settlement status', () => {
@@ -73,5 +77,34 @@ describe('HistoryPage settlement status', () => {
     expect(host.textContent).toContain('canonical-paid');
     expect(host.textContent).not.toContain('legacy-100');
     expect(host.textContent).not.toContain('unpaid');
+  });
+  it('renders exact V2 totals, sorts mixed V1/V2 amounts, and keeps V2 payment status neutral', () => {
+    const v2Small = v2Bill('v2-small', 'RUB', '0.03');
+    const v2Large = v2Bill('v2-large', 'RUB', '200');
+    const legacy = bill('legacy-middle', 100);
+    storeState.historySecurePayments = { [v2Large.id]: { bill: v2Large, keys: ['b>a:100'], status: 'PAID' } };
+    render([v2Small, v2Large, legacy]);
+    expect(statusText('v2-small')).toContain('0.03');
+    expect(statusText('v2-large')).toContain('Unconfirmed');
+    const sort = host.querySelector<HTMLSelectElement>('#history-sort')!;
+    act(() => { sort.value = 'AMOUNT_DESC'; sort.dispatchEvent(new Event('change', { bubbles: true })); });
+    const titles = [...host.querySelectorAll('.fs-history__entry')].map(entry => entry.textContent || '');
+    expect(titles[0]).toContain('v2-large');
+    expect(titles[1]).toContain('legacy-middle');
+    expect(titles[2]).toContain('v2-small');
+    const paid = [...host.querySelectorAll('button')].find(button => button.textContent === 'Paid')!;
+    act(() => paid.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(host.textContent).not.toContain('v2-large');
+  });
+  it('keeps malformed V2 discoverable with unavailable amount and no paid or delete actions', () => {
+    const invalid = v2Bill('invalid'); invalid.items[0].price = 'bad' as unknown as number;
+    const paid = bill('legacy-paid', 100, [settlementKey({ fromMemberId: 'b', toMemberId: 'a', amount: 50 })]);
+    render([invalid, paid]);
+    expect(host.textContent).toContain('invalid');
+    expect(statusText('invalid')).toContain('Data unavailable');
+    expect(statusText('invalid')).toContain('Unconfirmed');
+    expect(statusText('invalid')).toContain('—');
+    expect([...host.querySelectorAll('.fs-history__entry')].find(entry => entry.textContent?.includes('invalid'))?.querySelector('.fs-history__delete')).toBeNull();
+    expect(statusText('legacy-paid')).toContain('Paid');
   });
 });

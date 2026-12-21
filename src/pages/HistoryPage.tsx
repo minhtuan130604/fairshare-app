@@ -11,6 +11,9 @@ import { useAuthStore } from '../store/useAuthStore';
 import { useLocale, t } from '../hooks/useLocale';
 import { calculateBillTotals, calculateMemberBreakdowns, calculateTimelineBreakdowns, calculateSettlements } from '../utils/calculations';
 import { settledSettlementKeys, settlementKey, unresolvedSettlementKeys } from '../utils/settlementKeys';
+import { formatBillTotal, isRenderableFinancialBill, readFinancialMinorUnits, readLegacyAmount } from '../utils/financialRead';
+
+import { formatMinorUnits } from '../utils/financialMoney';
 import { formatCurrency } from '../utils/formatters';
 import type { BillSession } from '../types/bill';
 import type { HistorySecurePayment } from '../store/billStoreTypes';
@@ -26,10 +29,10 @@ type SortOrder = 'NEWEST' | 'OLDEST' | 'AMOUNT_DESC' | 'AMOUNT_ASC';
 type HistoryEntry = { bill: BillSession; received: boolean; rowKey: string };
 
 const LABELS = {
-  vi: { subtitle: 'Những khoảnh khắc chung, đã được ghi lại', search: 'Tìm hóa đơn, người hoặc nhóm', all: 'Tất cả', single: 'Hóa đơn lẻ', group: 'Nhóm hóa đơn', received: 'Được chia sẻ', paid: 'Đã trả', month: 'TỔNG GIÁ TRỊ ĐÃ GHI NHẬN', activities: 'hoạt động', pending: 'Chưa thanh toán', confirmed: 'Đã trả', toPay: 'Cần thanh toán', unknown: 'Chưa xác nhận', readonly: 'Chỉ xem', emptyTitle: 'Chưa có hóa đơn trong lịch sử', emptyText: 'Hóa đơn đã lưu và được chia sẻ sẽ xuất hiện tại đây sau lần chia đầu tiên', makeFirst: 'BẮT ĐẦU CHIA TIỀN', start: 'Tạo hóa đơn mới', noMatch: 'Không tìm thấy hóa đơn phù hợp', shared: 'Được chia sẻ bởi', noCurrencySum: 'Nhiều đơn vị tiền tệ', sort: 'Sắp xếp', newer: 'Mới nhất', older: 'Cũ nhất', high: 'Số tiền giảm dần', low: 'Số tiền tăng dần', remove: 'Xóa hóa đơn', sync: 'Đồng bộ', retry: 'Thử lại', accounts: 'Hóa đơn nhận được chỉ có quyền xem', noTransfers: 'Chưa có chuyển khoản' },
-  en: { subtitle: 'Good times, all accounted for', search: 'Search bills, people or groups', all: 'All', single: 'Single', group: 'Group', received: 'Received', paid: 'Paid', month: 'TOTAL RECORDED VALUE', activities: 'recorded activities', pending: 'Pending', confirmed: 'Paid', toPay: 'To pay', unknown: 'Unconfirmed', readonly: 'View only', emptyTitle: 'No bills in your history yet', emptyText: 'Your saved and received bills will appear after your first split', makeFirst: 'MAKE YOUR FIRST SPLIT', start: 'Create a bill', noMatch: 'No matching bills found', shared: 'Shared by', noCurrencySum: 'Multiple currencies', sort: 'Sort', newer: 'Newest', older: 'Oldest', high: 'Amount: high to low', low: 'Amount: low to high', remove: 'Delete bill', sync: 'Sync', retry: 'Retry', accounts: 'Received bills are view-only', noTransfers: 'No transfers yet' },
-  ru: { subtitle: 'Все общие расходы — в одном месте', search: 'Поиск счетов, людей или групп', all: 'Все', single: 'Одиночные', group: 'Групповые', received: 'Полученные', paid: 'Оплаченные', month: 'ОБЩАЯ СУММА В ИСТОРИИ', activities: 'записей', pending: 'Ожидается', confirmed: 'Оплачено', toPay: 'К оплате', unknown: 'Не подтверждено', readonly: 'Только просмотр', emptyTitle: 'История пока пуста', emptyText: 'Сохранённые и полученные счета появятся после первого разделения', makeFirst: 'РАЗДЕЛИТЕ ПЕРВЫЙ СЧЁТ', start: 'Создать счёт', noMatch: 'Счета не найдены', shared: 'Поделился', noCurrencySum: 'Разные валюты', sort: 'Сортировка', newer: 'Сначала новые', older: 'Сначала старые', high: 'Сначала дорогие', low: 'Сначала дешёвые', remove: 'Удалить счёт', sync: 'Синхронизация', retry: 'Повторить', accounts: 'Полученные счета доступны только для просмотра', noTransfers: 'Переводов пока нет' },
-  zh: { subtitle: '每一笔共享消费，都有记录', search: '搜索账单、朋友或群组', all: '全部', single: '单笔', group: '群组', received: '收到的', paid: '已支付', month: '已记录总金额', activities: '条记录', pending: '待处理', confirmed: '已支付', toPay: '待支付', unknown: '未确认', readonly: '仅可查看', emptyTitle: '暂无历史账单', emptyText: '首次分账后，保存和收到的账单会显示在这里', makeFirst: '开始第一次分账', start: '创建账单', noMatch: '未找到匹配的账单', shared: '分享者', noCurrencySum: '多种货币', sort: '排序', newer: '最新', older: '最旧', high: '金额从高到低', low: '金额从低到高', remove: '删除账单', sync: '同步', retry: '重试', accounts: '收到的账单只能查看', noTransfers: '暂无转账' },
+  vi: { subtitle: 'Những khoảnh khắc chung, đã được ghi lại', search: 'Tìm hóa đơn, người hoặc nhóm', all: 'Tất cả', single: 'Hóa đơn lẻ', group: 'Nhóm hóa đơn', received: 'Được chia sẻ', paid: 'Đã trả', month: 'TỔNG GIÁ TRỊ ĐÃ GHI NHẬN', activities: 'hoạt động', pending: 'Chưa thanh toán', confirmed: 'Đã trả', toPay: 'Cần thanh toán', unknown: 'Chưa xác nhận', readonly: 'Chỉ xem', unavailable: 'Dữ liệu không khả dụng', unsupported: 'Phiên bản không được hỗ trợ', emptyTitle: 'Chưa có hóa đơn trong lịch sử', emptyText: 'Hóa đơn đã lưu và được chia sẻ sẽ xuất hiện tại đây sau lần chia đầu tiên', makeFirst: 'BẮT ĐẦU CHIA TIỀN', start: 'Tạo hóa đơn mới', noMatch: 'Không tìm thấy hóa đơn phù hợp', shared: 'Được chia sẻ bởi', noCurrencySum: 'Nhiều đơn vị tiền tệ', sort: 'Sắp xếp', newer: 'Mới nhất', older: 'Cũ nhất', high: 'Số tiền giảm dần', low: 'Số tiền tăng dần', remove: 'Xóa hóa đơn', sync: 'Đồng bộ', retry: 'Thử lại', accounts: 'Hóa đơn nhận được chỉ có quyền xem', noTransfers: 'Chưa có chuyển khoản' },
+  en: { subtitle: 'Good times, all accounted for', search: 'Search bills, people or groups', all: 'All', single: 'Single', group: 'Group', received: 'Received', paid: 'Paid', month: 'TOTAL RECORDED VALUE', activities: 'recorded activities', pending: 'Pending', confirmed: 'Paid', toPay: 'To pay', unknown: 'Unconfirmed', readonly: 'View only', unavailable: 'Data unavailable', unsupported: 'Unsupported version', emptyTitle: 'No bills in your history yet', emptyText: 'Your saved and received bills will appear after your first split', makeFirst: 'MAKE YOUR FIRST SPLIT', start: 'Create a bill', noMatch: 'No matching bills found', shared: 'Shared by', noCurrencySum: 'Multiple currencies', sort: 'Sort', newer: 'Newest', older: 'Oldest', high: 'Amount: high to low', low: 'Amount: low to high', remove: 'Delete bill', sync: 'Sync', retry: 'Retry', accounts: 'Received bills are view-only', noTransfers: 'No transfers yet' },
+  ru: { subtitle: 'Все общие расходы — в одном месте', search: 'Поиск счетов, людей или групп', all: 'Все', single: 'Одиночные', group: 'Групповые', received: 'Полученные', paid: 'Оплаченные', month: 'ОБЩАЯ СУММА В ИСТОРИИ', activities: 'записей', pending: 'Ожидается', confirmed: 'Оплачено', toPay: 'К оплате', unknown: 'Не подтверждено', readonly: 'Только просмотр', unavailable: 'Данные недоступны', unsupported: 'Неподдерживаемая версия', emptyTitle: 'История пока пуста', emptyText: 'Сохранённые и полученные счета появятся после первого разделения', makeFirst: 'РАЗДЕЛИТЕ ПЕРВЫЙ СЧЁТ', start: 'Создать счёт', noMatch: 'Счета не найдены', shared: 'Поделился', noCurrencySum: 'Разные валюты', sort: 'Сортировка', newer: 'Сначала новые', older: 'Сначала старые', high: 'Сначала дорогие', low: 'Сначала дешёвые', remove: 'Удалить счёт', sync: 'Синхронизация', retry: 'Повторить', accounts: 'Полученные счета доступны только для просмотра', noTransfers: 'Переводов пока нет' },
+  zh: { subtitle: '每一笔共享消费，都有记录', search: '搜索账单、朋友或群组', all: '全部', single: '单笔', group: '群组', received: '收到的', paid: '已支付', month: '已记录总金额', activities: '条记录', pending: '待处理', confirmed: '已支付', toPay: '待支付', unknown: '未确认', readonly: '仅可查看', unavailable: '数据不可用', unsupported: '不支持的版本', emptyTitle: '暂无历史账单', emptyText: '首次分账后，保存和收到的账单会显示在这里', makeFirst: '开始第一次分账', start: '创建账单', noMatch: '未找到匹配的账单', shared: '分享者', noCurrencySum: '多种货币', sort: '排序', newer: '最新', older: '最旧', high: '金额从高到低', low: '金额从低到高', remove: '删除账单', sync: '同步', retry: '重试', accounts: '收到的账单只能查看', noTransfers: '暂无转账' },
 } as const;
 
 function normalize(value: string) {
@@ -40,6 +43,7 @@ function billBreakdowns(bill: BillSession) {
 }
 function statusFor(bill: BillSession, received: boolean, secure?: HistorySecurePayment): 'PAID' | 'PENDING' | 'RECEIVED' | 'UNKNOWN' | 'NONE' {
   if (received) return 'RECEIVED';
+  if (bill.calculationVersion !== undefined) return 'UNKNOWN';
   // The canonical server ledger already checked the complete financial revision.
   // Never reinterpret its rounded transfer keys using local decimal calculations.
   if (secure?.status !== undefined) return secure.bill === bill ? secure.status : 'UNKNOWN';
@@ -150,9 +154,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
       const key = `received:${bill.shareId || bill.id}`;
       result.set(key, { bill, received: true, rowKey: key });
     }
-    return [...result.values()].filter(({ bill }) =>
-      (bill.items?.length || 0) > 0 || (bill.expenses?.length || 0) > 0 || calculateBillTotals(bill).total > 0 || Boolean(bill.title?.trim())
-    );
+    return [...result.values()].filter(({ bill }) => bill.calculationVersion !== undefined || (bill.items?.length || 0) > 0 || (bill.expenses?.length || 0) > 0 || calculateBillTotals(bill).total > 0 || Boolean(bill.title?.trim()));
   }, [history, sharedBills]);
 
   const visible = useMemo(() => {
@@ -166,8 +168,21 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
       const members = [...(bill.members || []), ...(bill.timelineMembers || [])].map(x => x?.name || '').join(' ');
       return normalize([bill.title, bill.sharedBy, members].join(' ')).includes(needle);
     }).sort((a, b) => {
-      if (order === 'AMOUNT_DESC') return calculateBillTotals(b.bill).total - calculateBillTotals(a.bill).total;
-      if (order === 'AMOUNT_ASC') return calculateBillTotals(a.bill).total - calculateBillTotals(b.bill).total;
+      if (order === 'AMOUNT_DESC' || order === 'AMOUNT_ASC') {
+        const aLegacy = readLegacyAmount(a.bill, a.bill.calculationVersion === undefined ? calculateBillTotals(a.bill).total : undefined);
+        const bLegacy = readLegacyAmount(b.bill, b.bill.calculationVersion === undefined ? calculateBillTotals(b.bill).total : undefined);
+        const aa = readFinancialMinorUnits(a.bill);
+        const bb = readFinancialMinorUnits(b.bill);
+        if (aLegacy !== null || bLegacy !== null) {
+          const av = aLegacy ?? Number(aa ?? 0n) / (a.bill.currency === 'RUB' ? 100 : 1);
+          const bv = bLegacy ?? Number(bb ?? 0n) / (b.bill.currency === 'RUB' ? 100 : 1);
+          const delta = av < bv ? -1 : av > bv ? 1 : 0;
+          return order === 'AMOUNT_DESC' ? -delta : delta;
+        }
+        if (aa === null || bb === null) return aa === null ? (bb === null ? 0 : 1) : -1;
+        const delta = aa < bb ? -1 : aa > bb ? 1 : 0;
+        return order === 'AMOUNT_DESC' ? -delta : delta;
+      }
       return (dateStamp(b.bill) - dateStamp(a.bill)) * (order === 'OLDEST' ? -1 : 1);
     });
   }, [entries, query, filter, order, historySecurePayments]);
@@ -219,12 +234,20 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
       const d = new Date(bill.date || '');
       return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
     });
-    const totals = new Map<string, number>();
+    const legacyTotals = new Map<string, number>();
+    const v2Totals = new Map<string, bigint>();
     for (const { bill } of monthEntries) {
       const cur = bill.currency || 'VND';
-      totals.set(cur, (totals.get(cur) || 0) + calculateBillTotals(bill).total);
+      const legacy = readLegacyAmount(bill, bill.calculationVersion === undefined ? calculateBillTotals(bill).total : undefined);
+      const minor = readFinancialMinorUnits(bill);
+      if (legacy !== null) legacyTotals.set(cur, (legacyTotals.get(cur) || 0) + legacy);
+      if (minor !== null) v2Totals.set(cur, (v2Totals.get(cur) || 0n) + minor);
     }
-    return { count: monthEntries.length, values: [...totals].map(([currency, amount]) => ({ currency, formatted: formatCurrency(amount, currency as BillSession['currency'], locale) })) };
+    const values: Array<{ currency: string; formatted: string; amount: number | bigint }> = [
+      ...[...legacyTotals].map(([currency, amount]) => ({ currency, formatted: formatCurrency(amount, currency as BillSession['currency'], locale), amount })),
+      ...[...v2Totals].map(([currency, amount]) => ({ currency: `${currency} · V2`, formatted: formatMinorUnits(amount, currency as BillSession['currency'], locale), amount })),
+    ];
+    return { count: monthEntries.length, values };
   }, [entries, locale]);
 
   const monthLabel = new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' }).format(new Date()).toUpperCase();
@@ -276,7 +299,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
           void Promise.resolve(loadBillFromHistory(bill.id)).then(() => {
             if (useBillStore.getState().currentBill?.id === bill.id) onOpenBill();
           });
-        }}><span>{bill.title?.trim() || t('unnamedBill', locale)}</span><strong>{formatCurrency(calculateBillTotals(bill).total, bill.currency, locale)}</strong><ChevronRight size={16}/></button>)}
+        }}><span>{bill.title?.trim() || t('unnamedBill', locale)}</span><strong>{formatBillTotal(bill, locale, bill.calculationVersion === undefined ? calculateBillTotals(bill).total : undefined) || '—'}</strong><ChevronRight size={16}/></button>)}
       </section>}
       {displayedError && !showEmptyError && <div role="alert" className="fs-history__error flex items-center justify-between gap-3">
         <span>{displayedError}</span>
@@ -323,21 +346,22 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
             <div className="fs-history__groups">{datedGroups.map(g => (
               <section key={g.key} className="fs-history__day"><h2>{g.label}</h2><div className="fs-history__entries">{g.records.map(({ bill, received, rowKey }) => {
                 const status = statusFor(bill, received, historySecurePayments?.[bill.id]);
-                const currency = bill.currency || 'VND';
-                const amount = formatCurrency(calculateBillTotals(bill).total, currency, locale);
+                const amount = formatBillTotal(bill, locale, bill.calculationVersion === undefined ? calculateBillTotals(bill).total : undefined) || '—';
                 const isGroup = bill.mode === 'TIMELINE';
                 const memberCount = new Set([...(bill.members || []), ...(bill.timelineMembers || [])].map(m=>m.id)).size;
                 const statusLabel = status === 'PAID' ? copy.confirmed : status === 'RECEIVED' ? copy.readonly : status === 'UNKNOWN' ? copy.unknown : status === 'PENDING' ? copy.pending : copy.noTransfers;
+                const unavailable = bill.calculationVersion !== undefined && !isRenderableFinancialBill(bill);
+                const unavailableLabel = unavailable ? (bill.calculationVersion === 'fairshare-financial-v2.0.0' ? copy.unavailable : copy.unsupported) : '';
                 return <article key={rowKey} className="fs-history__entry">
                   <button type="button" className="fs-history__entry-open" onClick={() => { void Promise.resolve(loadBillFromHistory(bill.id)).then(() => {
                     if (useBillStore.getState().currentBill?.id === bill.id) onOpenBill();
                   }); }}>
                     <span className={`fs-history__entry-icon ${received?'is-received':isGroup?'is-group':''}`}>{received ? <LockKeyhole size={19}/> : isGroup ? <Users size={19}/> : <ReceiptText size={19}/>}</span>
-                    <span className="fs-history__entry-info"><strong>{bill.title?.trim() || t('unnamedBill', locale)}</strong><small>{received ? `${copy.shared} ${bill.sharedBy || '—'} · ${copy.readonly}` : `${isGroup ? copy.group : copy.single} · ${memberCount} ${t('membersNav', locale)}${localDrafts.some(draft => draft.id === bill.id) ? ` · ${draftCopy.attached}` : ''}`}</small></span>
+                    <span className="fs-history__entry-info"><strong>{bill.title?.trim() || t('unnamedBill', locale)}</strong><small>{received ? `${copy.shared} ${bill.sharedBy || '—'} · ${copy.readonly}` : `${isGroup ? copy.group : copy.single} · ${memberCount} ${t('membersNav', locale)}${localDrafts.some(draft => draft.id === bill.id) ? ` · ${draftCopy.attached}` : ''}${unavailable ? ` · ${unavailableLabel}` : ''}`}</small></span>
                     <span className="fs-history__entry-value"><strong>{amount}</strong><small className={`fs-history__status fs-history__status--${status.toLowerCase()}`}>{status === 'PAID' && <CheckCircle2 size={12}/>} {status === 'PENDING' && <Clock3 size={12}/>} {statusLabel}</small></span>
                     <ChevronRight size={18} className="fs-history__chevron"/>
                   </button>
-                  <button type="button" className="fs-history__delete" title={copy.remove} aria-label={`${copy.remove}: ${bill.title || t('unnamedBill', locale)}`} onClick={() => { setRemoveError(false); setBillToDelete({ bill, received, rowKey }); }}><Trash2 size={16}/></button>
+                  {!unavailable && bill.calculationVersion === undefined && <button type="button" className="fs-history__delete" title={copy.remove} aria-label={`${copy.remove}: ${bill.title || t('unnamedBill', locale)}`} onClick={() => { setRemoveError(false); setBillToDelete({ bill, received, rowKey }); }}><Trash2 size={16}/></button>}
                 </article>;
               })}</div></section>
             ))}</div>
