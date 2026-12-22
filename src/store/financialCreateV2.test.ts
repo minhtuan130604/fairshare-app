@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { newFinancialDraft } from '../lib/financialCreateV2';
-import { financialSaveRecovery } from '../lib/financialSaveRecovery';
+import { financialSaveRecovery, parseVersionedSaveBaseline } from '../lib/financialSaveRecovery';
 
 const mock = vi.hoisted(() => ({
   owner: '10000000-0000-4000-8000-000000000001',
@@ -50,6 +50,30 @@ describe('V2 creation store integration', () => {
     expect(store.getState().currentBill).toBe(bill);
     expect(mock.rpc).not.toHaveBeenCalled();
   });
+  it('keeps a rejected V2 draft across refresh and reload without recording its amount', async () => {
+    const { bill, draft } = await setup();
+    mock.rpc.mockResolvedValueOnce({ data: null, error: { code: '42501' } });
+    const creation = store.getState().createVersionedBill(bill, draft);
+    await vi.advanceTimersByTimeAsync(800);
+    expect((await creation)?.status).toBe('rejected');
+    const local = store.getState().currentBill!;
+    expect(store.getState().recordedHistory).toEqual([]);
+    const recorded = { ...local, id: 'cloud-v2', title: 'Recorded' };
+    const response = { data: { owned: [{ id: recorded.id, user_id: mock.owner, data: recorded }], received: [] }, error: null };
+    mock.rpc.mockResolvedValueOnce(response);
+    expect(await store.getState().fetchUserBills(true)).toBe(true);
+    expect(store.getState().history.map(b => b.id)).toEqual([local.id, recorded.id]);
+    expect(store.getState().recordedHistory?.map(b => b.id)).toEqual([recorded.id]);
+    expect(store.getState().readVersionedSaveRecovery(local.id)?.status).toBe('rejected');
+    store.getState().resetSessionState();
+    store.getState().activatePersistenceOwner(mock.owner);
+    expect(store.getState().recordedHistory).toEqual([]);
+    mock.rpc.mockResolvedValueOnce(response);
+    expect(await store.getState().fetchUserBills(true)).toBe(true);
+    expect(store.getState().recordedHistory?.map(b => b.id)).toEqual([recorded.id]);
+    expect(store.getState().history.some(b => b.id === local.id)).toBe(true);
+    expect(store.getState().readVersionedSaveRecovery(local.id)?.status).toBe('rejected');
+  });
   it('writes and publishes the exact request before RPC, preserves unknown on reload and retries same request', async () => {
     const { bill, draft } = await setup();
     mock.rpc.mockRejectedValueOnce(new Error('response lost'));
@@ -79,5 +103,13 @@ describe('V2 creation store integration', () => {
     expect((await retry)?.status).toBe('saved');
     expect(mock.rpc.mock.calls[1]).toEqual(original);
     expect(store.getState().readVersionedSaveRecovery(created.id)?.status).toBe('saved');
+    expect(store.getState().recordedHistory).toEqual([]);
+    store.setState({ readVersionedSaveBaseline: async () => parseVersionedSaveBaseline({
+      id: created.id, user_id: mock.owner, title: recovery.request.title,
+      data: recovery.request.payload, save_revision_token: token,
+    }, mock.owner, created.id) });
+    expect(await store.getState().reconcileVersionedSave(created.id, recovery.request.requestId)).toBe(true);
+    expect(store.getState().recordedHistory?.map(b => b.id)).toEqual([created.id]);
+    expect(store.getState().readVersionedSaveRecovery(created.id)).toBeNull();
   });
 });

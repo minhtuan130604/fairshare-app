@@ -11,7 +11,7 @@ const storeState = vi.hoisted(() => ({
   history: [] as BillSession[], recordedHistory: [] as BillSession[], localHistory: [] as BillSession[], sharedBills: [] as BillSession[], cloudSaves: {}, historySecurePayments: {} as Record<string, HistorySecurePayment>, historyFetchState: 'success', isSyncing: false, syncError: null as string | null,
   loadBillFromHistory: vi.fn(), deleteBillFromHistory: vi.fn(), deleteSharedBill: vi.fn(), initializeNewBill: vi.fn(), syncHistory: vi.fn(), fetchUserBills: vi.fn(),
 }));
-vi.mock('../store/useBillStore', () => ({ hasLegacyHistoryRecovery: () => false, useBillStore: Object.assign((selector: (state: typeof storeState) => unknown) => selector(storeState), { getState: () => storeState }) }));
+vi.mock('../store/useBillStore', () => ({ hasLegacyHistoryRecovery: () => false, hasVersionedHistoryRecovery: () => false, useBillStore: Object.assign((selector: (state: typeof storeState) => unknown) => selector(storeState), { getState: () => storeState }) }));
 vi.mock('../store/useAuthStore', () => ({ useAuthStore: () => ({ user: { id: 'owner' } }) }));
 vi.mock('../hooks/useLocale', () => ({ useLocale: () => ({ locale: 'en' }), t: (key: string) => key }));
 import { HistoryPage } from './HistoryPage';
@@ -95,6 +95,23 @@ describe('HistoryPage settlement status', () => {
     const paid = [...host.querySelectorAll('button')].find(button => button.textContent === 'Paid')!;
     act(() => paid.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(host.textContent).not.toContain('v2-large');
+  });
+  it('does not count the rejected local V2 alongside recorded V1 and V2 rows', () => {
+    const legacy = { ...bill('recorded-v1', 130), currency: 'VND' as const };
+    const saved = v2Bill('recorded-v2', 'VND', '132');
+    const rejected = v2Bill('rejected-draft', 'VND', '130');
+    for (const row of [legacy, saved, rejected]) row.date = new Date().toISOString();
+    storeState.history = [legacy, saved, rejected];
+    storeState.recordedHistory = [legacy, saved];
+    storeState.syncError = 'Cloud refresh conflicted with unsaved local changes; local data retained.';
+    act(() => root.render(<HistoryPage onBack={vi.fn()} onOpenBill={vi.fn()} />));
+    const totals = host.querySelector('.fs-history__month');
+    expect(totals?.textContent).toContain('132');
+    expect(totals?.textContent).not.toContain('262');
+    expect(totals?.querySelector('small')?.textContent).toMatch(/^2 /);
+    expect(host.querySelector('.fs-history__drafts')?.textContent).toContain('rejected-draft');
+    expect(statusText('rejected-draft')).toBe('');
+    expect(host.querySelector('.fs-history__error')).toBeNull();
   });
   it('keeps malformed V2 discoverable with unavailable amount and no paid or delete actions', () => {
     const invalid = v2Bill('invalid'); invalid.items[0].price = 'bad' as unknown as number;

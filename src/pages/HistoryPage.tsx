@@ -6,7 +6,7 @@ import {
   Clock3, Cloud, Loader2, Plus, ReceiptText, Search,
   Trash2, Users, X, LockKeyhole,
 } from 'lucide-react';
-import { hasLegacyHistoryRecovery, useBillStore } from '../store/useBillStore';
+import { hasLegacyHistoryRecovery, hasVersionedHistoryRecovery, useBillStore } from '../store/useBillStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { useLocale, t } from '../hooks/useLocale';
 import { calculateBillTotals, calculateMemberBreakdowns, calculateTimelineBreakdowns, calculateSettlements } from '../utils/calculations';
@@ -98,7 +98,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
     if (!bill.id || bill.isSharedBill || (bill.user_id && bill.user_id !== user.id) ||
         (bill as BillSession & { __historyProjection?: boolean }).__historyProjection) return false;
     const save = cloudSaves?.[user.id + ':' + bill.id];
-    return hasLegacyHistoryRecovery(bill.id) || save?.status === 'error' ||
+    return hasLegacyHistoryRecovery(bill.id) || hasVersionedHistoryRecovery(bill.id) || save?.status === 'error' ||
       (historyFetchState === 'success' && !recordedHistory.some(saved => saved.id === bill.id));
   }) : [];
   const [filter, setFilter] = useState<HistoryFilter>('ALL');
