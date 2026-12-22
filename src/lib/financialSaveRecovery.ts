@@ -1,3 +1,4 @@
+import { writableDocument } from './financialWritableDocument';
 import { createFinancialSaveRequest, type FinancialSaveOutcome, type FinancialSaveRequest } from './financialSaveClient';
 import { captureStrictVersionedSaveSnapshot } from '../utils/financialSaveSnapshot';
 
@@ -120,22 +121,26 @@ export const financialSaveRecovery = createFinancialSaveRecovery({
   return navigator.locks.request(key, { ifAvailable: true }, lock => lock ? task() : undefined);
 });
 
+/** A new create can outlive the five-entry local History cache, or a crash
+ * between the outbox write and workspace persistence. Recover only exact
+ * owner-scoped create requests; enumeration does not dispatch or clear them. */
+export function readNewBillRecoveries(owner: string, storage: Storage = localStorage): FinancialRecoveryEntry[] {
+  const prefix = keyFor(owner, '');
+  const reader = createFinancialSaveRecovery(storage, async () => undefined);
+  const entries: FinancialRecoveryEntry[] = [];
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index);
+    if (!key?.startsWith(prefix)) continue;
+    try {
+      const entry = reader.read(owner, decodeURIComponent(key.slice(prefix.length)));
+      if (entry?.request.expectedSaveRevision === null) entries.push(entry);
+    } catch { /* Leave unreadable records untouched; never invent a replacement. */ }
+  }
+  return entries;
+}
+
 // Compare the complete writable document, not a financial-only projection or
 // JSON.stringify insertion order. Only SQL233-managed top-level fields differ.
-const serverManagedKeys = new Set(['transfer_confirmations','settled_transfers','isSharedBill',
-  '__historyProjection','save_revision_token','sharedBy','shareId']);
-function orderedJson(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(orderedJson);
-  if (value !== null && typeof value === 'object') {
-    const row = value as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(row).sort().map(key => [key, orderedJson(row[key])]));
-  }
-  return value;
-}
-function writableDocument(value: Readonly<Record<string, unknown>>, owner: string, bill: string, title: string) {
-  const clean = Object.fromEntries(Object.entries(value).filter(([key]) => !serverManagedKeys.has(key)));
-  return JSON.stringify(orderedJson({ ...clean, id: bill, title, user_id: owner }));
-}
 /** Match only a full, strict owned document, never a History projection. */
 export function matchesVersionedBaseline(baseline: VersionedSaveBaseline, current: unknown): boolean {
   try {

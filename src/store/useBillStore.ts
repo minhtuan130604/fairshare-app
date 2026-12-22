@@ -12,7 +12,8 @@ import { bindLegacyDraft, createLegacyBrowserMutationClient } from '../lib/legac
 import { createLegacyMutationWorkspace, mergeIndependentLegacyAdditions } from '../lib/legacyMutationWorkspace';
 import { createFinancialSaveClient } from '../lib/financialSaveClient';
 import { enqueueFinancialSave } from './financialSaveQueue';
-import { financialSaveRecovery, notifyFinancialRecoveryChange, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline } from '../lib/financialSaveRecovery';
+import { financialSaveRecovery, notifyFinancialRecoveryChange, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline, readNewBillRecoveries } from '../lib/financialSaveRecovery';
+import { createNewFinancialRequest } from '../lib/financialCreateV2';
 import { createVersionedEditRequest } from '../lib/financialEditV2';
 import { isValidUUID } from '../utils/isValidUUID';
 import { readDefaultCurrency } from '../utils/currencyPreference';
@@ -1265,6 +1266,39 @@ export const useBillStore = create<BillState>()(
         return cleared;
       },
 
+      // Only a new random ID and a null CAS token can enter the creation path.
+      // Archive the outgoing workspace and publish the exact request only after
+      // the write-ahead outbox has been verified under its cross-tab lock.
+      createVersionedBill: async (expected, draft) => {
+        const owner = useAuthStore.getState().user?.id;
+        const session = saveSession;
+        const generation = loadGeneration;
+        let prepared = false;
+        const valid = () => Boolean(versionedSaveEnabled && owner && sessionValid(session, owner) &&
+          get().persistenceHydration === 'ready' && persistenceOwnerMatches(get().persistenceOwner, owner) &&
+          allowPersistenceWrites && (prepared || (get().currentBill === expected && loadGeneration === generation)));
+        if (!supabase || !owner || !valid()) return null;
+        const request = createNewFinancialRequest(draft, owner, crypto.randomUUID(), crypto.randomUUID());
+        if (!request) return null;
+        const outcome = await financialSaveRecovery.save(request, valid,
+          captured => enqueueFinancialSave(saveQueue, versionedSaveClient, captured, valid),
+          captured => {
+            prepared = true;
+            const bill = { ...captured.payload, isSharedBill: false } as unknown as BillSession;
+            set(state => {
+              const archive = !expected.isSharedBill && (!expected.user_id || expected.user_id === owner) &&
+                !(expected as BillSession & { __historyProjection?: boolean }).__historyProjection && isValidHistoryBill(expected);
+              const history = archive ? withBillInHistory(state, expected) : state.history;
+              return { currentBill: bill, history: withBillInHistory({ history }, bill) };
+            });
+            notifyFinancialRecoveryChange();
+          });
+        notifyFinancialRecoveryChange();
+        if (!valid()) return { status: 'cancelled', request };
+        if (outcome.status === 'saved') billAcknowledgementRevision++;
+        return outcome;
+      },
+
       // Existing complete owned V2 documents only. The draft is staged in the
       // write-ahead outbox before publishing it to the local workspace. Never
       // attach a freshly fetched token to a differing local document.
@@ -1726,6 +1760,15 @@ export const useBillStore = create<BillState>()(
             };
           }
 
+          if (versionedSaveEnabled && userId) {
+            for (const entry of readNewBillRecoveries(userId)) {
+              const billId = entry.request.billId;
+              if (restored.currentBill?.id === billId || restored.history.some(bill => bill.id === billId &&
+                  !(bill as BillSession & { __historyProjection?: boolean }).__historyProjection)) continue;
+              const recovered = { ...entry.request.payload, user_id: userId, isSharedBill: false } as unknown as BillSession;
+              restored = { ...restored, history: withBillInHistory(restored, recovered) };
+            }
+          }
           durable = makeDurablePersistenceValue(desiredOwner, restored, restoredTheme);
           // Keep any records omitted by normalization, sanitization, or the
           // five-entry history cache before replacing the original storage.

@@ -17,6 +17,7 @@ import { LiveReceiptCard } from './summary/LiveReceiptCard';
 import { DebtSettlementFlow } from './summary/DebtSettlementFlow';
 import { ActionButtons } from './summary/ActionButtons';
 import { VersionedBillPreview } from './singleBill/VersionedBillPreview';
+import { VersionedBillCreate } from './singleBill/VersionedBillCreate';
 import { VersionedBillEditor } from './singleBill/VersionedBillEditor';
 import { VersionedSaveRecoveryPanel } from './singleBill/VersionedSaveRecoveryPanel';
 
@@ -75,6 +76,9 @@ export function WorkspaceContent({ currentBill, userId, identityEpoch, locale, v
   const versionedView = useMemo(() => versioned ? buildFinancialViewModel(currentBill) : null, [versioned, currentBill]);
   return (
     <main className={`workspace-main mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8 lg:py-6${useNeoSingleBill ? ' single-bill-main' : ''}${isTimelineViewer ? ' group-bills-neo' : ''}`}>
+      {import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true' && userId && (
+        <VersionedBillCreate key={`${userId}:${identityEpoch}:${currentBill.id}`} bill={currentBill} owner={userId} locale={locale} />
+      )}
       {versionedView?.kind === 'v2' || versionedView?.kind === 'invalid' ? (
         <>
           <VersionedBillPreview bill={currentBill} view={versionedView} locale={locale} />

@@ -1,3 +1,6 @@
+import { writableDocument } from './financialWritableDocument';
+import { resolveFinancialBill } from '../utils/financialAdapter';
+import { minorUnitsToCheckedNumber } from '../utils/financialMoney';
 import { captureStrictVersionedSaveSnapshot } from '../utils/financialSaveSnapshot';
 import { CALCULATION_VERSION_V2 } from '../utils/financialEngineV2';
 
@@ -32,6 +35,17 @@ export function parseFinancialSaveAcknowledgement(value: unknown, request: Finan
   const saved = captureStrictVersionedSaveSnapshot(data);
   const summary = record(a.summary);
   if (summary.title !== request.title || summary.currency !== data.currency || typeof summary.total !== 'number' || !Number.isFinite(summary.total) || summary.total < 0 || typeof summary.memberCount !== 'number' || !Number.isSafeInteger(summary.memberCount) || summary.memberCount < 0) throw new Error('Invalid save summary');
+  if (request.expectedSaveRevision === null) {
+    // A create acknowledgement must describe the exact new document and totals.
+    // The server may remove transport-only metadata and order JSON keys differently.
+    if (writableDocument(saved.payload, request.ownerId, request.billId, request.title) !==
+        writableDocument(request.payload, request.ownerId, request.billId, request.title)) throw new Error('Created document mismatch');
+    const resolved = resolveFinancialBill(saved.payload);
+    if (resolved.kind !== 'v2' || !resolved.result.totals ||
+        summary.total !== minorUnitsToCheckedNumber(resolved.result.totals.total, resolved.result.currency) ||
+        summary.memberCount !== new Set([...((data.members ?? []) as { id: string }[]),
+          ...((data.timelineMembers ?? []) as { id: string }[])].map(member => member.id)).size) throw new Error('Created summary mismatch');
+  }
   return Object.freeze({ requestId: request.requestId, billId: request.billId, ownerId: request.ownerId,
     saveRevisionToken: a.saveRevisionToken, revisionToken: a.revisionToken, revisionNumber: a.revisionNumber,
     data: saved.payload, summary: Object.freeze({ ...summary }) });

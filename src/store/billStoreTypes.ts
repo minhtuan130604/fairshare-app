@@ -1,4 +1,5 @@
 import type { BillSession, BillExpense, BillMode, Member, ExpenseItem, CurrencyCode, MemberGroup, BillCategory } from '../types/bill';
+import type { FinancialCreateDraft } from '../lib/financialCreateV2';
 import type { FinancialEdit } from '../lib/financialEditV2';
 import type { FinancialSaveRequest, FinancialSaveOutcome } from '../lib/financialSaveClient';
 import type { FinancialRecoveryEntry, VersionedSaveBaseline } from '../lib/financialSaveRecovery';
@@ -89,6 +90,7 @@ export interface BillState {
   deleteBillFromHistory: (billId: string) => Promise<boolean>;
   fetchUserBills: (force?: boolean) => Promise<boolean>;
   saveBillToCloud: (bill?: BillSession, retryLegacy?: boolean) => Promise<BillSaveResult>;
+  createVersionedBill: (expected: BillSession, draft: FinancialCreateDraft) => Promise<FinancialSaveOutcome | null>;
   editVersionedBill: (expected: BillSession, edit: FinancialEdit) => Promise<FinancialSaveOutcome | null>;
   saveVersionedBill: (request: FinancialSaveRequest) => Promise<FinancialSaveOutcome>;
   readVersionedSaveBaseline: (billId: string) => Promise<VersionedSaveBaseline | null>;
