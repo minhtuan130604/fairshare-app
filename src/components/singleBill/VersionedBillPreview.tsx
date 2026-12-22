@@ -17,6 +17,12 @@ export function VersionedBillPreview({ bill, view, locale }: {
 }) {
   const copy = COPY[locale];
   if (view.kind === 'invalid') return <section className="card p-4" role="status">{copy.invalid}</section>;
+  const notice = import.meta.env.VITE_FINANCIAL_PAYMENT_V2_PREVIEW === 'true' ? {
+    vi: 'Kết quả tính toán, chưa xác nhận thanh toán.',
+    en: 'Calculated amounts, not payment confirmations.',
+    ru: 'Расчётные суммы, не подтверждение оплаты.',
+    zh: '计算金额，非付款确认。',
+  }[locale] : copy.notice;
   const { result } = view;
   const totals = result.totals;
   const money = (amount: bigint | null) => formatV2ViewAmount(view, amount, locale) ?? '—';
@@ -25,7 +31,7 @@ export function VersionedBillPreview({ bill, view, locale }: {
   const complete = result.status === 'complete' && result.memberBreakdowns !== null && result.settlements !== null;
   return <section className="card p-4 space-y-3" data-financial-preview="v2" aria-label={copy.title}>
     <h2 className="font-semibold">{bill.title || copy.title}</h2>
-    <p role="status" className="text-sm text-ink-3">{copy.notice}</p>
+    <p role="status" className="text-sm text-ink-3">{notice}</p>
     <dl className="space-y-2">
       {([['subtotal', totals?.subtotal], ['tax', totals?.tax], ['service', totals?.service], ['total', totals?.total]] as const).map(([key, amount]) =>
         <div key={key} className="flex justify-between gap-2"><dt>{copy[key]}</dt><dd className="num" data-financial-amount={key}>{money(amount ?? null)}</dd></div>)}

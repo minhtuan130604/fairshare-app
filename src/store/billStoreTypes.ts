@@ -27,6 +27,8 @@ type BillPersistenceHydration = 'pending' | 'ready' | 'quarantined';
 
 export interface BillState {
   cloudSave: BillSaveState | null;
+  // Session-only evidence of a matching fresh V2 full-row read. Never persisted.
+  verifiedVersionedPayment: BillSaveResult | null;
   persistenceOwner: BillPersistenceOwner | null;
   persistenceHydration: BillPersistenceHydration;
   cloudSaves: Record<string, BillSaveState>;

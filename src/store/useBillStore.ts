@@ -12,7 +12,7 @@ import { bindLegacyDraft, createLegacyBrowserMutationClient } from '../lib/legac
 import { createLegacyMutationWorkspace, mergeIndependentLegacyAdditions } from '../lib/legacyMutationWorkspace';
 import { createFinancialSaveClient } from '../lib/financialSaveClient';
 import { enqueueFinancialSave } from './financialSaveQueue';
-import { financialSaveRecovery, notifyFinancialRecoveryChange, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline, readNewBillRecoveries } from '../lib/financialSaveRecovery';
+import { financialSaveRecovery, notifyFinancialRecoveryChange, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline, readNewBillRecoveries, type VersionedSaveBaseline } from '../lib/financialSaveRecovery';
 import { createNewFinancialRequest } from '../lib/financialCreateV2';
 import { createVersionedEditRequest } from '../lib/financialEditV2';
 import { isValidUUID } from '../utils/isValidUUID';
@@ -204,11 +204,16 @@ export async function readActiveLegacyCloudPreview(expected: BillSession): Promi
   }
   return cloud;
 }
-function rememberRecordedBill(bill: BillSession) {
+function rememberVerifiedVersionedBill(baseline: VersionedSaveBaseline, current: BillSession) {
+  rememberRecordedBill({ ...baseline.snapshot.payload, isSharedBill: false } as unknown as BillSession,
+    { status: 'saved', ownerId: baseline.ownerId, billId: baseline.billId, revision: JSON.stringify(current) });
+}
+function rememberRecordedBill(bill: BillSession, verifiedVersionedPayment?: BillSaveResult) {
   // Invalidate a list request started before this verified full-row read.
   billAcknowledgementRevision++;
   hydrate(() => useBillStore.setState(state => ({
     recordedHistory: withBillInHistory({ history: state.recordedHistory ?? [] }, bill),
+    ...(verifiedVersionedPayment ? { verifiedVersionedPayment } : {}),
   })));
 }
 export function hasLegacyHistoryRecovery(billId: string): boolean {
@@ -561,6 +566,7 @@ export const useBillStore = create<BillState>()(
       shareAccessRevision: 0,
       cloudSave: null,
       cloudSaves: {},
+      verifiedVersionedPayment: null,
       persistenceOwner: null,
       persistenceHydration: 'pending',
       currentBill: null,
@@ -1232,6 +1238,7 @@ export const useBillStore = create<BillState>()(
           get().currentBill === current && get().persistenceHydration === 'ready' &&
           persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
         if (!owner || !valid()) return false;
+        set({ verifiedVersionedPayment: null });
         const entry = get().readVersionedSaveRecovery(billId);
         if (!entry || entry.status !== 'saved' ||
             (expectedRequestId !== undefined && entry.request.requestId !== expectedRequestId)) return false;
@@ -1239,7 +1246,7 @@ export const useBillStore = create<BillState>()(
         if (!valid() || !baseline || !matchesRecoveredDocument(entry, baseline, current)) return false;
         const cleared = await financialSaveRecovery.clear(owner, billId, entry.request.requestId, valid, entry);
         if (cleared) {
-          if (valid()) rememberRecordedBill({ ...baseline.snapshot.payload, isSharedBill: false } as unknown as BillSession);
+          if (current && valid()) rememberVerifiedVersionedBill(baseline, current);
           notifyFinancialRecoveryChange();
         }
         return cleared;
@@ -1257,13 +1264,15 @@ export const useBillStore = create<BillState>()(
           isVersionedBill(current) && sessionValid(session, owner) && loadGeneration === generation &&
           get().currentBill === current && get().persistenceHydration === 'ready' &&
           persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
-        if (!owner || !current || !valid() || hasVersionedRecovery(owner, current)) return false;
+        if (!owner || !current || !valid()) return false;
+        set({ verifiedVersionedPayment: null });
+        if (hasVersionedRecovery(owner, current)) return false;
         const baseline = await get().readVersionedSaveBaseline(billId);
         if (!valid() || !baseline || hasVersionedRecovery(owner, current)) return false;
         // Do not replace a differing local document. Explicit conflict resolution
         // belongs to the editor; this is only a verification of the cloud state.
         if (!matchesVersionedBaseline(baseline, current)) return false;
-        rememberRecordedBill({ ...baseline.snapshot.payload, isSharedBill: false } as unknown as BillSession);
+        rememberVerifiedVersionedBill(baseline, current);
         return true;
       },
 
@@ -1302,7 +1311,7 @@ export const useBillStore = create<BillState>()(
               const archive = !expected.isSharedBill && (!expected.user_id || expected.user_id === owner) &&
                 !(expected as BillSession & { __historyProjection?: boolean }).__historyProjection && isValidHistoryBill(expected);
               const history = archive ? withBillInHistory(state, expected) : state.history;
-              return { currentBill: bill, history: withBillInHistory({ history }, bill) };
+              return { currentBill: bill, history: withBillInHistory({ history }, bill), verifiedVersionedPayment: null };
             });
             notifyFinancialRecoveryChange();
           });
@@ -1335,7 +1344,7 @@ export const useBillStore = create<BillState>()(
           captured => {
             // No local edit until the exact request is durably recoverable.
             staged = { ...captured.payload, isSharedBill: false } as unknown as BillSession;
-            set(state => ({ currentBill: staged!, history: withBillInHistory(state, staged!) }));
+            set(state => ({ currentBill: staged!, history: withBillInHistory(state, staged!), verifiedVersionedPayment: null }));
             notifyFinancialRecoveryChange();
           });
         notifyFinancialRecoveryChange();
@@ -1354,6 +1363,7 @@ export const useBillStore = create<BillState>()(
           persistenceOwnerMatches(get().persistenceOwner, owner) && allowPersistenceWrites);
         if (!versionedSaveEnabled || !supabase) return { status: 'rejected', request };
         if (!valid()) return { status: 'cancelled', request };
+        set({ verifiedVersionedPayment: null });
         const result = await financialSaveRecovery.save(request, valid,
           captured => enqueueFinancialSave(saveQueue, versionedSaveClient, captured, valid));
         notifyFinancialRecoveryChange();
@@ -1684,6 +1694,7 @@ export const useBillStore = create<BillState>()(
           shareAccessRevision: 0,
           cloudSave: null,
           cloudSaves: {},
+          verifiedVersionedPayment: null,
           persistenceOwner: null,
           persistenceHydration: 'pending',
           currentBill: null,
@@ -1715,6 +1726,7 @@ export const useBillStore = create<BillState>()(
         const block = () => hydrate(() => set({
           ...emptyPersistedBillState,
           recordedHistory: (legacyCasEnabled || versionedSaveEnabled) && userId ? [] : null,
+          verifiedVersionedPayment: null,
           historySecurePayments: {},
           theme: restoredTheme,
           persistenceOwner: desiredOwner,
@@ -1813,6 +1825,7 @@ export const useBillStore = create<BillState>()(
         hydrate(() => set({
           ...restored,
           recordedHistory: (legacyCasEnabled || versionedSaveEnabled) && userId ? [] : null,
+          verifiedVersionedPayment: null,
           historySecurePayments: {},
           theme: restoredTheme,
           persistenceOwner: desiredOwner,
@@ -1861,6 +1874,7 @@ export const useBillStore = create<BillState>()(
         const persisted = persistedState as Record<string, unknown> | undefined;
         return {
           ...currentState,
+          verifiedVersionedPayment: null,
           theme: persisted?.theme === 'light' || persisted?.theme === 'dark' ? persisted.theme : currentState.theme,
           persistenceOwner: null,
           persistenceHydration: 'pending',

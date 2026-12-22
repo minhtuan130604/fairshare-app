@@ -15,6 +15,7 @@ import { ItemList } from './items/ItemList';
 import { TimelineExpenseList } from './items/TimelineExpenseList';
 import { LiveReceiptCard } from './summary/LiveReceiptCard';
 import { DebtSettlementFlow } from './summary/DebtSettlementFlow';
+import { financialPaymentV2Preview } from '../lib/secureFinancialPayments';
 import { ActionButtons } from './summary/ActionButtons';
 import { VersionedBillPreview } from './singleBill/VersionedBillPreview';
 import { VersionedBillCreate } from './singleBill/VersionedBillCreate';
@@ -90,6 +91,8 @@ export function WorkspaceContent({ currentBill, userId, identityEpoch, locale, v
           {import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true' && userId && currentBill.user_id === userId && !currentBill.isSharedBill && (
             <VersionedSaveRecoveryPanel key={`${userId}:${identityEpoch}:${currentBill.id}`} ownerId={userId} billId={currentBill.id} locale={locale} />
           )}
+          {financialPaymentV2Preview && userId && currentBill.user_id === userId && !currentBill.isSharedBill &&
+            versionedView.kind === 'v2' && versionedView.result.status === 'complete' && <DebtSettlementFlow />}
           {versionedView.kind === 'v2' && versionedView.result.status === 'complete' && (
             <VersionedExportButton key={`${userId}:${currentBill.id}`} bill={currentBill} locale={locale} />
           )}

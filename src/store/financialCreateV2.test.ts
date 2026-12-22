@@ -103,6 +103,7 @@ describe('V2 creation store integration', () => {
     expect((await retry)?.status).toBe('saved');
     expect(mock.rpc.mock.calls[1]).toEqual(original);
     expect(store.getState().readVersionedSaveRecovery(created.id)?.status).toBe('saved');
+    expect(store.getState().verifiedVersionedPayment).toBeNull();
     expect(store.getState().recordedHistory).toEqual([]);
     store.setState({ readVersionedSaveBaseline: async () => parseVersionedSaveBaseline({
       id: created.id, user_id: mock.owner, title: recovery.request.title,
@@ -111,5 +112,14 @@ describe('V2 creation store integration', () => {
     expect(await store.getState().reconcileVersionedSave(created.id, recovery.request.requestId)).toBe(true);
     expect(store.getState().recordedHistory?.map(b => b.id)).toEqual([created.id]);
     expect(store.getState().readVersionedSaveRecovery(created.id)).toBeNull();
+    expect(store.getState().verifiedVersionedPayment).toEqual({
+      status: 'saved', ownerId: mock.owner, billId: created.id,
+      revision: JSON.stringify(store.getState().currentBill),
+    });
+    store.setState({ readVersionedSaveBaseline: async () => null });
+    expect(await store.getState().verifyVersionedBill(created.id)).toBe(false);
+    expect(store.getState().verifiedVersionedPayment).toBeNull();
+    store.getState().resetSessionState();
+    expect(store.getState().verifiedVersionedPayment).toBeNull();
   });
 });

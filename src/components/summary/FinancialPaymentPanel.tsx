@@ -7,6 +7,7 @@ import { financialPaymentV2Actions, readFinancialPaymentLedger, writeFinancialPa
 import { workspacePaymentContext, type WorkspacePaymentContext } from '../../lib/financialPaymentWorkspace';
 import type { FinancialPaymentAction, FinancialPaymentLedgerV2 } from '../../lib/financialPaymentV2';
 import { formatMinorUnits } from '../../utils/financialMoney';
+import { FINANCIAL_RECOVERY_CHANGE_EVENT } from '../../lib/financialSaveRecovery';
 
 const copy = {
   vi: { title: 'Thanh toán', waiting: 'Chờ dữ liệu đã được lưu và xác nhận. Chưa thể thanh toán.', refresh: 'Làm mới', loading: 'Đang tải…', error: 'Không thể xác minh trạng thái thanh toán. Hãy làm mới trước khi thử lại.', history: 'Cần đối soát khoản thanh toán trước đây.', empty: 'Không có khoản chuyển trong phiên bản này', preview: 'Chế độ chỉ xem', pending: 'Chưa báo chuyển', reported: 'Đã báo chuyển', confirmed: 'Đã xác nhận', legacy_locked: 'Cần đối soát', report: 'Báo đã chuyển', confirm: 'Xác nhận đã nhận', cancel_report: 'Hủy báo chuyển', undo_confirmation: 'Hủy xác nhận' },
@@ -17,14 +18,33 @@ const copy = {
 const permissions = { report: 'canReport', confirm: 'canConfirm', cancel_report: 'canCancelReport', undo_confirmation: 'canUndoConfirmation' } as const;
 const actions = Object.keys(permissions) as FinancialPaymentAction[];
 
+function outstandingRecovery(): boolean {
+  const state = useBillStore.getState();
+  if (!state.currentBill) return true;
+  try { return Boolean(state.readVersionedSaveRecovery(state.currentBill.id)); }
+  catch { return true; }
+}
+function subscribeRecovery(listener: () => void) {
+  window.addEventListener(FINANCIAL_RECOVERY_CHANGE_EVENT, listener);
+  window.addEventListener('storage', listener);
+  window.addEventListener('focus', listener);
+  return () => {
+    window.removeEventListener(FINANCIAL_RECOVERY_CHANGE_EVENT, listener);
+    window.removeEventListener('storage', listener);
+    window.removeEventListener('focus', listener);
+  };
+}
 function currentContext(): WorkspacePaymentContext | null {
   const state = useBillStore.getState();
   const actorId = useAuthStore.getState().user?.id ?? null;
   const bill = state.currentBill;
+  // A retained draft from a different bill is not a failed cloud read.
+  const historyReady = !state.syncError || (state.historyFetchState === 'success' &&
+    state.syncError === 'Cloud refresh conflicted with unsaved local changes; local data retained.');
   return workspacePaymentContext({ actorId, bill,
     ready: state.persistenceHydration === 'ready' && state.persistenceOwner?.kind === 'account' &&
-      state.persistenceOwner.id === actorId && !state.isSyncing && !state.syncError,
-    save: actorId && bill ? state.cloudSaves[actorId + ':' + bill.id] : null,
+      state.persistenceOwner.id === actorId && !state.isSyncing && historyReady && !outstandingRecovery(),
+    save: state.verifiedVersionedPayment,
   });
 }
 
@@ -33,6 +53,7 @@ export function FinancialPaymentPanel() {
   useBillStore();
   useAuthStore(s => s.user?.id);
   const epoch = useSyncExternalStore(subscribePaymentSession, getPaymentSessionEpoch);
+  useSyncExternalStore(subscribeRecovery, outstandingRecovery, () => true);
   const context = currentContext();
   const { locale } = useLocale();
   const tr = copy[locale];
