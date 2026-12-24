@@ -9,6 +9,16 @@ const mock = vi.hoisted(() => ({ current: null as BillSession | null, create: vi
 vi.mock('../../store/useBillStore', () => ({ useBillStore: { getState: () => ({ currentBill: mock.current, createVersionedBill: mock.create }) } }));
 vi.mock('../../store/useProfileStore', () => ({ useProfileStore: { getState: () => ({ profile: null }) } }));
 
+vi.mock('../../lib/supabase', () => ({ supabase: null }));
+
+vi.mock('../../lib/accountIdentity', () => ({
+  captureIdentitySession: vi.fn(),
+}));
+
+vi.mock('../../lib/socialCache', () => ({
+  getCachedFriendProfiles: vi.fn().mockResolvedValue([]),
+}));
+
 it('does not convert the current V1 bill or submit until a complete new draft is explicitly saved', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const owner = '10000000-0000-4000-8000-000000000001';

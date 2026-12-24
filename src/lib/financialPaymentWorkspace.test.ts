@@ -11,6 +11,18 @@ describe('Financial V2 workspace evidence', () => {
   it('rejects different actor, owner and bill', () => { const e=evidence(); expect(workspacePaymentContext({...e,actorId:null})).toBe(null); expect(workspacePaymentContext({...e,save:{...e.save!,ownerId:'other'}})).toBe(null); expect(workspacePaymentContext({...e,save:{...e.save!,billId:'other'}})).toBe(null); });
   it('rejects local changes after acknowledgement, including nonfinancial identity changes', () => { const e=evidence(); expect(workspacePaymentContext({...e,bill:{...bill(),members:[{id:'a',userId:actor},{id:'b'}]}})).toBe(null); });
   it('rejects shared and history projections even with matching ack', () => { for (const patch of [{isSharedBill:true},{__historyProjection:true}]) expect(workspacePaymentContext(evidence({...bill(),...patch}))).toBe(null); });
+  it('allows only exact fresh received detail for the authenticated recipient', () => {
+    const sender = '00000000-0000-4000-8000-000000000002';
+    const b = { ...bill(), user_id: sender, isSharedBill: true, shareId: 'share' };
+    const received = { actorId: actor, ownerId: sender, billId: b.id, shareId: b.shareId, revision: JSON.stringify(b) };
+    const e = { actorId: actor, bill: b, ready: true, received };
+    expect(workspacePaymentContext(e)?.isOwner).toBe(false);
+    expect(workspacePaymentContext({ ...e, received: null })).toBeNull();
+    expect(workspacePaymentContext({ ...e, received: { ...received, actorId: sender } })).toBeNull();
+    expect(workspacePaymentContext({ ...e, bill: { ...b, shareId: 'other' } })).toBeNull();
+    expect(workspacePaymentContext({ ...e, bill: { ...b, __historyProjection: true } })).toBeNull();
+    expect(workspacePaymentContext({ ...e, bill: { ...b, taxPercent: '20' } })).toBeNull();
+  });
   it('rejects unsupported version, numeric transport and incomplete assignments', () => { for (const b of [{...bill(),calculationVersion:'future'},{...bill(),tipPercent:0},{...bill(),items:[{...bill().items[0],assignedMemberIds:[]}]}]) expect(workspacePaymentContext(evidence(b as ReturnType<typeof bill>))).toBe(null); });
   it('retains explicit timeline mode and inactive placeholder', () => { const b={...bill(),mode:'TIMELINE',expenses:[]}; const c=workspacePaymentContext(evidence(b)); expect(c?.financialInput.mode).toBe('TIMELINE'); expect(c?.financialInput.single.items).toEqual([]); });
 });

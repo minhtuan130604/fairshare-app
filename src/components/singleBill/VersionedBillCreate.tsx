@@ -4,6 +4,7 @@ import { useProfileStore } from '../../store/useProfileStore';
 import type { BillSession, CurrencyCode } from '../../types/bill';
 import type { Locale } from '../../hooks/useLocale';
 import { buildCreateDocument, newCreateExpense, newCreateLine, newFinancialDraft, type CreateExpense, type CreateLine, type FinancialCreateDraft } from '../../lib/financialCreateV2';
+import { VersionedLinkedFriends } from './VersionedLinkedFriends';
 import { formatMinorUnits } from '../../utils/financialMoney';
 
 const COPY = {
@@ -105,6 +106,9 @@ export function VersionedBillCreate({ bill, owner, locale }: { bill: BillSession
           {member.id !== owner && <button type="button" className="btn btn-secondary" onClick={() => removeMember(member.id)}>{copy.remove}</button>}
         </div>)}
         <button type="button" className="btn btn-secondary" onClick={() => update({ members: [...draft.members, { id: crypto.randomUUID(), name: '' }] })}>{copy.addMember}</button>
+        {import.meta.env.VITE_FINANCIAL_PAYMENT_V2_PREVIEW === 'true' && import.meta.env.VITE_FINANCIAL_PAYMENT_V2_ACTIONS === 'true' &&
+          <VersionedLinkedFriends key={owner} owner={owner} members={draft.members} locale={locale}
+            add={member => update({ members: [...draft.members, member] })} />}
         {draft.expenses.map((expense, index) => <div key={expense.id}>
           <ExpenseFields expense={expense} members={draft.members} copy={copy} timeline={draft.mode === 'TIMELINE'}
             update={value => update({ expenses: draft.expenses.map((e, at) => at === index ? value : e) })} />

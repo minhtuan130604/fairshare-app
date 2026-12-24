@@ -35,6 +35,17 @@ describe('new financial V2 creation', () => {
       expect(built.document).not.toHaveProperty('settled_transfers');
     },
   );
+  it('supports an explicit linked account without treating guests as accounts', () => {
+    const draft = fixture('RUB', 'SINGLE');
+    draft.members[1] = { id: token, accountId: token, name: 'Friend' };
+    draft.expenses[0].items[0].assignedMemberIds = [token];
+    expect(buildCreateDocument(draft, owner, id)?.document.members[1]).toMatchObject({ id: token, userId: token });
+    draft.members[1].accountId = owner;
+    expect(buildCreateDocument(draft, owner, id)).toBeNull();
+    draft.members[1].accountId = token;
+    draft.members.push({ id: token, accountId: token, name: 'Duplicate' });
+    expect(buildCreateDocument(draft, owner, id)).toBeNull();
+  });
   it('supports multiple timeline expenses with separate payers and charges', () => {
     const draft = fixture('RUB', 'TIMELINE');
     const second = newCreateExpense([owner, 'guest']);

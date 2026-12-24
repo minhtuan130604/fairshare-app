@@ -13,6 +13,7 @@ import { createLegacyMutationWorkspace, mergeIndependentLegacyAdditions } from '
 import { createFinancialSaveClient } from '../lib/financialSaveClient';
 import { enqueueFinancialSave } from './financialSaveQueue';
 import { financialSaveRecovery, notifyFinancialRecoveryChange, matchesRecoveredDocument, matchesVersionedBaseline, parseVersionedSaveBaseline, readNewBillRecoveries, type VersionedSaveBaseline } from '../lib/financialSaveRecovery';
+import { CALCULATION_VERSION_V2 } from '../utils/financialEngineV2';
 import { createNewFinancialRequest } from '../lib/financialCreateV2';
 import { createVersionedEditRequest } from '../lib/financialEditV2';
 import { isValidUUID } from '../utils/isValidUUID';
@@ -116,6 +117,8 @@ const OWNED_DELETE_BUSY = 'Bill has pending local changes or a cloud operation; 
 const OWNED_DELETE_CONFLICT = 'Cloud deletion confirmed; newer local edits retained. Review before deleting again.';
 // Independent opt-in. The legacy autosave and mutation guards remain in place.
 const versionedSaveEnabled = import.meta.env.VITE_FINANCIAL_SAVE_V2 === 'true';
+const versionedActionsEnabled = import.meta.env.VITE_FINANCIAL_PAYMENT_V2_PREVIEW === 'true' &&
+  import.meta.env.VITE_FINANCIAL_PAYMENT_V2_ACTIONS === 'true';
 // The build guard rejects this flag outside approved financial-staging.
 const legacyCasEnabled = import.meta.env.VITE_LEGACY_CAS_R22 === 'true' &&
   import.meta.env.MODE === 'financial-staging' && !versionedSaveEnabled;
@@ -567,6 +570,7 @@ export const useBillStore = create<BillState>()(
       cloudSave: null,
       cloudSaves: {},
       verifiedVersionedPayment: null,
+      verifiedReceivedPayment: null,
       persistenceOwner: null,
       persistenceHydration: 'pending',
       currentBill: null,
@@ -582,6 +586,37 @@ export const useBillStore = create<BillState>()(
       syncError: null,
 
       ...createBillGroupActions({ get, set }),
+      // Explicit share of linked members only, after a fresh owner verification.
+      shareVersionedParticipants: async (billId) => {
+        const owner = useAuthStore.getState().user?.id;
+        const client = supabase;
+        const current = get().currentBill;
+        const session = saveSession, generation = loadGeneration;
+        if (!versionedActionsEnabled || !versionedSaveEnabled || !owner || !client ||
+            !current || current.id !== billId || current.user_id !== owner || current.isSharedBill ||
+            current.calculationVersion !== CALCULATION_VERSION_V2) return false;
+        const recipients = [...new Set([...(current.members || []), ...(current.timelineMembers || [])]
+          .map(member => member.userId).filter((id): id is string => Boolean(id && id !== owner && isValidUUID(id))))];
+        if (!recipients.length || recipients.length > 100) return false;
+        const valid = () => sessionValid(session, owner) && loadGeneration === generation &&
+          get().currentBill === current && get().persistenceHydration === 'ready' &&
+          persistenceOwnerMatches(get().persistenceOwner, owner) && !hasVersionedRecoveryId(owner, billId);
+        try {
+          if (!valid()) return false;
+          const baseline = await get().readVersionedSaveBaseline(billId);
+          if (!valid() || !baseline || !matchesVersionedBaseline(baseline, current)) {
+            if (valid()) set({ verifiedVersionedPayment: null });
+            return false;
+          }
+          const { data, error } = await bounded(client.rpc('fairshare_share_bill', {
+            p_bill_id: billId, p_receiver_ids: recipients,
+          }));
+          if (!valid() || error || typeof data !== 'number' || !Number.isInteger(data) ||
+              data < 0 || data > recipients.length) return false;
+          if (data > 0) set(state => ({ shareAccessRevision: state.shareAccessRevision + 1 }));
+          return true;
+        } catch { return false; }
+      },
       shareBillWithFriends: async (billId: string, friendUserIds: string[]) => {
         const user = useAuthStore.getState().user;
         const client = supabase;
@@ -795,6 +830,7 @@ export const useBillStore = create<BillState>()(
       },
 
       loadBillFromHistory: async (billId: string) => {
+        set({ verifiedReceivedPayment: null });
         const departing = get().currentBill;
         const departingOwner = useAuthStore.getState().user?.id;
         if (departingOwner && ownedDeleteBlocked(ownedDeleteKey(departingOwner, billId))) {
@@ -973,6 +1009,10 @@ export const useBillStore = create<BillState>()(
           }
           hydrate(() => set((state) => ({
             currentBill: loadedBill,
+            verifiedReceivedPayment: versionedActionsEnabled && loadedBill.isSharedBill &&
+              loadedBill.calculationVersion === CALCULATION_VERSION_V2 && shareId && isValidUUID(shareId) &&
+              state.persistenceHydration === 'ready' && persistenceOwnerMatches(state.persistenceOwner, user.id)
+              ? { actorId: user.id, ownerId: data.user_id, billId: loadedBill.id, shareId, revision: JSON.stringify(loadedBill) } : null,
             ...(legacyCasEnabled && !loadedBill.isSharedBill ? {
               workspaceDrafts: Object.fromEntries(Object.entries(state.workspaceDrafts)
                 .map(([mode, draft]) => [mode, draft?.id === loadedBill.id ? loadedBill : draft])),
@@ -1300,7 +1340,18 @@ export const useBillStore = create<BillState>()(
           get().persistenceHydration === 'ready' && persistenceOwnerMatches(get().persistenceOwner, owner) &&
           allowPersistenceWrites && (prepared || (get().currentBill === expected && loadGeneration === generation)));
         if (!supabase || !owner || !valid()) return null;
-        const request = createNewFinancialRequest(draft, owner, crypto.randomUUID(), crypto.randomUUID());
+        // Recheck linked accounts against the authenticated friend directory.
+        const capturedDraft = structuredClone(draft);
+        const linked = capturedDraft.members.filter(member => member.accountId !== undefined);
+        if (linked.length) {
+          if (!versionedActionsEnabled) return null;
+          try {
+            const { data, error } = await bounded(supabase.rpc('fairshare_get_friend_profiles'));
+            if (!valid() || error || !Array.isArray(data) ||
+                linked.some(member => !data.some((row: { id?: unknown }) => row?.id === member.accountId))) return null;
+          } catch { return null; }
+        }
+        const request = createNewFinancialRequest(capturedDraft, owner, crypto.randomUUID(), crypto.randomUUID());
         if (!request) return null;
         const outcome = await financialSaveRecovery.save(request, valid,
           captured => enqueueFinancialSave(saveQueue, versionedSaveClient, captured, valid),
@@ -1695,6 +1746,7 @@ export const useBillStore = create<BillState>()(
           cloudSave: null,
           cloudSaves: {},
           verifiedVersionedPayment: null,
+          verifiedReceivedPayment: null,
           persistenceOwner: null,
           persistenceHydration: 'pending',
           currentBill: null,
@@ -1727,6 +1779,7 @@ export const useBillStore = create<BillState>()(
           ...emptyPersistedBillState,
           recordedHistory: (legacyCasEnabled || versionedSaveEnabled) && userId ? [] : null,
           verifiedVersionedPayment: null,
+          verifiedReceivedPayment: null,
           historySecurePayments: {},
           theme: restoredTheme,
           persistenceOwner: desiredOwner,
@@ -1826,6 +1879,7 @@ export const useBillStore = create<BillState>()(
           ...restored,
           recordedHistory: (legacyCasEnabled || versionedSaveEnabled) && userId ? [] : null,
           verifiedVersionedPayment: null,
+          verifiedReceivedPayment: null,
           historySecurePayments: {},
           theme: restoredTheme,
           persistenceOwner: desiredOwner,
@@ -1875,6 +1929,7 @@ export const useBillStore = create<BillState>()(
         return {
           ...currentState,
           verifiedVersionedPayment: null,
+          verifiedReceivedPayment: null,
           theme: persisted?.theme === 'light' || persisted?.theme === 'dark' ? persisted.theme : currentState.theme,
           persistenceOwner: null,
           persistenceHydration: 'pending',

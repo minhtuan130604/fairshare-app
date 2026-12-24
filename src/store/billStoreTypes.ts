@@ -1,4 +1,5 @@
 import type { BillSession, BillExpense, BillMode, Member, ExpenseItem, CurrencyCode, MemberGroup, BillCategory } from '../types/bill';
+import type { ReceivedPaymentEvidence } from '../lib/financialPaymentWorkspace';
 import type { FinancialCreateDraft } from '../lib/financialCreateV2';
 import type { FinancialEdit } from '../lib/financialEditV2';
 import type { FinancialSaveRequest, FinancialSaveOutcome } from '../lib/financialSaveClient';
@@ -29,6 +30,7 @@ export interface BillState {
   cloudSave: BillSaveState | null;
   // Session-only evidence of a matching fresh V2 full-row read. Never persisted.
   verifiedVersionedPayment: BillSaveResult | null;
+  verifiedReceivedPayment: ReceivedPaymentEvidence | null;
   persistenceOwner: BillPersistenceOwner | null;
   persistenceHydration: BillPersistenceHydration;
   cloudSaves: Record<string, BillSaveState>;
@@ -79,6 +81,7 @@ export interface BillState {
   syncGroupsToCloud: (groups?: MemberGroup[], force?: boolean) => Promise<void>;
   fetchUserGroups: () => Promise<void>;
   shareAccessRevision: number;
+  shareVersionedParticipants: (billId: string) => Promise<boolean>;
   shareBillWithFriends: (billId: string, friendUserIds: string[]) => Promise<boolean>;
   addItem: (item: Omit<ExpenseItem, 'id'>) => void;
   updateItem: (itemId: string, updates: Partial<ExpenseItem>) => void;

@@ -1,3 +1,4 @@
+import { isValidUUID } from '../utils/isValidUUID';
 import type { BillMode, CurrencyCode } from '../types/bill';
 import { CALCULATION_VERSION_V2, type TaxBaseV2 } from '../utils/financialEngineV2';
 import { resolveFinancialBill } from '../utils/financialAdapter';
@@ -8,7 +9,7 @@ export type CreateLine = { id: string; name: string; price: string; quantity: st
 export type CreateExpense = { id: string; title: string; time: string; payerId: string; taxBase: TaxBaseV2; taxPercent: string; tipPercent: string; items: CreateLine[] };
 export type FinancialCreateDraft = {
   title: string; date: string; mode: BillMode; currency: CurrencyCode;
-  members: { id: string; name: string }[]; expenses: CreateExpense[];
+  members: { id: string; name: string; accountId?: string }[]; expenses: CreateExpense[];
 };
 
 export const newCreateLine = (members: string[]): CreateLine => ({
@@ -32,8 +33,12 @@ export function buildCreateDocument(draft: FinancialCreateDraft, owner: string, 
   if (!named(draft.title) || !draft.members.length || draft.members[0].id !== owner ||
       !draft.members.every(member => named(member.name)) ||
       !draft.expenses.length || (draft.mode === 'SINGLE' && draft.expenses.length !== 1)) return null;
+  const linked = draft.members.filter(member => member.accountId !== undefined);
+  if (new Set(draft.members.map(member => member.id)).size !== draft.members.length ||
+      linked.some(member => !member.accountId || !isValidUUID(member.accountId) ||
+        member.accountId !== member.id || member.id === owner)) return null;
   const members = draft.members.map(member => ({ id: member.id, name: member.name.trim(),
-    avatarColor: 'bg-blue-500', ...(member.id === owner ? { userId: owner } : {}) }));
+    avatarColor: 'bg-blue-500', ...(member.id === owner ? { userId: owner } : member.accountId ? { userId: member.accountId } : {}) }));
   const participantIds = members.map(member => member.id);
   const expenses = draft.expenses.map(expense => ({
     id: expense.id, title: expense.title.trim(), time: expense.time, payerId: expense.payerId,

@@ -45,6 +45,7 @@ function currentContext(): WorkspacePaymentContext | null {
     ready: state.persistenceHydration === 'ready' && state.persistenceOwner?.kind === 'account' &&
       state.persistenceOwner.id === actorId && !state.isSyncing && historyReady && !outstandingRecovery(),
     save: state.verifiedVersionedPayment,
+    received: financialPaymentV2Actions ? state.verifiedReceivedPayment : null,
   });
 }
 
@@ -57,7 +58,13 @@ export function FinancialPaymentPanel() {
   const context = currentContext();
   const { locale } = useLocale();
   const tr = copy[locale];
-  if (!context) return <section className="card p-4" role="status">{tr.waiting}</section>;
+  if (!context) return <section className="card p-4" role="status">{tr.waiting}
+    {financialPaymentV2Actions && useBillStore.getState().currentBill?.isSharedBill &&
+      <button type="button" className="btn btn-secondary" onClick={() => {
+        const bill = useBillStore.getState().currentBill;
+        if (bill?.isSharedBill) void useBillStore.getState().loadBillFromHistory(bill.shareId || bill.id);
+      }}>{tr.refresh}</button>}
+  </section>;
   return <PaymentPanel key={JSON.stringify([context.actorId, context.billId, epoch, context.snapshotRevision])} context={context} epoch={epoch} />;
 }
 
@@ -67,6 +74,7 @@ function PaymentPanel({ context, epoch }: { context: WorkspacePaymentContext; ep
   const [ledger, setLedger] = useState<FinancialPaymentLedgerV2 | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [shareResult, setShareResult] = useState<boolean | null>(null);
   const active = useRef(false);
   const operation = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
@@ -88,12 +96,30 @@ function PaymentPanel({ context, epoch }: { context: WorkspacePaymentContext; ep
     } catch { if (getContext()) setError(true); }
     finally { operation.current = false; if (getContext()) setBusy(false); }
   }
+  const linked = context.isOwner && useBillStore.getState().currentBill?.members.some(member => member.userId && member.userId !== context.actorId);
+  const shareCopy = {
+    vi: ['Gửi hóa đơn cho thành viên liên kết', 'Đã gửi hóa đơn', 'Chưa thể xác nhận chia sẻ. Hãy kiểm tra và thử lại.'],
+    en: ['Share bill with linked members', 'Bill shared', 'Sharing not confirmed. Check and retry.'],
+    ru: ['Отправить счёт связанным участникам', 'Счёт отправлен', 'Отправка не подтверждена. Проверьте и повторите.'],
+    zh: ['向已关联成员分享账单', '账单已分享', '分享尚未确认，请检查后重试。'],
+  }[locale];
+  async function share() {
+    if (!financialPaymentV2Actions || !linked || operation.current || !getContext()) return;
+    operation.current = true; setBusy(true); setShareResult(null); setLedger(null);
+    try {
+      const ok = await useBillStore.getState().shareVersionedParticipants(context.billId);
+      if (getContext()) setShareResult(ok);
+    } catch { if (getContext()) setShareResult(false); }
+    finally { operation.current = false; if (getContext()) setBusy(false); }
+  }
   const name = (id: string) => ledger?.members.find(m => m.id === id)?.name || id;
   return <section className="card p-4 space-y-3" aria-busy={busy}>
     <div className="flex items-center justify-between gap-2">
       <h3 className="font-semibold">{tr.title}</h3>
       <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void run()}>{busy ? tr.loading : tr.refresh}</button>
     </div>
+    {financialPaymentV2Actions && linked && <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void share()}>{shareCopy[0]}</button>}
+    {shareResult !== null && <p role="status">{shareCopy[shareResult ? 1 : 2]}</p>}
     {!financialPaymentV2Actions && <p role="status">{tr.preview}</p>}
     {error && <p role="alert">{tr.error}</p>}
     {ledger?.historicalReviewRequired && <p role="alert">{tr.history}</p>}

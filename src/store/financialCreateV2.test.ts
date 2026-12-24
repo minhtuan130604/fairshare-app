@@ -17,10 +17,12 @@ vi.mock('../lib/supabase', () => ({ supabase: {
 let store: typeof import('./useBillStore').useBillStore;
 const token = '10000000-0000-4000-8000-000000000002';
 const lock = { request: async (_key: string, _options: unknown, task: (value: object) => Promise<unknown>) => task({}) };
-async function setup(enabled = true) {
+async function setup(enabled = true, actions = false) {
   vi.resetModules();
   vi.stubEnv('VITE_FINANCIAL_SAVE_V2', String(enabled));
   vi.stubEnv('VITE_FINANCIAL_EDIT_V2', 'false');
+  vi.stubEnv('VITE_FINANCIAL_PAYMENT_V2_PREVIEW', String(actions));
+  vi.stubEnv('VITE_FINANCIAL_PAYMENT_V2_ACTIONS', String(actions));
   vi.stubEnv('VITE_FINANCIAL_AUTOSAVE_V2', 'false');
   vi.stubEnv('VITE_LEGACY_CAS_R22', 'false');
   store = (await import('./useBillStore')).useBillStore;
@@ -49,6 +51,20 @@ describe('V2 creation store integration', () => {
     expect(await store.getState().createVersionedBill(bill, draft)).toBeNull();
     expect(store.getState().currentBill).toBe(bill);
     expect(mock.rpc).not.toHaveBeenCalled();
+  });
+  it('does not accept linked accounts with actions closed', async () => {
+    const { bill, draft } = await setup();
+    draft.members.push({ id: token, accountId: token, name: 'Friend' });
+    expect(await store.getState().createVersionedBill(bill, draft)).toBeNull();
+    expect(mock.rpc).not.toHaveBeenCalled();
+  });
+  it('rejects a linked account absent from the authenticated directory', async () => {
+    const { bill, draft } = await setup(true, true);
+    draft.members.push({ id: token, accountId: token, name: 'Friend' });
+    mock.rpc.mockResolvedValueOnce({ data: [], error: null });
+    expect(await store.getState().createVersionedBill(bill, draft)).toBeNull();
+    expect(mock.rpc.mock.calls.map(call => call[0])).toEqual(['fairshare_get_friend_profiles']);
+    expect(store.getState().currentBill).toBe(bill);
   });
   it('keeps a rejected V2 draft across refresh and reload without recording its amount', async () => {
     const { bill, draft } = await setup();
