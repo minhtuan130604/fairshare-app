@@ -38,6 +38,16 @@ describe('P6.3B versioned read-only preview', () => {
     expect(host.querySelectorAll('[data-calculated-transfer]')).toHaveLength(2);
     expect(host.querySelectorAll('button,input,a')).toHaveLength(0);
   });
+  it('does not present a shared owner placeholder as the viewer or expose the generated ID label', () => {
+    const owner = '10000000-0000-4000-8000-000000000001';
+    const friend = '20000000-0000-4000-8000-000000000002';
+    const source = bill({ user_id: owner, isSharedBill: true, members: [
+      { id: owner, name: 'Me' }, { id: friend, name: friend.slice(0, 8) },
+    ], paidByMemberId: owner, items: [{ id: 'i', price: 100, quantity: 1, assignedMemberIds: [owner, friend] }] });
+    const host = render(source);
+    expect(host.querySelector('[data-calculated-transfer]')?.textContent).toContain('Member → Bill owner');
+    expect(source.members[1].name).toBe(friend.slice(0, 8));
+  });
   it('preserves one kopek without legacy tolerance', () => {
     const host = render(bill({ currency: 'RUB', items: [{ id:'i', price: '0.02', quantity:1, assignedMemberIds:['a','b'] }] }));
     expect(host.querySelector('[data-calculated-transfer] strong')?.textContent).toBe(formatMinorUnits(1n,'RUB','en'));

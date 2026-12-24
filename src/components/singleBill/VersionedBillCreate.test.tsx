@@ -13,10 +13,12 @@ vi.mock('../../lib/supabase', () => ({ supabase: null }));
 
 vi.mock('../../lib/accountIdentity', () => ({
   captureIdentitySession: vi.fn(),
+  getAccountIdentities: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock('../../lib/socialCache', () => ({
   getCachedFriendProfiles: vi.fn().mockResolvedValue([]),
+  getCachedFriendships: vi.fn().mockResolvedValue([]),
 }));
 
 it('does not convert the current V1 bill or submit until a complete new draft is explicitly saved', async () => {

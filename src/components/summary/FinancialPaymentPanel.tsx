@@ -6,6 +6,7 @@ import { getPaymentSessionEpoch, subscribePaymentSession } from '../../lib/secur
 import { financialPaymentV2Actions, readFinancialPaymentLedger, writeFinancialPayment } from '../../lib/secureFinancialPayments';
 import { workspacePaymentContext, type WorkspacePaymentContext } from '../../lib/financialPaymentWorkspace';
 import type { FinancialPaymentAction, FinancialPaymentLedgerV2 } from '../../lib/financialPaymentV2';
+import { financialMemberLabel } from '../../lib/financialMemberPresentation';
 import { formatMinorUnits } from '../../utils/financialMoney';
 import { FINANCIAL_RECOVERY_CHANGE_EVENT } from '../../lib/financialSaveRecovery';
 
@@ -105,14 +106,26 @@ function PaymentPanel({ context, epoch }: { context: WorkspacePaymentContext; ep
   }[locale];
   async function share() {
     if (!financialPaymentV2Actions || !linked || operation.current || !getContext()) return;
-    operation.current = true; setBusy(true); setShareResult(null); setLedger(null);
+    operation.current = true; setBusy(true); setError(false); setShareResult(null); setLedger(null);
     try {
       const ok = await useBillStore.getState().shareVersionedParticipants(context.billId);
       if (getContext()) setShareResult(ok);
+      if (ok && getContext()) {
+        try {
+          const refreshed = await readFinancialPaymentLedger(getContext);
+          if (getContext()) setLedger(refreshed);
+        } catch { if (getContext()) setError(true); }
+      }
     } catch { if (getContext()) setShareResult(false); }
     finally { operation.current = false; if (getContext()) setBusy(false); }
   }
-  const name = (id: string) => ledger?.members.find(m => m.id === id)?.name || id;
+  const name = (id: string, accountId: string | null) => financialMemberLabel(
+    id, ledger?.members.find(m => m.id === id)?.name, locale, {
+      self: accountId === context.actorId,
+      owner: Boolean(accountId && accountId === useBillStore.getState().currentBill?.user_id),
+      shared: !context.isOwner,
+    },
+  );
   return <section className="card p-4 space-y-3" aria-busy={busy}>
     <div className="flex items-center justify-between gap-2">
       <h3 className="font-semibold">{tr.title}</h3>
@@ -125,7 +138,7 @@ function PaymentPanel({ context, epoch }: { context: WorkspacePaymentContext; ep
     {ledger?.historicalReviewRequired && <p role="alert">{tr.history}</p>}
     {ledger && !ledger.historicalReviewRequired && ledger.transfers.length === 0 && <p>{tr.empty}</p>}
     {ledger?.transfers.map(row => <div key={row.key} className="rounded-lg border border-current/10 p-3 space-y-2">
-      <div className="flex flex-wrap justify-between gap-2"><span>{name(row.fromMemberId)} → {name(row.toMemberId)}</span><strong>{formatMinorUnits(row.amountMinor, ledger.currency, locale)}</strong></div>
+      <div className="flex flex-wrap justify-between gap-2"><span>{name(row.fromMemberId, row.payerUserId)} → {name(row.toMemberId, row.receiverUserId)}</span><strong>{formatMinorUnits(row.amountMinor, ledger.currency, locale)}</strong></div>
       <p>{tr[row.status]}</p>
       {row.locked && !ledger.historicalReviewRequired && <p role="status">{tr.history}</p>}
       {financialPaymentV2Actions && !ledger.historicalReviewRequired && !row.locked && <div className="flex flex-wrap gap-2">

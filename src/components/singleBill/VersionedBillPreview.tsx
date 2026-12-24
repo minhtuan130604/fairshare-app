@@ -1,4 +1,5 @@
 import type { BillSession } from '../../types/bill';
+import { financialMemberLabel } from '../../lib/financialMemberPresentation';
 import type { Locale } from '../../hooks/useLocale';
 import { formatV2ViewAmount, type FinancialViewModel } from '../../utils/financialViewModel';
 
@@ -26,8 +27,14 @@ export function VersionedBillPreview({ bill, view, locale }: {
   const { result } = view;
   const totals = result.totals;
   const money = (amount: bigint | null) => formatV2ViewAmount(view, amount, locale) ?? '—';
-  const name = (id: string) => [...(Array.isArray(bill.members) ? bill.members : []),
-    ...(Array.isArray(bill.timelineMembers) ? bill.timelineMembers : [])].find(member => member?.id === id)?.name || id;
+  const name = (id: string) => {
+    const member = [...(Array.isArray(bill.members) ? bill.members : []),
+      ...(Array.isArray(bill.timelineMembers) ? bill.timelineMembers : [])].find(member => member?.id === id);
+    return financialMemberLabel(id, member?.name, locale, {
+      owner: Boolean(bill.user_id && (id === bill.user_id || member?.userId === bill.user_id)),
+      shared: Boolean(bill.isSharedBill),
+    });
+  };
   const complete = result.status === 'complete' && result.memberBreakdowns !== null && result.settlements !== null;
   return <section className="card p-4 space-y-3" data-financial-preview="v2" aria-label={copy.title}>
     <h2 className="font-semibold">{bill.title || copy.title}</h2>
