@@ -14,6 +14,7 @@ import { settledSettlementKeys, settlementKey, unresolvedSettlementKeys } from '
 import { formatBillTotal, isRenderableFinancialBill, readFinancialMinorUnits, readLegacyAmount } from '../utils/financialRead';
 
 import { formatMinorUnits } from '../utils/financialMoney';
+import { CALCULATION_VERSION_V2 } from '../utils/financialEngineV2';
 import { formatCurrency } from '../utils/formatters';
 import type { BillSession } from '../types/bill';
 import type { HistorySecurePayment } from '../store/billStoreTypes';
@@ -41,9 +42,14 @@ function normalize(value: string) {
 function billBreakdowns(bill: BillSession) {
   return bill.mode === 'TIMELINE' ? calculateTimelineBreakdowns(bill) : calculateMemberBreakdowns(bill);
 }
-function statusFor(bill: BillSession, received: boolean, secure?: HistorySecurePayment): 'PAID' | 'PENDING' | 'RECEIVED' | 'UNKNOWN' | 'NONE' {
+function statusFor(bill: BillSession, received: boolean, v2Ready: boolean, secure?: HistorySecurePayment): 'PAID' | 'PENDING' | 'RECEIVED' | 'UNKNOWN' | 'NONE' {
   if (received) return 'RECEIVED';
-  if (bill.calculationVersion !== undefined) return 'UNKNOWN';
+  if (bill.calculationVersion !== undefined) {
+    // A compact cloud result is authoritative only for its own matching row.
+    if (!v2Ready || bill.calculationVersion !== CALCULATION_VERSION_V2 ||
+        secure?.bill !== bill || secure.keys !== null || !isRenderableFinancialBill(bill)) return 'UNKNOWN';
+    return secure.financialV2Status ?? 'UNKNOWN';
+  }
   // The canonical server ledger already checked the complete financial revision.
   // Never reinterpret its rounded transfer keys using local decimal calculations.
   if (secure?.status !== undefined) return secure.bill === bill ? secure.status : 'UNKNOWN';
@@ -81,6 +87,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
     syncError: state.syncError,
   })));
   const { user } = useAuthStore();
+  const v2Ready = Boolean(user?.id) && historyFetchState === 'success' && import.meta.env.VITE_FINANCIAL_PAYMENT_V2_PREVIEW === 'true';
   // Payment actions update the secure ledger, not the bill row. Refresh the
   // compact cloud list on entering History after the initial auth load.
   useEffect(() => {
@@ -163,7 +170,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
       if (filter === 'SINGLE' && (received || bill.mode === 'TIMELINE')) return false;
       if (filter === 'TIMELINE' && (received || bill.mode !== 'TIMELINE')) return false;
       if (filter === 'RECEIVED' && !received) return false;
-      if (filter === 'PAID' && statusFor(bill, received, historySecurePayments?.[bill.id]) !== 'PAID') return false;
+      if (filter === 'PAID' && statusFor(bill, received, v2Ready, historySecurePayments?.[bill.id]) !== 'PAID') return false;
       if (!needle) return true;
       const members = [...(bill.members || []), ...(bill.timelineMembers || [])].map(x => x?.name || '').join(' ');
       return normalize([bill.title, bill.sharedBy, members].join(' ')).includes(needle);
@@ -185,7 +192,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
       }
       return (dateStamp(b.bill) - dateStamp(a.bill)) * (order === 'OLDEST' ? -1 : 1);
     });
-  }, [entries, query, filter, order, historySecurePayments]);
+  }, [entries, query, filter, order, historySecurePayments, v2Ready]);
 
   const prefetched = useRef<{ account: string | null; ids: Set<string> }>({ account: null, ids: new Set() });
   useEffect(() => {
@@ -345,7 +352,7 @@ export function HistoryPage({ onBack, onOpenBill, onReports }: HistoryPageProps)
           {visible.length === 0 ? <div className="fs-history__no-results">{copy.noMatch}</div> : (
             <div className="fs-history__groups">{datedGroups.map(g => (
               <section key={g.key} className="fs-history__day"><h2>{g.label}</h2><div className="fs-history__entries">{g.records.map(({ bill, received, rowKey }) => {
-                const status = statusFor(bill, received, historySecurePayments?.[bill.id]);
+                const status = statusFor(bill, received, v2Ready, historySecurePayments?.[bill.id]);
                 const amount = formatBillTotal(bill, locale, bill.calculationVersion === undefined ? calculateBillTotals(bill).total : undefined) || '—';
                 const isGroup = bill.mode === 'TIMELINE';
                 const memberCount = new Set([...(bill.members || []), ...(bill.timelineMembers || [])].map(m=>m.id)).size;

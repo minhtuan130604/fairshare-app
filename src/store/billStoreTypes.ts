@@ -21,7 +21,7 @@ export type BillSaveState = Omit<BillSaveResult, 'status'> & {
 };
 
 export type HistoryPaymentStatus = 'PAID' | 'PENDING' | 'UNKNOWN' | 'NONE';
-export type HistorySecurePayment = { bill: BillSession; keys: string[] | null; status?: HistoryPaymentStatus };
+export type HistorySecurePayment = { bill: BillSession; keys: string[] | null; status?: HistoryPaymentStatus; financialV2Status?: HistoryPaymentStatus };
 
 type HistoryFetchState = 'idle' | 'loading' | 'success' | 'error';
 type BillPersistenceHydration = 'pending' | 'ready' | 'quarantined';

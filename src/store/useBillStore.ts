@@ -1199,11 +1199,15 @@ export const useBillStore = create<BillState>()(
             const keys: unknown = row?.secure_confirmed_transfer_keys;
             if (bill && (keys === null || (Array.isArray(keys) && keys.every(key => typeof key === 'string')))) {
               const status = row.secure_payment_status;
+              const v2Status = row.financial_payment_status_v2;
               historySecurePayments[bill.id] = {
                 bill, keys,
                 ...(status === undefined ? {} : {
                   status: status === 'PAID' || status === 'PENDING' || status === 'NONE' ? status : 'UNKNOWN',
                 }),
+                ...(bill.calculationVersion === CALCULATION_VERSION_V2 && keys === null ? {
+                  financialV2Status: v2Status === 'PAID' || v2Status === 'PENDING' || v2Status === 'NONE' ? v2Status : 'UNKNOWN',
+                } : {}),
               };
             }
           }

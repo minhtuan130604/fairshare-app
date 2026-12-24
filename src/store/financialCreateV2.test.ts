@@ -75,10 +75,12 @@ describe('V2 creation store integration', () => {
     const local = store.getState().currentBill!;
     expect(store.getState().recordedHistory).toEqual([]);
     const recorded = { ...local, id: 'cloud-v2', title: 'Recorded' };
-    const response = { data: { owned: [{ id: recorded.id, user_id: mock.owner, data: recorded }], received: [] }, error: null };
+    const response = { data: { owned: [{ id: recorded.id, user_id: mock.owner, data: recorded, secure_confirmed_transfer_keys: null, secure_payment_status: 'UNKNOWN', financial_payment_status_v2: 'PAID' }], received: [] }, error: null };
     mock.rpc.mockResolvedValueOnce(response);
     expect(await store.getState().fetchUserBills(true)).toBe(true);
     expect(store.getState().history.map(b => b.id)).toEqual([local.id, recorded.id]);
+    expect(store.getState().historySecurePayments[recorded.id]).toEqual({ bill: store.getState().recordedHistory?.[0], keys: null, status: 'UNKNOWN', financialV2Status: 'PAID' });
+    expect(store.getState().historySecurePayments[local.id]).toBeUndefined();
     expect(store.getState().recordedHistory?.map(b => b.id)).toEqual([recorded.id]);
     expect(store.getState().readVersionedSaveRecovery(local.id)?.status).toBe('rejected');
     store.getState().resetSessionState();

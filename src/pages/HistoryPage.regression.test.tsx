@@ -26,7 +26,7 @@ function v2Bill(id: string, currency: 'VND' | 'RUB' = 'VND', amount = currency =
 describe('HistoryPage settlement status', () => {
   let host: HTMLDivElement; let root: Root;
   beforeEach(() => { host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); Object.assign(storeState, { history: [], recordedHistory: [], localHistory: [], sharedBills: [], historySecurePayments: {}, historyFetchState: 'success', syncError: null }); });
-  afterEach(() => { act(() => root.unmount()); host.remove(); });
+  afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllEnvs(); });
   function render(bills: BillSession[]) { storeState.history = bills; storeState.recordedHistory = bills; storeState.localHistory = bills; act(() => root.render(<HistoryPage onBack={vi.fn()} onOpenBill={vi.fn()} />)); }
   function statusText(title: string) { return [...host.querySelectorAll('.fs-history__entry')].find(entry => entry.textContent?.includes(title))?.textContent ?? ''; }
   it('uses verified secure confirmations only for the matching cloud History row', () => {
@@ -95,6 +95,44 @@ describe('HistoryPage settlement status', () => {
     const paid = [...host.querySelectorAll('button')].find(button => button.textContent === 'Paid')!;
     act(() => paid.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(host.textContent).not.toContain('v2-large');
+  });
+  it('uses only fresh owned V2 status from the separate server field when preview is enabled', () => {
+    const paid = v2Bill('v2-paid');
+    const pending = v2Bill('v2-pending');
+    const none = v2Bill('v2-none');
+    const stale = v2Bill('v2-stale');
+    const invalid = v2Bill('v2-invalid');
+    invalid.items[0].price = 'bad' as unknown as number;
+    storeState.historySecurePayments = {
+      [paid.id]: { bill: paid, keys: null, financialV2Status: 'PAID' },
+      [pending.id]: { bill: pending, keys: null, financialV2Status: 'PENDING' },
+      [none.id]: { bill: none, keys: null, financialV2Status: 'NONE' },
+      [stale.id]: { bill: { ...stale }, keys: null, financialV2Status: 'PAID' },
+      [invalid.id]: { bill: invalid, keys: null, financialV2Status: 'PAID' },
+    };
+    const rows = [paid, pending, none, stale, invalid];
+    vi.stubEnv('VITE_FINANCIAL_PAYMENT_V2_PREVIEW', 'false');
+    render(rows);
+    expect(statusText(paid.id)).toContain('Unconfirmed');
+    vi.stubEnv('VITE_FINANCIAL_PAYMENT_V2_PREVIEW', 'true');
+    render(rows);
+    expect(statusText(paid.id)).toContain('Paid');
+    expect(statusText(pending.id)).toContain('Pending');
+    expect(statusText(none.id)).toContain('No transfers yet');
+    expect(statusText(stale.id)).toContain('Unconfirmed');
+    expect(statusText(invalid.id)).toContain('Unconfirmed');
+    storeState.historyFetchState = 'error';
+    render(rows);
+    expect(statusText(paid.id)).toContain('Unconfirmed');
+    storeState.historyFetchState = 'success';
+    render(rows);
+    const filter = [...host.querySelectorAll('button')].find(button => button.textContent === 'Paid')!;
+    act(() => filter.click());
+    expect(statusText(paid.id)).toContain('Paid');
+    expect(statusText(pending.id)).toBe('');
+    expect(statusText(none.id)).toBe('');
+    expect(statusText(stale.id)).toBe('');
+    expect(statusText(invalid.id)).toBe('');
   });
   it('does not count the rejected local V2 alongside recorded V1 and V2 rows', () => {
     const legacy = { ...bill('recorded-v1', 130), currency: 'VND' as const };
