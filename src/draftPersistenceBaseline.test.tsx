@@ -588,6 +588,83 @@ async function scan() {
   });
 }
 const recognition = { result: { items: [{ name: 'OCR synthetic item', price: 123, quantity: 1 }], text: '', confidence: 100 }, lang: { id: 'en', label: 'English' } };
+// happy-dom does not implement a real MediaStream; model only the video
+// attachment boundary while exercising the component's real lifecycle.
+const mockCameraVideoAttachment = () => {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'srcObject');
+  const attached = new WeakMap<HTMLVideoElement, MediaStream | null>();
+  Object.defineProperty(HTMLVideoElement.prototype, 'srcObject', {
+    configurable: true,
+    get(this: HTMLVideoElement) { return attached.get(this) ?? null; },
+    set(this: HTMLVideoElement, value: MediaStream | null) { attached.set(this, value); },
+  });
+  return () => {
+    if (descriptor) Object.defineProperty(HTMLVideoElement.prototype, 'srcObject', descriptor);
+    else Reflect.deleteProperty(HTMLVideoElement.prototype, 'srcObject');
+  };
+};
+it('attaches the camera to the mounted video, waits for a frame, and stops on close', async () => {
+  const restore = mockCameraVideoAttachment();
+  try {
+    const stop = vi.fn();
+    const stream = { getTracks: () => [{ stop }] } as unknown as MediaStream;
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: vi.fn().mockResolvedValue(stream) } });
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    await mountOcr();
+    await click(button('Camera'));
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    const video = host.querySelector('video')!;
+    expect(video).not.toBeNull();
+    expect(video.srcObject).toBe(stream);
+    expect(play).toHaveBeenCalled();
+    expect(video.playsInline).toBe(true);
+    expect(video.muted).toBe(true);
+    const capture = host.querySelector<HTMLButtonElement>('.scan-figma-camera-actions .scan-figma-confirm')!;
+    expect(capture.disabled).toBe(true);
+    Object.defineProperties(video, {
+      readyState: { configurable: true, value: 2 },
+      videoWidth: { configurable: true, value: 640 },
+      videoHeight: { configurable: true, value: 480 },
+    });
+    await act(async () => video.dispatchEvent(new Event('playing')));
+    expect(capture.disabled).toBe(false);
+    await act(async () => root.render(<LocaleProvider><ScanReceiptModal isOpen={false} onClose={() => {}} /></LocaleProvider>));
+    expect(stop).toHaveBeenCalledOnce();
+  } finally { restore(); }
+});
+
+it('camera playback rejection stops tracks and offers a user-initiated fallback', async () => {
+  const restore = mockCameraVideoAttachment();
+  try {
+    const stop = vi.fn();
+    const stream = { getTracks: () => [{ stop }] } as unknown as MediaStream;
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: vi.fn().mockResolvedValue(stream) } });
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new Error('playback rejected'));
+    const nativeClick = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    await mountOcr();
+    await click(button('Camera'));
+    expect(stop).toHaveBeenCalledOnce();
+    expect(host.querySelector('video')).toBeNull();
+    expect(nativeClick).not.toHaveBeenCalled();
+    await click(button('System camera'));
+    expect(nativeClick).toHaveBeenCalledOnce();
+  } finally { restore(); }
+});
+
+it('late camera permission after cancellation stops the stale stream', async () => {
+  const stop = vi.fn();
+  const stream = { getTracks: () => [{ stop }] } as unknown as MediaStream;
+  let resolveStream!: (stream: MediaStream) => void;
+  const permission = new Promise<MediaStream>(resolve => { resolveStream = resolve; });
+  vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: vi.fn().mockReturnValue(permission) } });
+  await mountOcr();
+  await click(button('Camera'));
+  await click(button('Cancel'));
+  await act(async () => resolveStream(stream));
+  expect(stop).toHaveBeenCalledOnce();
+  expect(host.querySelector('video')).toBeNull();
+});
+
 const reviewName = () => host.querySelector<HTMLElement>('.scan-figma-items li');
 const reviewEditButton = () => reviewName()?.querySelector<HTMLButtonElement>('.scan-figma-edit-button');
 const reviewNameInput = () => host.querySelector<HTMLInputElement>('.scan-figma-edit-fields input[type="text"]');

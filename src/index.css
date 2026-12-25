@@ -125,12 +125,14 @@
     border: 1px solid var(--line);
     border-radius: 0.625rem;
     padding: 0.625rem 0.875rem;
-    font-size: 0.9375rem;
+    /* iOS Safari zooms focused controls below 16px. */
+    font-size: 1rem;
     transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
   }
   .field::placeholder {
     color: var(--ink-3);
   }
+  input, select, textarea { max-width: 100%; }
   .field:focus {
     outline: none;
     border-color: var(--accent);
@@ -224,4 +226,12 @@
     scrollbar-color: var(--line) transparent;
   }
 
+}
+
+@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+  /* iOS auto-zooms editable controls below 16 CSS px. This intentionally
+     overrides more-specific component styles, while retaining pinch zoom. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="hidden"]),
+  select, textarea, [contenteditable="true"] { font-size: max(16px, 1em) !important; }
+  html, body, #root { max-width: 100%; overflow-x: hidden; }
 }

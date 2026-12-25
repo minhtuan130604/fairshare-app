@@ -33,33 +33,33 @@ const SHARE_COPY = {
     title: 'Chia sẻ & Xuất hóa đơn', eyebrow: 'HÓA ĐƠN ĐỂ CHIA SẺ', intro: 'Chia sẻ dễ dàng. Cùng nhau rõ ràng',
     shareWith: 'CHIA SẺ VỚI', friendsTitle: 'Mời bạn bè trong FairShare', friendsHint: 'Chọn người nhận và quản lý quyền trong bước tiếp theo',
     linkLabel: 'LINK CHIA SẺ', linkTitle: 'Chia sẻ bên ngoài FairShare', linkHint: 'Sử dụng link để gửi hóa đơn qua ứng dụng khác', linkAction: 'Chia sẻ / Sao chép link',
-    exportLabel: 'XUẤT DỮ LIỆU', png: 'Ảnh hóa đơn · PNG', pngHint: 'Lưu bản tóm tắt trực quan', sheet: 'Bảng Excel · XLS', sheetHint: 'Xuất dữ liệu các khoản chi',
+    exportLabel: 'XUẤT DỮ LIỆU', png: 'Ảnh hóa đơn · PNG', pngHint: 'Lưu bản tóm tắt trực quan', pngShare: 'Chia sẻ ảnh', pngDownload: 'Tải ảnh xuống', sheet: 'Bảng Excel · XLS', sheetHint: 'Xuất dữ liệu các khoản chi',
     preview: 'XEM TRƯỚC HÓA ĐƠN', privacy: 'Người nhận chỉ được xem; không tự trở thành thành viên chia tiền.', memberLabel: 'Xem chi tiết của thành viên',
-    friendsTab: 'Bạn bè', groupsTab: 'Nhóm', linkTab: 'Liên kết', groupsHint: 'Chọn nhóm để chọn bạn bè trong nhóm', reviewAssignments: 'Một số món đang tham chiếu thành viên không còn trong danh sách. Hãy kiểm tra phần phân chia trước khi chia sẻ.', exportError: 'Không thể xuất PNG. Hãy kiểm tra Console hoặc thử lại.', exportFallback: 'PNG đã được lưu không kèm hình QR ngoài ứng dụng.', missingMember: 'Thành viên chưa xác định', recipientLabel: 'Người nhận',
+    friendsTab: 'Bạn bè', groupsTab: 'Nhóm', linkTab: 'Liên kết', groupsHint: 'Chọn nhóm để chọn bạn bè trong nhóm', reviewAssignments: 'Một số món đang tham chiếu thành viên không còn trong danh sách. Hãy kiểm tra phần phân chia trước khi chia sẻ.', exportError: 'Không thể xuất PNG. Hãy kiểm tra Console hoặc thử lại.', exportFallback: 'Đã tạo PNG không kèm hình QR ngoài ứng dụng.', missingMember: 'Thành viên chưa xác định', recipientLabel: 'Người nhận',
   },
   en: {
     title: 'Share & Export', eyebrow: 'BILL TO SHARE', intro: 'Share clearly. Settle simply',
     shareWith: 'SHARE WITH', friendsTitle: 'Invite friends on FairShare', friendsHint: 'Choose recipients and manage access in the next step',
     linkLabel: 'SHAREABLE LINK', linkTitle: 'Share outside FairShare', linkHint: 'Use a link to send this bill through another app', linkAction: 'Share / Copy link',
-    exportLabel: 'EXPORT', png: 'Receipt image · PNG', pngHint: 'Save a visual summary', sheet: 'Excel table · XLS', sheetHint: 'Export itemized expenses',
+    exportLabel: 'EXPORT', png: 'Receipt image · PNG', pngHint: 'Save a visual summary', pngShare: 'Share image', pngDownload: 'Download image', sheet: 'Excel table · XLS', sheetHint: 'Export itemized expenses',
     preview: 'RECEIPT PREVIEW', privacy: 'Recipients can view but do not become bill participants.', memberLabel: 'Preview member details',
-    friendsTab: 'Friends', groupsTab: 'Groups', linkTab: 'Link', groupsHint: 'Choose a group, then select connected friends', reviewAssignments: 'Some items refer to members missing from the bill. Review item assignments before sharing.', exportError: 'PNG export failed. Check the Console or try again.', exportFallback: 'PNG saved without externally hosted QR images.', missingMember: 'Unknown member', recipientLabel: 'Recipient',
+    friendsTab: 'Friends', groupsTab: 'Groups', linkTab: 'Link', groupsHint: 'Choose a group, then select connected friends', reviewAssignments: 'Some items refer to members missing from the bill. Review item assignments before sharing.', exportError: 'PNG export failed. Check the Console or try again.', exportFallback: 'PNG generated without externally hosted QR images.', missingMember: 'Unknown member', recipientLabel: 'Recipient',
   },
   ru: {
     title: 'Поделиться и экспорт', eyebrow: 'СЧЁТ ДЛЯ ОТПРАВКИ', intro: 'Делитесь проще. Рассчитывайтесь честно',
     shareWith: 'ПОДЕЛИТЬСЯ С', friendsTitle: 'Пригласить друзей FairShare', friendsHint: 'Выберите получателей и настройте доступ на следующем шаге',
     linkLabel: 'ССЫЛКА', linkTitle: 'Поделиться вне FairShare', linkHint: 'Отправьте ссылку через любое приложение', linkAction: 'Поделиться / Копировать',
-    exportLabel: 'ЭКСПОРТ', png: 'Чек · PNG', pngHint: 'Визуальная сводка', sheet: 'Таблица Excel · XLS', sheetHint: 'Детализация расходов',
+    exportLabel: 'ЭКСПОРТ', png: 'Чек · PNG', pngHint: 'Визуальная сводка', pngShare: 'Поделиться изображением', pngDownload: 'Скачать изображение', sheet: 'Таблица Excel · XLS', sheetHint: 'Детализация расходов',
     preview: 'ПРЕДПРОСМОТР ЧЕКА', privacy: 'Получатели могут просматривать счёт, но не становятся участниками.', memberLabel: 'Просмотр данных участника',
-    friendsTab: 'Друзья', groupsTab: 'Группы', linkTab: 'Ссылка', groupsHint: 'Выберите группу, затем друзей из неё', reviewAssignments: 'Некоторые позиции ссылаются на участников, которых нет в списке. Проверьте распределение перед отправкой.', exportError: 'Не удалось экспортировать PNG. Проверьте консоль или повторите.', exportFallback: 'PNG сохранён без внешних QR-изображений.', missingMember: 'Неизвестный участник', recipientLabel: 'Получатель',
+    friendsTab: 'Друзья', groupsTab: 'Группы', linkTab: 'Ссылка', groupsHint: 'Выберите группу, затем друзей из неё', reviewAssignments: 'Некоторые позиции ссылаются на участников, которых нет в списке. Проверьте распределение перед отправкой.', exportError: 'Не удалось экспортировать PNG. Проверьте консоль или повторите.', exportFallback: 'PNG создан без внешних QR-изображений.', missingMember: 'Неизвестный участник', recipientLabel: 'Получатель',
   },
   zh: {
     title: '分享与导出', eyebrow: '要分享的账单', intro: '分享更简单，分账更清晰',
     shareWith: '分享对象', friendsTitle: '邀请 FairShare 好友', friendsHint: '在下一步选择接收者并管理访问权限',
     linkLabel: '分享链接', linkTitle: '分享至 FairShare 外部', linkHint: '通过其他应用发送账单链接', linkAction: '分享 / 复制链接',
-    exportLabel: '导出', png: '账单图片 · PNG', pngHint: '保存可视化摘要', sheet: 'Excel 表格 · XLS', sheetHint: '导出详细费用',
+    exportLabel: '导出', png: '账单图片 · PNG', pngHint: '保存可视化摘要', pngShare: '分享图片', pngDownload: '下载图片', sheet: 'Excel 表格 · XLS', sheetHint: '导出详细费用',
     preview: '账单预览', privacy: '接收者可以查看，但不会自动成为分账成员。', memberLabel: '查看成员明细',
-    friendsTab: '好友', groupsTab: '群组', linkTab: '链接', groupsHint: '选择群组，然后选择已添加的好友', reviewAssignments: '部分项目包含已不在账单成员列表中的 ID。请先检查分配情况。', exportError: 'PNG 导出失败，请重试或查看控制台。', exportFallback: 'PNG 已保存，未包含外部 QR 图片。', missingMember: '未知成员', recipientLabel: '收款人',
+    friendsTab: '好友', groupsTab: '群组', linkTab: '链接', groupsHint: '选择群组，然后选择已添加的好友', reviewAssignments: '部分项目包含已不在账单成员列表中的 ID。请先检查分配情况。', exportError: 'PNG 导出失败，请重试或查看控制台。', exportFallback: 'PNG 已生成，未包含外部 QR 图片。', missingMember: '未知成员', recipientLabel: '收款人',
   },
 } as const;
 
@@ -74,9 +74,18 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   const accountProfile = useProfileStore(state => state.profile);
   const { locale } = useLocale();
   const shareCopy = SHARE_COPY[locale];
+  const appleMobile = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const pngCopy = ({
+    vi: { save: 'Lưu / chia sẻ ảnh', hint: 'Chọn Lưu hình ảnh trong menu chia sẻ để thêm PNG vào thư viện Ảnh.', fallback: 'Nhấn giữ ảnh xem trước để lưu ảnh. Nếu không có tùy chọn lưu, hãy mở FairShare trong Safari.', failed: 'Không thể mở menu chia sẻ. Hãy nhấn giữ ảnh xem trước hoặc thử lại.' },
+    en: { save: 'Save / share image', hint: 'Choose Save Image in the share menu to add the PNG to Photos.', fallback: 'Touch and hold the preview to save it. If saving is unavailable, open FairShare in Safari.', failed: 'Could not open sharing. Touch and hold the preview or try again.' },
+    ru: { save: 'Сохранить / поделиться', hint: 'Выберите «Сохранить изображение» в меню, чтобы добавить PNG в Фото.', fallback: 'Нажмите и удерживайте изображение. Если сохранение недоступно, откройте FairShare в Safari.', failed: 'Не удалось открыть меню. Удерживайте изображение или повторите попытку.' },
+    zh: { save: '保存 / 分享图片', hint: '在分享菜单中选择“存储图像”，将 PNG 保存到照片。', fallback: '长按预览图保存。如果没有保存选项，请在 Safari 中打开 FairShare。', failed: '无法打开分享菜单。请长按预览图或重试。' },
+  } as const)[locale];
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportNotice, setExportNotice] = useState('');
+  const [pngPreview, setPngPreview] = useState<{ url: string; file: File } | null>(null);
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkNotice, setLinkNotice] = useState('');
   const [revokeConfirm, setRevokeConfirm] = useState(false);
@@ -89,6 +98,8 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
     setLinkNotice('');
     setRevokeConfirm(false);
     setCopied(false);
+    setPngPreview(null);
+    setExportNotice('');
     return () => { linkRequest.current = null; };
   }, [isOpen, authUserId, currentBill?.id]);
   
@@ -96,6 +107,9 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
     setLocalLink(null);
     setPaymentOptIn(false);
   }, [authUserId, currentBill?.id]);
+
+  const pngUrl = pngPreview?.url;
+  useEffect(() => () => { if (pngUrl) URL.revokeObjectURL(pngUrl); }, [pngUrl]);
 
   const receiptRef = useRef<HTMLDivElement>(null);
   const exportGeneration = useRef(0);
@@ -307,17 +321,39 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
         setExportNotice(shareCopy.exportFallback);
       }
       if (!valid()) return;
-      const link = document.createElement('a');
-      link.download = `fairshare-${(currentBill.title || 'bill').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')}-${Date.now()}.png`;
-      link.href = dataUrl;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      const response = await fetch(dataUrl);
+      const blob = await response.blob();
+      if (!valid()) return;
+      const file = new File([blob], `fairshare-${(currentBill.title || 'bill').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')}-${Date.now()}.png`, { type: 'image/png' });
+      const url = URL.createObjectURL(blob);
+      setPngPreview({ url, file });
     } catch (err) {
       console.error('Failed to export PNG:', err);
       if (valid()) setExportNotice(shareCopy.exportError);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const downloadPng = () => {
+    if (!pngPreview || appleMobile) return;
+    const link = document.createElement('a'); link.download = pngPreview.file.name; link.href = pngPreview.url;
+    document.body.appendChild(link); link.click(); link.remove();
+  };
+
+  const canSharePng = (() => {
+    if (!pngPreview || typeof navigator.share !== 'function') return false;
+    try { return !navigator.canShare || navigator.canShare({ files: [pngPreview.file] }); }
+    catch { return false; }
+  })();
+  const sharePng = async () => {
+    if (!pngPreview || !canSharePng) return;
+    try {
+      // Files-only payload exposes the native image-saving action on iOS.
+      await navigator.share({ files: [pngPreview.file] });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      setExportNotice(pngCopy.failed);
     }
   };
 
@@ -369,6 +405,14 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
         </button>
       </div>
       {exportNotice && <div className="fs-share-notice" role="status"><AlertCircle size={17} />{exportNotice}</div>}
+      {pngPreview && <div className="fs-share-png-preview" aria-label={shareCopy.png}>
+        <img src={pngPreview.url} alt={shareCopy.png} />
+        {appleMobile && <p className="fs-share-png-hint">{canSharePng ? pngCopy.hint : pngCopy.fallback}</p>}
+        <div className="fs-share-png-actions">
+          {canSharePng && <button type="button" className="fs-share-link-button" onClick={() => void sharePng()}><Share2 size={16} />{appleMobile ? pngCopy.save : shareCopy.pngShare}</button>}
+          {!appleMobile && <button type="button" className="fs-share-link-button" onClick={downloadPng}><Download size={16} />{shareCopy.pngDownload}</button>}
+        </div>
+      </div>}
       <div className="fs-share-privacy"><ShieldCheck size={17} aria-hidden="true" /><span>{shareCopy.privacy}</span></div>
     </div>
   );

@@ -31,7 +31,7 @@ export function Modal({ isOpen, onClose, title, children, footer, maxWidth = 'ma
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ height: '100dvh' }}>
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -47,7 +47,7 @@ export function Modal({ isOpen, onClose, title, children, footer, maxWidth = 'ma
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 16 }}
             transition={{ duration: 0.18 }}
-            className={`relative w-full ${maxWidth} max-h-[90vh] flex flex-col bg-surface border border-line rounded-2xl shadow-2xl overflow-hidden ${variant === 'auth' ? 'fs-auth-dialog' : ''}`}
+            className={`relative w-full ${maxWidth} max-h-[90dvh] flex flex-col bg-surface border border-line rounded-2xl shadow-2xl overflow-hidden ${variant === 'auth' ? 'fs-auth-dialog' : ''}`}
           >
             {variant !== 'auth' && <div className="flex items-center justify-between px-5 py-4 border-b border-line">
               <h3 className="text-lg font-semibold">{title}</h3>

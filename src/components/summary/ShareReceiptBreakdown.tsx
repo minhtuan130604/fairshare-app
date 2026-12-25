@@ -82,20 +82,20 @@ export function ShareReceiptBreakdown({ currentBill, locale, expenses, breakdown
       )}
 
       <div className="border-t border-dashed border-line pt-3 space-y-1">
-        <div className="flex justify-between text-ink-2">
+        <div className="fs-share-total-row flex justify-between text-ink-2">
           <span>{t('totalItems', locale)}</span>
           <span>{formatCurrency(billSubtotal, currentBill.currency)}</span>
         </div>
         {currentBill.mode === 'TIMELINE' ? (
           <>
             {expenses.some((expense) => (expense.taxPercent || 0) > 0) && (
-              <div className="flex justify-between text-ink-2">
+              <div className="fs-share-total-row flex justify-between text-ink-2">
                 <span>{t('taxLabel', locale).replace(' (%)', '')}</span>
                 <span>{formatCurrency(totalTax, currentBill.currency)}</span>
               </div>
             )}
             {expenses.some((expense) => (expense.tipPercent || 0) > 0) && (
-              <div className="flex justify-between text-ink-2">
+              <div className="fs-share-total-row flex justify-between text-ink-2">
                 <span>{t('serviceFee', locale)}</span>
                 <span>{formatCurrency(totalTip, currentBill.currency)}</span>
               </div>
@@ -104,20 +104,20 @@ export function ShareReceiptBreakdown({ currentBill, locale, expenses, breakdown
         ) : (
           <>
             {(currentBill.taxPercent || 0) > 0 && (
-              <div className="flex justify-between text-ink-2">
+              <div className="fs-share-total-row flex justify-between text-ink-2">
                 <span>{t('taxLabel', locale).replace(' (%)', '')} {currentBill.taxPercent}%</span>
                 <span>{formatCurrency(totalTax, currentBill.currency)}</span>
               </div>
             )}
             {(currentBill.tipPercent || 0) > 0 && (
-              <div className="flex justify-between text-ink-2">
+              <div className="fs-share-total-row flex justify-between text-ink-2">
                 <span>{t('serviceFee', locale)} {currentBill.tipPercent}%</span>
                 <span>{formatCurrency(totalTip, currentBill.currency)}</span>
               </div>
             )}
           </>
         )}
-        <div className="flex justify-between text-base font-semibold text-accent pt-2 border-t border-dashed border-line">
+        <div className="fs-share-total-row flex justify-between text-base font-semibold text-accent pt-2 border-t border-dashed border-line">
           <span>{t('total', locale)}</span>
           <span>{formatCurrency(grandTotal, currentBill.currency)}</span>
         </div>

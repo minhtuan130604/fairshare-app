@@ -64,7 +64,21 @@ export function ItemFormSheet({ mode, item, members, onClose, onSaved }: ItemFor
 
   useEffect(() => {
     lastFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    nameRef.current?.focus();
+    const mobile = window.matchMedia?.('(max-width: 767px), (hover: none) and (pointer: coarse)').matches;
+    const viewport = window.visualViewport;
+    const backdrop = dialogRef.current?.parentElement;
+    const syncViewport = () => {
+      if (!viewport || !backdrop || Math.abs(viewport.scale - 1) > 0.01) return;
+      backdrop.style.setProperty('--item-viewport-top', `${viewport.offsetTop}px`);
+      backdrop.style.setProperty('--item-viewport-height', `${viewport.height}px`);
+    };
+    if (mobile) {
+      syncViewport();
+      viewport?.addEventListener('resize', syncViewport);
+      viewport?.addEventListener('scroll', syncViewport);
+    } else {
+      nameRef.current?.focus({ preventScroll: true });
+    }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -92,6 +106,8 @@ export function ItemFormSheet({ mode, item, members, onClose, onSaved }: ItemFor
     document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', handleKeyDown);
     return () => {
+      viewport?.removeEventListener('resize', syncViewport);
+      viewport?.removeEventListener('scroll', syncViewport);
       document.removeEventListener('keydown', handleKeyDown);
       document.body.style.overflow = previousOverflow;
       lastFocusRef.current?.focus();

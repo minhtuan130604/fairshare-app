@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   ImagePlus,
@@ -124,6 +124,21 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
   const chargeCopy = CHARGE_COPY[locale as keyof typeof CHARGE_COPY] ?? CHARGE_COPY.en;
   const cameraRef = useRef<HTMLInputElement>(null);
   const galleryRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraPending, setCameraPending] = useState(false);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [cameraFailed, setCameraFailed] = useState(false);
+  const cameraAttempt = useRef(0);
+  const cameraCopy = ({
+    vi: { choose: 'Chọn ảnh hoặc tệp', pending: 'Đang mở camera…', loading: 'Đang chờ hình ảnh…', failed: 'Không thể hiển thị camera. Hãy thử camera hệ thống hoặc chọn ảnh.', native: 'Camera hệ thống', cancel: 'Hủy' },
+    en: { choose: 'Choose photo or file', pending: 'Opening camera…', loading: 'Waiting for camera image…', failed: 'Camera preview unavailable. Try the system camera or choose a photo.', native: 'System camera', cancel: 'Cancel' },
+    ru: { choose: 'Выбрать фото или файл', pending: 'Открываем камеру…', loading: 'Ожидаем изображение…', failed: 'Не удалось показать камеру. Используйте системную камеру или выберите фото.', native: 'Системная камера', cancel: 'Отмена' },
+    zh: { choose: '选择照片或文件', pending: '正在打开相机…', loading: '正在等待相机画面…', failed: '无法显示相机画面。请使用系统相机或选择照片。', native: '系统相机', cancel: '取消' },
+  } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'];
+
 
   const formatProgressLabel = (label: string): string => {
     if (!label) return t('scanningReceipt', locale);
@@ -142,20 +157,136 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     return label;
   };
 
-  const releasePreview = () => {
+  const closeCamera = useCallback(() => {
+    cameraAttempt.current += 1;
+    cameraStreamRef.current?.getTracks().forEach(track => track.stop());
+    cameraStreamRef.current = null;
+    setCameraOpen(false);
+    setCameraPending(false);
+    setCameraReady(false);
+  }, []);
+
+  const releasePreview = useCallback(() => {
     const url = previewRef.current;
     if (url) URL.revokeObjectURL(url);
     previewRef.current = null;
     setPreview(null);
-  };
+  }, []);
 
-  const invalidateSession = (resetConfirmation = true) => {
+  const invalidateSession = useCallback((resetConfirmation = true) => {
     scanRequestId.current += 1;
     scanningRef.current = false;
     if (resetConfirmation) confirmationRef.current = false;
     sessionRef.current = null;
     lastFileRef.current = null;
+    closeCamera();
+    setCameraFailed(false);
     releasePreview();
+  }, [closeCamera, releasePreview]);
+
+  const openCamera = async () => {
+    const session = sessionRef.current;
+    if (!session || !liveSessionIsCurrent(session) || cameraPending || cameraOpen) return;
+    // Prefer the system camera on mobile devices.
+    const prefersSystemCamera = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ||
+      window.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
+
+    if (prefersSystemCamera || !navigator.mediaDevices?.getUserMedia) {
+      setCameraFailed(false);
+      cameraRef.current?.click();
+      return;
+    }
+    const attempt = ++cameraAttempt.current;
+    setCameraFailed(false);
+    setCameraPending(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      if (cameraAttempt.current !== attempt || !liveSessionIsCurrent(session)) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      cameraStreamRef.current = stream;
+      setCameraPending(false);
+      setCameraOpen(true);
+    } catch {
+      if (cameraAttempt.current !== attempt || !liveSessionIsCurrent(session)) return;
+      closeCamera();
+      setCameraFailed(true);
+    }
+  };
+
+  // The video exists only after cameraOpen commits. Attach to the mounted node,
+  // not in a requestAnimationFrame that can run before React commits it.
+  useEffect(() => {
+    if (!cameraOpen) return;
+    const video = videoRef.current;
+    const stream = cameraStreamRef.current;
+    if (!video || !stream) return;
+    let active = true;
+    const attempt = cameraAttempt.current;
+    let timeout: ReturnType<typeof setTimeout>;
+    const ready = () => {
+      if (active && cameraAttempt.current === attempt && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        clearTimeout(timeout);
+        setCameraReady(true);
+      }
+    };
+    const fail = () => {
+      if (!active || cameraAttempt.current !== attempt) return;
+      closeCamera();
+      setCameraFailed(true);
+    };
+    video.addEventListener('loadeddata', ready);
+    video.addEventListener('playing', ready);
+    video.addEventListener('error', fail);
+    timeout = setTimeout(fail, 8000);
+    // Defer the attachment until after this effect's setup; also safe under
+    // React StrictMode's setup/cleanup cycle.
+    void Promise.resolve().then(async () => {
+      if (!active || cameraAttempt.current !== attempt) return;
+      try {
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+        await video.play();
+        ready();
+      } catch {
+        fail();
+      }
+    });
+    return () => {
+      active = false;
+      clearTimeout(timeout);
+      video.removeEventListener('loadeddata', ready);
+      video.removeEventListener('playing', ready);
+      video.removeEventListener('error', fail);
+      try { video.srcObject = null; } catch { /* unsupported media element */ }
+    };
+  }, [cameraOpen, closeCamera]);
+
+  const captureCamera = () => {
+    const video = videoRef.current;
+    const session = sessionRef.current;
+    if (!session || !liveSessionIsCurrent(session) || !cameraReady || !video?.videoWidth || !video.videoHeight || video.readyState < 2) return;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Camera canvas unavailable');
+      context.drawImage(video, 0, 0);
+      closeCamera();
+      const attempt = cameraAttempt.current;
+      canvas.toBlob(blob => {
+        if (cameraAttempt.current !== attempt || !liveSessionIsCurrent(session)) return;
+        if (!blob) { setCameraFailed(true); return; }
+        handleSelectFile(new File([blob], 'receipt-camera.jpg', { type: 'image/jpeg' }));
+      }, 'image/jpeg', 0.92);
+    } catch {
+      closeCamera();
+      setCameraFailed(true);
+    }
   };
 
   const liveSessionIsCurrent = (session: NonNullable<typeof sessionRef.current>) => {
@@ -258,16 +389,19 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     currentBill?.currency,
     user?.id,
     hasTargetExpense,
+    invalidateSession,
   ]);
 
   useEffect(() => () => {
     invalidateSession();
-  }, []);
+  }, [invalidateSession]);
 
   if (!currentBill) return null;
 
   const handleSelectFile = (file: File | undefined) => {
     if (!file || scanningRef.current) return;
+    closeCamera();
+    setCameraFailed(false);
 
     const fileExtension = file.name.split('.').pop()?.toLowerCase();
     const hasSupportedExtension = SUPPORTED_IMAGE_EXTENSIONS.has(fileExtension ?? '');
@@ -522,20 +656,25 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
     <div className="scan-figma-source-switch">
       <button
         type="button"
-        onClick={() => cameraRef.current?.click()}
+        onClick={() => void openCamera()}
+        disabled={cameraPending}
         className="scan-figma-source-button"
       >
         <Camera className="w-4 h-4" />
-        {t('takePhoto', locale)}
+        {({ vi: 'Chụp ảnh', en: 'Camera', ru: 'Камера', zh: '相机' } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? 'Camera'}
       </button>
       <button
         type="button"
         onClick={() => galleryRef.current?.click()}
-        className="scan-figma-source-button"
+        className="scan-figma-source-button scan-figma-desktop-source"
       >
         <ImagePlus className="w-4 h-4" />
-        {t('chooseImage', locale)}
+        {({ vi: 'Thư viện ảnh', en: 'Photo library', ru: 'Медиатека', zh: '照片图库' } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? 'Photo library'}
       </button>
+      <button type="button" onClick={() => fileRef.current?.click()} className="scan-figma-source-button scan-figma-desktop-source"><ImagePlus className="w-4 h-4" />{({ vi: 'Chọn tệp', en: 'Choose file', ru: 'Выбрать файл', zh: '选择文件' } as const)[locale as 'vi' | 'en' | 'ru' | 'zh'] ?? 'Choose file'}</button>
+      <button type="button" className="scan-figma-source-button scan-figma-mobile-source" onClick={() => galleryRef.current?.click()}><ImagePlus className="w-4 h-4" />{cameraCopy.choose}</button>
+      {cameraPending && <div className="scan-figma-camera-status" role="status">{cameraCopy.pending} <button type="button" onClick={closeCamera}>{cameraCopy.cancel}</button></div>}
+      {cameraFailed && <div className="scan-figma-camera-status" role="status"><p>{cameraCopy.failed}</p><button type="button" className="scan-figma-source-button" onClick={() => { closeCamera(); cameraRef.current?.click(); }}>{cameraCopy.native}</button></div>}
     </div>
   );
 
@@ -586,6 +725,18 @@ export function ScanReceiptModal({ isOpen, onClose, expenseId }: ScanReceiptModa
           event.target.value = '';
         }}
       />
+      <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(event) => { handleSelectFile(event.target.files?.[0]); event.target.value = ''; }} />
+      {cameraOpen && <div className="scan-figma-camera" role="dialog" aria-label={copy.pickTitle}>
+        <div className="scan-figma-camera-stage">
+          <video ref={videoRef} className="scan-figma-camera-video" autoPlay playsInline muted />
+          {cameraReady ? <div className="scan-figma-camera-guide" aria-hidden="true" /> : <p className="scan-figma-camera-loading" role="status">{cameraCopy.loading}</p>}
+        </div>
+        <div className="scan-figma-camera-actions">
+          <button type="button" className="scan-figma-source-button" onClick={closeCamera}>{cameraCopy.cancel}</button>
+          <button type="button" className="scan-figma-confirm" onClick={captureCamera} disabled={!cameraReady}><Camera className="h-4 w-4" />{t('takePhoto', locale)}</button>
+          <button type="button" className="scan-figma-source-button scan-figma-native-camera" onClick={() => { closeCamera(); cameraRef.current?.click(); }}>{cameraCopy.native}</button>
+        </div>
+      </div>}
 
       <div className="scan-figma-intro">
         <div className="scan-figma-intro-top"><h2>{ui.eyebrow}</h2><span className="scan-figma-ocr-badge">OCR</span></div>
