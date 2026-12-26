@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2, Search, Send, Users } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
-import { useBillStore } from '../../store/useBillStore';
+import { billSaveRevision, useBillStore } from '../../store/useBillStore';
 import { supabase } from '../../lib/supabase';
 import { captureIdentitySession, getAccountIdentities } from '../../lib/accountIdentity';
 import { getCachedFriendProfiles } from '../../lib/socialCache';
 import type { BillSession, MemberGroup } from '../../types/bill';
 import type { Locale } from '../../hooks/useLocale';
+import { grantSharedPaymentAccess } from '../../lib/sharePaymentAccess';
+import { isVersionedBill } from '../../utils/billFinancialLifecycle';
+import { paymentV2Preview } from '../../lib/paymentReviewV2';
 import { isValidUUID } from '../../utils/isValidUUID';
 
 interface Friend { id: string; display_name: string; avatar_url: string | null }
@@ -49,6 +52,15 @@ function RecipientPickerSession({ bill, groups, locale, active, blocked = false 
   const [expandedGroups, setExpandedGroups] = useState(false);
   const [groupId, setGroupId] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [grantPayment, setGrantPayment] = useState(true);
+  const canGrant = !isVersionedBill(bill) && !paymentV2Preview && !bill.isSharedBill &&
+    (!bill.user_id || bill.user_id === userId);
+  const grantCopy = {
+    vi: { label: 'Cho phép người nhận bill có khoản nợ trả cho tôi xem thông tin nhận tiền của tôi', failed: 'Đã gửi hóa đơn, nhưng chưa cấp được đầy đủ quyền xem thông tin chuyển khoản. Hãy gửi lại hoặc cấp quyền trong phần Chuyển khoản.' },
+    en: { label: 'Let selected payers who owe me see my payment details', failed: 'Bill sent, but some payment access could not be granted. Resend or manage access in Transfers.' },
+    ru: { label: 'Разрешить выбранным должникам видеть мои реквизиты', failed: 'Счёт отправлен, но не все права на реквизиты выданы. Отправьте повторно или настройте доступ в переводах.' },
+    zh: { label: '允许选中的欠款人查看我的收款信息', failed: '账单已发送，但部分收款信息权限未授予。请重新发送或在转账中管理权限。' },
+  }[locale];
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -166,6 +178,7 @@ function RecipientPickerSession({ bill, groups, locale, active, blocked = false 
   const send = async () => {
     if (sendingRef.current || !active || useAuthStore.getState().user?.id !== userId || useBillStore.getState().currentBill?.id !== bill.id) return;
     const session = captureIdentitySession();
+    const revision = billSaveRevision(bill);
     setError(''); setNotice('');
     // Revalidate selection at click time after any account/group changes.
     if (blocked) { setError(label.fail); return; }
@@ -179,6 +192,14 @@ function RecipientPickerSession({ bill, groups, locale, active, blocked = false 
       if (!session.current()) return;
       if (!success) { setError(useBillStore.getState().syncError || label.fail); return; }
       setNotice(label.success);
+      if (grantPayment && canGrant) {
+        const current = () => {
+          const activeBill = useBillStore.getState().currentBill;
+          return session.current() && activeBill?.id === bill.id && billSaveRevision(activeBill) === revision;
+        };
+        try { await grantSharedPaymentAccess(bill.id, userId, recipients, current); }
+        catch { if (current()) setError(grantCopy.failed); }
+      }
     } catch (caught) { console.error('Share action failed:', caught); if (session.current()) setError(label.fail); }
     finally { sendingRef.current = false; if (session.current()) setSending(false); }
   };
@@ -243,6 +264,11 @@ function RecipientPickerSession({ bill, groups, locale, active, blocked = false 
         </>}
       </div>}
       <p className="fs-recipient-note">{label.note}</p>
+      {canGrant && <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" className="mt-1 h-5 w-5 shrink-0 accent-accent" checked={grantPayment}
+          disabled={sending} onChange={event => setGrantPayment(event.target.checked)} />
+        <span>{grantCopy.label}</span>
+      </label>}
       <div className="fs-recipient-footer"><span>{label.selected}: {directCount}</span>
         <button type="button" disabled={sending || directCount === 0 || blocked} onClick={() => void send()} className="fs-share-link-button"><Send size={16} /> {sending ? label.sending : label.send}</button>
       </div>

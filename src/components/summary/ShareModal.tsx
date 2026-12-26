@@ -6,7 +6,7 @@ import { Download, Check, QrCode, Smartphone, Share2, Link2, Image, FileSpreadsh
 import { isVersionedBill } from '../../utils/billFinancialLifecycle';
 import { resolveFinancialBill } from '../../utils/financialAdapter';
 import { FINANCIAL_CONSUMER_NOTICE } from '../../utils/financialConsumerNotice';
-import { exportBillToCsv } from '../../utils/exportCsv';
+import { SpreadsheetExportControl } from './SpreadsheetExportControl';
 import { billSaveRevision, captureBillSession, isBillSessionCurrent, useBillStore } from '../../store/useBillStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useProfileStore } from '../../store/useProfileStore';
@@ -92,21 +92,26 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   const [paymentOptIn, setPaymentOptIn] = useState(false);
   const [localLink, setLocalLink] = useState<{ ownerId: string; billId: string; session: number; url: string; payment: boolean } | null>(null);
   const linkRequest = useRef<object | null>(null);
-  useEffect(() => {
-    linkRequest.current = null;
+  const billId = currentBill?.id;
+  const [previousScope, setPreviousScope] = useState({ isOpen, authUserId, billId });
+  const billChanged = previousScope.authUserId !== authUserId || previousScope.billId !== billId;
+  // Reset local state before children render. Keep the public link and payment
+  // opt-in across close/reopen, but never across an account or bill change.
+  if (billChanged || previousScope.isOpen !== isOpen) {
+    setPreviousScope({ isOpen, authUserId, billId });
     setLinkBusy(false);
     setLinkNotice('');
     setRevokeConfirm(false);
     setCopied(false);
     setPngPreview(null);
     setExportNotice('');
-    return () => { linkRequest.current = null; };
-  }, [isOpen, authUserId, currentBill?.id]);
-  
-  useEffect(() => {
-    setLocalLink(null);
-    setPaymentOptIn(false);
-  }, [authUserId, currentBill?.id]);
+    setExporting(false);
+    if (billChanged) {
+      setLocalLink(null);
+      setPaymentOptIn(false);
+    }
+  }
+  useLayoutEffect(() => () => { linkRequest.current = null; }, [isOpen, authUserId, billId]);
 
   const pngUrl = pngPreview?.url;
   useEffect(() => () => { if (pngUrl) URL.revokeObjectURL(pngUrl); }, [pngUrl]);
@@ -125,9 +130,7 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
     return <Modal isOpen={isOpen} onClose={onClose} title={shareCopy.title} maxWidth="max-w-5xl">
       <div className="space-y-3 p-4">
         <p role="status">{FINANCIAL_CONSUMER_NOTICE[locale]}</p>
-        <button type="button" disabled={!canExport} onClick={() => {
-          try { exportBillToCsv(currentBill, locale); } catch { setExportNotice(shareCopy.exportError); }
-        }} className="rounded-xl bg-accent px-4 py-3 text-white disabled:opacity-50">{shareCopy.sheet}</button>
+        {isOpen && <SpreadsheetExportControl bill={currentBill} locale={locale} disabled={!canExport} className="rounded-xl bg-accent px-4 py-3 text-white disabled:opacity-50">{shareCopy.sheet}</SpreadsheetExportControl>}
         {exportNotice && <p role="alert">{exportNotice}</p>}
       </div>
     </Modal>;
@@ -280,11 +283,6 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
     }
   };
 
-  const handleExportCsv = () => {
-    if (unknownAssignments.length) return;
-    exportBillToCsv(currentBill, locale);
-  };
-
   const handleExportImage = async () => {
     if (!isOpen || unknownAssignments.length || !receiptRef.current || exporting) return;
     const receipt = receiptRef.current;
@@ -295,9 +293,21 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       useBillStore.getState().currentBill === currentBill;
     setExportNotice('');
     setExporting(true);
+    let exportHost: HTMLDivElement | undefined;
     try {
       const { toPng } = await import('html-to-image');
       if (!valid()) return;
+      // Render at an invariant receipt width, not the current phone viewport.
+      exportHost = document.createElement('div');
+      exportHost.setAttribute('aria-hidden', 'true');
+      Object.assign(exportHost.style, {
+        position: 'fixed', left: '-10000px', top: '0', width: '560px',
+        pointerEvents: 'none', zIndex: '-1',
+      });
+      const exportReceipt = receipt.cloneNode(true) as HTMLDivElement;
+      exportReceipt.classList.add('fs-share-receipt-export');
+      exportHost.appendChild(exportReceipt);
+      document.body.appendChild(exportHost);
       const exportOptions = {
         backgroundColor: '#ffffff',
         pixelRatio: 2,
@@ -307,13 +317,13 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       };
       let dataUrl: string;
       try {
-        dataUrl = await toPng(receipt, exportOptions);
+        dataUrl = await toPng(exportReceipt, exportOptions);
       } catch (firstError) {
         // QR / external avatar hosts can disallow cross-origin image embedding.
         // Receipt data remains exportable, even when such images are blocked.
         if (!valid()) return;
         console.warn('PNG with external images failed, retrying without external images:', firstError);
-        dataUrl = await toPng(receipt, {
+        dataUrl = await toPng(exportReceipt, {
           ...exportOptions,
           filter: (node: HTMLElement) => !(node instanceof HTMLButtonElement) && !(node instanceof HTMLImageElement && /^https?:/i.test(node.src)),
         });
@@ -331,7 +341,8 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
       console.error('Failed to export PNG:', err);
       if (valid()) setExportNotice(shareCopy.exportError);
     } finally {
-      setExporting(false);
+      exportHost?.remove();
+      if (exportGeneration.current === generation) setExporting(false);
     }
   };
 
@@ -348,12 +359,13 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
   })();
   const sharePng = async () => {
     if (!pngPreview || !canSharePng) return;
+    const generation = exportGeneration.current;
     try {
       // Files-only payload exposes the native image-saving action on iOS.
       await navigator.share({ files: [pngPreview.file] });
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
-      setExportNotice(pngCopy.failed);
+      if (exportGeneration.current === generation) setExportNotice(pngCopy.failed);
     }
   };
 
@@ -398,11 +410,11 @@ export function ShareModal({ isOpen, onClose }: ShareModalProps) {
           <span><strong>{exporting ? t('exporting', locale) : shareCopy.png}</strong><small>{shareCopy.pngHint}</small></span>
           <Download size={16} aria-hidden="true" />
         </button>
-        <button type="button" onClick={handleExportCsv} disabled={unknownAssignments.length > 0} className="fs-share-export-tile">
+        {isOpen && <SpreadsheetExportControl bill={currentBill} locale={locale} disabled={unknownAssignments.length > 0} className="fs-share-export-tile">
           <span className="fs-share-icon fs-share-icon--excel"><FileSpreadsheet size={19} aria-hidden="true" /></span>
           <span><strong>{shareCopy.sheet}</strong><small>{shareCopy.sheetHint}</small></span>
           <Download size={16} aria-hidden="true" />
-        </button>
+        </SpreadsheetExportControl>}
       </div>
       {exportNotice && <div className="fs-share-notice" role="status"><AlertCircle size={17} />{exportNotice}</div>}
       {pngPreview && <div className="fs-share-png-preview" aria-label={shareCopy.png}>

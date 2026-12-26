@@ -1,7 +1,10 @@
 import { QrCode, Copy, Check, ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { readPaymentDetails, readPaymentPermissions, setPaymentPermission } from '../../lib/paymentPrivacy';
+import { isPayerBillAccessDenied, isViewerBillAccessDenied, readPaymentDetails, readPaymentPermissions, setPaymentPermission } from '../../lib/paymentPrivacy';
 import { captureIdentitySession } from '../../lib/accountIdentity';
+import { paymentV2Preview } from '../../lib/paymentReviewV2';
+import { useAuthStore } from '../../store/useAuthStore';
+import { useProfileStore } from '../../store/useProfileStore';
 import { formatCurrency } from '../../utils/formatters';
 import { PrivatePaymentQrImage } from './PrivatePaymentQrImage';
 import { isPrivatePaymentQrReference } from '../../lib/paymentQrReference';
@@ -66,6 +69,10 @@ const labels = {
     bank: 'Ngân hàng',
     phone: 'Số điện thoại СБП',
     amount: 'Số tiền',
+    qrLoading: 'Đang tải mã QR…',
+    qrError: 'Không thể tải mã QR. Vui lòng dùng thông tin chuyển khoản bên dưới.',
+    accessDenied: 'Bạn chưa được chia sẻ hóa đơn này. Hãy yêu cầu chủ hóa đơn chia sẻ hóa đơn trước khi xem thông tin thanh toán.',
+    payerAccessDenied: 'Người trả tiền chưa có quyền truy cập hóa đơn. Hãy chia sẻ hóa đơn cho họ trước.',
     missing: 'Người nhận chưa có thông tin thanh toán',
     ownMissing: 'Bạn chưa có thông tin chuyển khoản',
     check: 'Kiểm tra thông tin người nhận trước khi chuyển tiền',
@@ -77,6 +84,10 @@ const labels = {
     bank: 'Bank',
     phone: 'SBP phone number',
     amount: 'Amount',
+    qrLoading: 'Loading QR code…',
+    qrError: 'Could not load the QR code. Use the payment details below.',
+    accessDenied: 'This bill has not been shared with you. Ask the bill owner to share it before viewing payment details.',
+    payerAccessDenied: 'The payer does not have access to this bill. Share the bill with them first.',
     missing: 'Recipient has no payment details',
     ownMissing: 'You have not set up payment details',
     check: 'Verify recipient details before paying',
@@ -88,6 +99,10 @@ const labels = {
     bank: 'Банк',
     phone: 'Телефон СБП',
     amount: 'Сумма',
+    qrLoading: 'Загрузка QR-кода…',
+    qrError: 'Не удалось загрузить QR-код. Используйте реквизиты ниже.',
+    accessDenied: 'Этот счёт вам не предоставлен. Попросите владельца поделиться счётом, чтобы просмотреть платёжные данные.',
+    payerAccessDenied: 'У плательщика нет доступа к счёту. Сначала поделитесь счётом с ним.',
     missing: 'Получатель не указал реквизиты',
     ownMissing: 'Вы не указали реквизиты для перевода',
     check: 'Проверьте реквизиты перед переводом',
@@ -99,13 +114,25 @@ const labels = {
     bank: '银行',
     phone: 'SBP手机号',
     amount: '金额',
+    qrLoading: '正在加载二维码…',
+    qrError: '二维码加载失败，请使用下方转账信息。',
+    accessDenied: '您尚未获得此账单的访问权限。请先让账单所有者共享账单，再查看付款信息。',
+    payerAccessDenied: '付款人尚无此账单的访问权限。请先与其共享账单。',
     missing: '收款人尚未填写付款信息',
     ownMissing: '您尚未设置收款信息',
     check: '转账前请核对收款信息',
   },
 } as const;
 
-export function SecurePaymentDetails({
+export function SecurePaymentDetails(props: Props) {
+  const accountId = useAuthStore(state => state.user?.id);
+  if (!accountId || accountId !== props.viewerUserId) return null;
+  const scope = JSON.stringify([accountId, props.billId, props.transferKey, props.payerUserId,
+    props.receiverUserId, props.currency, props.revisionToken, props.permissionOnly]);
+  return <ScopedPaymentDetails key={scope} {...props} />;
+}
+
+function ScopedPaymentDetails({
   receiverUserId,
   viewerUserId,
   payerUserId,
@@ -123,13 +150,19 @@ export function SecurePaymentDetails({
   const [unavailable, setUnavailable] = useState(false);
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<'generic' | 'viewer-access' | 'payer-access' | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [confirmGrant, setConfirmGrant] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const lock = useRef(false);
   const generation = useRef(0);
   const recipient = viewerUserId === receiverUserId;
+  // Own profile is already authenticated by the parent; never use local profile
+  // data for a payer or a versioned transfer, or retain it in async state.
+  const legacyOwn = recipient && !paymentV2Preview && !revisionToken && !permissionOnly;
+  const ownProfile = useProfileStore(state =>
+    legacyOwn && state.profile?.id === viewerUserId ? state.profile : null);
+  const displayInfo = ownProfile ?? info;
   const eligible = Boolean(receiverUserId && payerUserId && viewerUserId &&
     receiverUserId !== payerUserId && (recipient || viewerUserId === payerUserId));
   const words = ({
@@ -163,7 +196,7 @@ export function SecurePaymentDetails({
 
   function closeDetails() {
     generation.current++;
-    setInfo(null); setAllowed(null); setBusy(false); setFailed(false);
+    setInfo(null); setAllowed(null); setBusy(false); setFailed(null);
     setExpanded(false); setConfirmGrant(false);
   }
 
@@ -173,19 +206,19 @@ export function SecurePaymentDetails({
     if (session.owner !== viewerUserId) return;
     const id = ++generation.current;
     const valid = () => id === generation.current && session.current();
-    lock.current = true; setExpanded(true); setBusy(true); setFailed(false); setInfo(null); setUnavailable(false); setAllowed(null);
+    lock.current = true; setExpanded(true); setBusy(true); setFailed(null); setInfo(null); setUnavailable(false); setAllowed(null);
     try {
       const permissions = recipient
         ? (revisionToken ? readPaymentPermissions(billId, revisionToken) : readPaymentPermissions(billId))
         : Promise.resolve([]);
-      const details = permissionOnly ? Promise.resolve(null)
+      const details = permissionOnly || ownProfile ? Promise.resolve(null)
         : (revisionToken ? readPaymentDetails(billId, transferKey, revisionToken) : readPaymentDetails(billId, transferKey));
       const [grants, data] = await Promise.all([permissions, details]);
       if (valid()) {
         if (recipient) setAllowed(grants.includes(payerUserId));
         if (!permissionOnly) { setInfo(data); setUnavailable(data === null); }
       }
-    } catch { if (valid()) { setFailed(true); setInfo(null); setAllowed(null); } }
+    } catch (error) { if (valid()) { setFailed(isViewerBillAccessDenied(error) ? 'viewer-access' : 'generic'); setInfo(null); setAllowed(null); } }
     finally { lock.current = false; if (valid()) setBusy(false); }
   }
 
@@ -196,12 +229,19 @@ export function SecurePaymentDetails({
     if (session.owner !== viewerUserId) return;
     const id = ++generation.current;
     const valid = () => id === generation.current && session.current();
-    lock.current = true; setBusy(true); setFailed(false); setConfirmGrant(false);
+    lock.current = true; setBusy(true); setFailed(null); setConfirmGrant(false);
     try {
       if (revisionToken) await setPaymentPermission(billId, payerUserId, next, revisionToken);
       else await setPaymentPermission(billId, payerUserId, next);
       if (valid()) setAllowed(next);
-    } catch { if (valid()) { setFailed(true); setAllowed(null); setInfo(null); } }
+    } catch (error) {
+      if (valid()) {
+        const payerDenied = next && isPayerBillAccessDenied(error);
+        setFailed(payerDenied ? 'payer-access' : 'generic');
+        setAllowed(payerDenied ? false : null);
+        setInfo(null);
+      }
+    }
     finally { lock.current = false; if (valid()) setBusy(false); }
   }
 
@@ -227,7 +267,7 @@ export function SecurePaymentDetails({
           onClick={() => allowed ? void changePermission(false) : setConfirmGrant(true)}>{allowed ? words.revoke : words.grant}</button>}
       </div>
     </div>}
-    {failed && <p role="alert" className="text-xs text-danger">{words.error}</p>}
+    {failed && <p role="alert" className="text-xs text-danger">{failed === 'payer-access' ? t.payerAccessDenied : failed === 'viewer-access' ? t.accessDenied : words.error}</p>}
     {confirmGrant && <dialog ref={dialog} aria-label={ui.title}
       onCancel={event => { event.preventDefault(); setConfirmGrant(false); }}
       className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-black/60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
@@ -240,20 +280,20 @@ export function SecurePaymentDetails({
       </div>
     </dialog>}
   </div>;
-  if (expanded && !permissionOnly && unavailable && !busy && !failed) {
+  if (expanded && !permissionOnly && !displayInfo && unavailable && !busy && !failed) {
     return <>{controls}<p className="mt-3 text-xs text-slate-500 dark:text-slate-400">{words.unavailable}</p></>;
   }
-  if (!expanded || permissionOnly || !info) return controls;
+  if (!expanded || permissionOnly || !displayInfo) return controls;
 
-  const bank = readText(info.bank_name);
-  const account = readText(info.account_number);
-  const holder = readText(info.account_holder);
-  const phone = readText(info.phone_number);
-  const russianBank = readText(info.russia_bank);
-  const russianHolder = readText(info.russia_account_holder);
+  const bank = readText(displayInfo.bank_name);
+  const account = readText(displayInfo.account_number);
+  const holder = readText(displayInfo.account_holder);
+  const phone = readText(displayInfo.phone_number);
+  const russianBank = readText(displayInfo.russia_bank);
+  const russianHolder = readText(displayInfo.russia_account_holder);
 
   const customQR = '';
-  const russianQR = safeImage(info.russia_qr_url);
+  const russianQR = safeImage(displayInfo.russia_qr_url);
 
   const isRub = currency === 'RUB';
   const isVnd = currency === 'VND';
@@ -284,7 +324,7 @@ export function SecurePaymentDetails({
           <div className="flex justify-center">
             <div className="rounded-xl bg-white p-3">
               {isRub && isPrivatePaymentQrReference(image) ? (
-                <PrivatePaymentQrImage reference={image} ownerId={receiverUserId} billId={billId} transferKey={transferKey} revisionToken={revisionToken} alt="Payment QR" className="h-48 w-48 object-contain" />
+                <PrivatePaymentQrImage reference={image} ownerId={receiverUserId} billId={billId} transferKey={transferKey} revisionToken={revisionToken} loadingLabel={t.qrLoading} errorLabel={t.qrError} alt="Payment QR" className="h-48 w-48 object-contain" />
               ) : (
                 <img src={image} alt="Payment QR" className="h-48 w-48 object-contain" loading="lazy" referrerPolicy="no-referrer" />
               )}

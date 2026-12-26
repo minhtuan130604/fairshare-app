@@ -6,6 +6,16 @@ import { ReadFlight } from './readFlight';
 
 const permissionReads = new ReadFlight<unknown>();
 const permissionWrites = new Set<string>();
+function isAccessDenied(error: unknown, message: string): boolean {
+  return Boolean(error && typeof error === 'object' && 'code' in error && error.code === '42501'
+    && 'message' in error && error.message === message);
+}
+export function isPayerBillAccessDenied(error: unknown): boolean {
+  return isAccessDenied(error, 'Payer has no bill access');
+}
+export function isViewerBillAccessDenied(error: unknown): boolean {
+  return isAccessDenied(error, 'No access to this bill');
+}
 function versioned(name: string, revisionToken?: string) {
   if (paymentV2Preview) {
     if (!paymentV2Actions || !revisionToken) throw new Error('Payment actions unavailable');
@@ -28,7 +38,13 @@ async function call(name: string, args: Record<string, unknown>, revisionToken?:
     const run = async () => {
       if (!session.current()) throw new Error('Payment session changed');
       const { data, error } = write ? await request() : await bounded(request());
-      if (error || !session.current()) throw new Error('Payment request failed');
+      if (error || !session.current()) {
+        const failure = new Error('Payment request failed') as Error & { code?: string };
+        if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') failure.code = error.code;
+        if (isPayerBillAccessDenied(error)) failure.message = 'Payer has no bill access';
+        else if (isViewerBillAccessDenied(error)) failure.message = 'No access to this bill';
+        throw failure;
+      }
       return data;
     };
     const result = name === 'fairshare_get_payment_permissions'

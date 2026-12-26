@@ -1,9 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { CheckCircle2, Dices, Pencil, Plus } from 'lucide-react';
-import { useBillStore } from '../store/useBillStore';
 import { t, type Locale } from '../hooks/useLocale';
 import { isBillReadOnly, type BillSession } from '../types/bill';
-import { exportBillToCsv } from '../utils/exportCsv';
+import { SpreadsheetExportControl } from './summary/SpreadsheetExportControl';
 import { buildFinancialViewModel } from '../utils/financialViewModel';
 import { EmptyBillState } from './layout/EmptyBillState';
 import { SingleBillWorkspace } from './singleBill/SingleBillWorkspace';
@@ -30,21 +29,8 @@ const WORKSPACE_COPY = {
 } as const;
 
 function VersionedExportButton({ bill, locale }: { bill: BillSession; locale: keyof typeof WORKSPACE_COPY }) {
-  const [failed, setFailed] = useState(false);
-  const copy = {
-    vi: { action: 'Xuất Excel', error: 'Không thể xuất hóa đơn. Vui lòng thử lại.' },
-    en: { action: 'Export Excel', error: 'Unable to export the bill. Please retry.' },
-    ru: { action: 'Экспорт Excel', error: 'Не удалось экспортировать счёт. Повторите попытку.' },
-    zh: { action: '导出 Excel', error: '无法导出账单，请重试。' },
-  }[locale];
-  return <>
-    <button type="button" className="btn btn-secondary mt-4 mr-2" onClick={() => {
-      if (useBillStore.getState().currentBill !== bill) return;
-      try { exportBillToCsv(bill, locale); setFailed(false); }
-      catch { setFailed(true); }
-    }}>{copy.action}</button>
-    {failed && <p role="alert" className="mt-2 text-sm text-rose-500">{copy.error}</p>}
-  </>;
+  const label = { vi: 'Xuất Excel', en: 'Export Excel', ru: 'Экспорт Excel', zh: '导出 Excel' }[locale];
+  return <SpreadsheetExportControl bill={bill} locale={locale} className="btn btn-secondary mt-4 mr-2">{label}</SpreadsheetExportControl>;
 }
 
 export type WorkspaceTab = 'members' | 'items' | 'summary';

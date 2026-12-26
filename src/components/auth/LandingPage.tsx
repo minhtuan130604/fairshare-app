@@ -1,5 +1,5 @@
 import { localizeAuthError } from '../../lib/localizeAuthError';
-import { useState, useEffect, useRef, type FormEvent } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, type FormEvent } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
   Camera,
@@ -183,7 +183,7 @@ const LANDING_COPY = {
     welcomeBack: 'Chào mừng bạn quay lại',
     welcomeSub: 'Đăng nhập để đồng bộ lịch sử hóa đơn và danh sách nhóm của bạn',
     createNew: 'Tạo tài khoản FairShare',
-    createSub: 'Miễn phí trọn đời. Bắt đầu quản lý chi tiêu nhóm thông minh ngay hôm nay',
+    createSub: 'Bắt đầu miễn phí. Quản lý và chia sẻ chi phí nhóm dễ dàng cùng FairShare.',
     forgotSub: 'Nhập email đã đăng ký, chúng tôi sẽ gửi liên kết đặt lại mật khẩu',
     displayName: 'Tên hiển thị của bạn',
     email: 'Địa chỉ Email',
@@ -343,7 +343,7 @@ const LANDING_COPY = {
     welcomeBack: 'Welcome back',
     welcomeSub: 'Sign in to sync your receipt history and saved friend groups',
     createNew: 'Create your FairShare account',
-    createSub: 'Free forever. Start managing group expenses effortlessly today',
+    createSub: 'Get started for free. Manage and share group expenses easily with FairShare.',
     forgotSub: 'Enter your registered email and we will send you a password reset link',
     displayName: 'Your Display Name',
     email: 'Email address',
@@ -503,7 +503,7 @@ const LANDING_COPY = {
     welcomeBack: 'С возвращением',
     welcomeSub: 'Войдите, чтобы синхронизировать историю чеков и списки друзей',
     createNew: 'Создать аккаунт FairShare',
-    createSub: 'Бесплатно навсегда. Управляйте совместными расходами легко и прозрачно',
+    createSub: 'Начните бесплатно. Управляйте совместными расходами легко и прозрачно с FairShare.',
     forgotSub: 'Введите ваш email, и мы отправим ссылку для восстановления пароля',
     displayName: 'Ваше отображаемое имя',
     email: 'Электронная почта',
@@ -663,7 +663,7 @@ const LANDING_COPY = {
     welcomeBack: '欢迎回来',
     welcomeSub: '登录您的账户以同步历史账单与常用好友分组',
     createNew: '创建 FairShare 免费账户',
-    createSub: '永久免费使用，立即开启高效透明的团队分账体验',
+    createSub: '免费开始。使用 FairShare 轻松管理和分摊共同开支。',
     forgotSub: '输入您的注册邮箱，我们将向您发送密码重置链接',
     displayName: '您的显示名称',
     email: '电子邮箱地址',
@@ -717,7 +717,7 @@ export function LandingPage({ onTryGuest, initialAuthMode }: { onTryGuest?: () =
   const heroUnderlineRef = useRef<SVGSVGElement>(null);
   const authDialogRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = authDialogRef.current;
     if (!dialog || !isAuthModalOpen) return;
 
@@ -831,8 +831,10 @@ export function LandingPage({ onTryGuest, initialAuthMode }: { onTryGuest?: () =
   };
 
   // Open the existing real signup flow when a visitor leaves Guest Trial.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!initialAuthMode) return;
+    // This opens the existing auth flow after guest-trial navigation.
+    // oxlint-disable-next-line react(set-state-in-effect)
     setMode(initialAuthMode);
     setIsAuthModalOpen(true);
     setAcceptedTerms(false);

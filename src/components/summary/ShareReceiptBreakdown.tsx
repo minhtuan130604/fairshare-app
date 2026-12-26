@@ -21,7 +21,7 @@ export function ShareReceiptBreakdown({ currentBill, locale, expenses, breakdown
         <div className="space-y-3">
           {expenses.map((expense, expenseIndex) => (
             <div key={expense.id} className="fs-share-expense-block rounded-xl border border-line/60 bg-surface-2/60 p-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="fs-share-export-row flex items-center justify-between gap-2">
                 <div className="text-sm font-semibold">
                   {expense.time || '--:--'} — {expense.title || `${t('timeLabel', locale)} ${expenseIndex + 1}`}
                 </div>
@@ -42,8 +42,8 @@ export function ShareReceiptBreakdown({ currentBill, locale, expenses, breakdown
               </div>
               <div className="mt-2 space-y-1">
                 {expense.items.map((item, itemIndex) => (
-                  <div key={item.id} className="flex justify-between gap-3 text-xs">
-                    <span>{itemIndex + 1}. {item.name} x{item.quantity}</span>
+                  <div key={item.id} className="fs-share-export-row flex justify-between gap-3 text-xs">
+                    <span>{itemIndex + 1}. {item.name} <span className="whitespace-nowrap">×{item.quantity}</span></span>
                     <span className="shrink-0">{formatCurrency(item.price * item.quantity, currentBill.currency)}</span>
                   </div>
                 ))}
@@ -51,7 +51,7 @@ export function ShareReceiptBreakdown({ currentBill, locale, expenses, breakdown
               {((expense.taxPercent || 0) > 0 || (expense.tipPercent || 0) > 0) && (
                 <div className="mt-2 border-t border-dashed border-line/60 pt-1.5 text-[11px] text-ink-3 space-y-0.5">
                   {(expense.taxPercent || 0) > 0 && (
-                    <div className="flex justify-between">
+                    <div className="fs-share-export-row flex justify-between">
                       <span>{t('taxLabel', locale).replace(' (%)', '')} {expense.taxPercent}%</span>
                       <span>{formatCurrency((() => {
                         const subtotal = expense.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -60,7 +60,7 @@ export function ShareReceiptBreakdown({ currentBill, locale, expenses, breakdown
                     </div>
                   )}
                   {(expense.tipPercent || 0) > 0 && (
-                    <div className="flex justify-between">
+                    <div className="fs-share-export-row flex justify-between">
                       <span>{t('serviceFee', locale)} {expense.tipPercent}%</span>
                       <span>{formatCurrency(expense.items.reduce((sum, item) => sum + item.price * item.quantity, 0) * (expense.tipPercent / 100), currentBill.currency)}</span>
                     </div>
@@ -73,8 +73,8 @@ export function ShareReceiptBreakdown({ currentBill, locale, expenses, breakdown
       ) : (
         <div className="space-y-2">
           {currentBill.items.map((item, idx) => (
-            <div key={item.id} className="flex justify-between gap-3">
-              <span>{idx + 1}. {item.name} x{item.quantity}</span>
+            <div key={item.id} className="fs-share-export-row flex justify-between gap-3">
+              <span>{idx + 1}. {item.name} <span className="whitespace-nowrap">×{item.quantity}</span></span>
               <span className="shrink-0">{formatCurrency(item.price * item.quantity, currentBill.currency)}</span>
             </div>
           ))}

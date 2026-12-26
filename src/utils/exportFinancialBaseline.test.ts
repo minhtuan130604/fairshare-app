@@ -1,36 +1,50 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { exportBillToCsv } from './exportCsv';
+import { strFromU8, unzipSync } from 'fflate';
+import { buildBillWorkbook, exportBillToCsv } from './exportCsv';
 import { baselineBill, baselineExpense, baselineItem } from '../test/fixtures/financialBaseline';
 import type { BillSession } from '../types/bill';
 
 afterEach(() => vi.restoreAllMocks());
-async function exportHtml(bill: BillSession) {
-  let captured: Blob | undefined;
-  vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
-    captured = blob as Blob;
-    return 'blob:synthetic-export';
+async function exportRows(bill: BillSession) {
+  const bytes = await buildBillWorkbook(bill, 'en');
+  const entries = unzipSync(new Uint8Array(bytes));
+  const xml = (path: string) => new DOMParser().parseFromString(strFromU8(entries[path]), 'application/xml');
+  const sheet = xml('xl/worksheets/sheet1.xml');
+  const strings = Array.from(xml('xl/sharedStrings.xml').getElementsByTagName('si'), entry => entry.textContent);
+  const columns = sheet.getElementsByTagName('col');
+  expect(Number(columns[0].getAttribute('width'))).toBeGreaterThan(30);
+  expect(sheet.getElementsByTagName('mergeCell').length).toBeGreaterThan(0);
+  expect(sheet.getElementsByTagName('f').length).toBe(0);
+  expect(sheet.getElementsByTagName('row')[0].getAttribute('ht')).toBeTruthy();
+  return Array.from(sheet.getElementsByTagName('row'), row => {
+    const values: unknown[] = Array(5).fill(null);
+    for (const cell of Array.from(row.getElementsByTagName('c'))) {
+      const index = cell.getAttribute('r')!.charCodeAt(0) - 65;
+      const raw = cell.getElementsByTagName('v')[0]?.textContent;
+      if (raw != null) values[index] = cell.getAttribute('t') === 's' ? strings[Number(raw)] : Number(raw);
+    }
+    return values;
   });
-  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  exportBillToCsv(bill, 'en');
-  expect(captured).toBeDefined();
-  return captured!.text();
 }
 
-describe('D3.2A generated XLS financial baseline', () => {
-  it.each(['SINGLE', 'TIMELINE'] as const)('%s export agrees with utility total and debt, not cloud summary', async mode => {
-    const html = await exportHtml(baselineBill({ mode, expenses: [baselineExpense()] }));
-    expect(html).toMatch(/Total Amount<\/td><td[^>]*>120,000<\/td>/);
-    expect(html).toContain('>60,000</td>');
-    expect(html).not.toContain('>121,000</td>');
+describe('generated XLSX financial baseline', () => {
+  it.each(['SINGLE', 'TIMELINE'] as const)('%s exports numeric totals and debts', async mode => {
+    const rows = await exportRows(baselineBill({ mode, expenses: [baselineExpense()] }));
+    expect(rows.some(row => row[0] === 'Total Amount' && row[1] === 120000)).toBe(true);
+    expect(rows.some(row => row.includes(60000))).toBe(true);
+    expect(rows.some(row => row.includes(121000))).toBe(false);
   });
 
-  it.each(['VND', 'RUB'] as const)('%s export renders fractions to two places regardless of currency', async currency => {
-    const html = await exportHtml(baselineBill({ currency, items: [baselineItem({ price: 101.25, quantity: 1.5 })], taxPercent: 8, tipPercent: 5 }));
-    expect(html).toMatch(/Total Amount<\/td><td[^>]*>171.62<\/td>/);
-    expect(html).toContain('>85.81</td>');
-    expect(html).toContain('>1.50</td>');
+  it.each(['VND', 'RUB'] as const)('%s preserves numeric fractions', async currency => {
+    const rows = await exportRows(baselineBill({ currency, items: [baselineItem({ price: 101.25, quantity: 1.5 })], taxPercent: 8, tipPercent: 5 }));
+    expect(rows.some(row => row[0] === 'Total Amount' && row[1] === 171.62)).toBe(true);
+    expect(rows.some(row => row.includes(85.81))).toBe(true);
+    expect(rows.some(row => row.includes(1.5))).toBe(true);
+  });
+  it('stores localized receipt amounts as numbers and names as text', async () => {
+    const rows = await exportRows(baselineBill({ items: [baselineItem({ name: '=2+2', price: 310000, quantity: 1 })] }));
+    expect(rows.some(row => row[0] === '=2+2' && row[1] === 310000)).toBe(true);
   });
 });
 
@@ -43,15 +57,14 @@ describe('P6.5 exact V2 export', () => {
     items: [{ id: 'i', name: 'Test', price: 1.25, quantity: 1, assignedMemberIds: ['b'] }],
   });
   it('exports exact V2 totals and settlement without legacy recalculation', async () => {
-    const html = await exportHtml(v2());
-    expect(html).toContain('fairshare-financial-v2.0.0');
-    expect(html).toContain('>1.25</td>');
-    expect(html).toContain('>Payer</td><td class="text-cell">Owner</td><td class="exact-money">1.25</td>');
+    const rows = await exportRows(v2());
+    expect(rows.some(row => row.includes('fairshare-financial-v2.0.0'))).toBe(true);
+    expect(rows.some(row => row[0] === 'Payer' && row[1] === 'Owner' && row[2] === '1.25')).toBe(true);
   });
-  it('rejects incomplete or unknown versions before download', () => {
+  it('rejects incomplete or unknown versions before download', async () => {
     const bill = v2();
     bill.items[0].assignedMemberIds = [];
-    expect(() => exportBillToCsv(bill, 'en')).toThrow('FINANCIAL_EXPORT_INCOMPLETE');
-    expect(() => exportBillToCsv({ ...v2(), calculationVersion: 'future' }, 'en')).toThrow('FINANCIAL_EXPORT_INCOMPLETE');
+    await expect(exportBillToCsv(bill, 'en')).rejects.toThrow('FINANCIAL_EXPORT_INCOMPLETE');
+    await expect(exportBillToCsv({ ...v2(), calculationVersion: 'future' }, 'en')).rejects.toThrow('FINANCIAL_EXPORT_INCOMPLETE');
   });
 });

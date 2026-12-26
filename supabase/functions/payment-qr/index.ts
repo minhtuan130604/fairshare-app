@@ -38,28 +38,64 @@ Deno.serve(async (req: Request) => {
     try { body = JSON.parse(raw); } catch { return fail(400); }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return fail(400);
     const { billId, transferKey, revisionToken, reference } = body;
-    if (!shortText(billId, 256) || !shortText(transferKey, 1024) ||
-        typeof revisionToken !== 'string' || !uuid.test(revisionToken) || !shortText(reference, 1024)) return fail(400);
+    if (!shortText(billId, 256) || !shortText(transferKey, 1024) || !shortText(reference, 1024)) return fail(400);
 
-    // Resolve the actual receiver from the authenticated ledger, not caller input.
-    const ledger = await userClient.rpc('fairshare_get_payment_ledger_v2', { p_bill_id: billId });
-    if (ledger.error || !ledger.data || ledger.data.revisionToken !== revisionToken ||
-        ledger.data.currency !== 'RUB' || !Array.isArray(ledger.data.transfers)) return fail(403);
-    const row = ledger.data.transfers.find((t: Record<string, unknown>) => t.key === transferKey);
-    if (!row || row.payerUserId !== auth.user.id || typeof row.receiverUserId !== 'string' ||
-        row.receiverUserId === auth.user.id || row.locked !== false ||
-        row.authorizationReady !== true || !['pending', 'reported'].includes(row.status)) return fail(403);
+    // Resolve the actual receiver from authoritative server-side ledger data.
+    // The presence of a revision token selects V2 permanently. It never falls
+    // back to the legacy path when a V2 request fails.
+    let row: Record<string, unknown> | undefined;
+    if (revisionToken !== undefined) {
+      if (typeof revisionToken !== 'string' || !uuid.test(revisionToken)) return fail(400);
+      const ledger = await userClient.rpc('fairshare_get_payment_ledger_v2', { p_bill_id: billId });
+      if (ledger.error || !ledger.data || ledger.data.revisionToken !== revisionToken ||
+          ledger.data.currency !== 'RUB' || !Array.isArray(ledger.data.transfers)) return fail(403);
+      row = ledger.data.transfers.find((t: Record<string, unknown>) => t.key === transferKey);
+      if (!row || row.payerUserId !== auth.user.id || typeof row.receiverUserId !== 'string' ||
+          row.receiverUserId === auth.user.id || row.locked !== false ||
+          row.authorizationReady !== true || !['pending', 'reported'].includes(row.status)) return fail(403);
+    } else {
+      const ledger = await userClient.rpc('fairshare_get_payment_ledger', { p_bill_id: billId });
+      if (ledger.error || !Array.isArray(ledger.data)) return fail(403);
+      row = ledger.data.find((t: Record<string, unknown>) => t.key === transferKey);
+      if (!row || row.payerUserId !== auth.user.id || typeof row.receiverUserId !== 'string' ||
+          row.receiverUserId === auth.user.id) return fail(403);
+    }
     const path = paymentQrPath(reference, row.receiverUserId);
     if (!path) return fail(403);
 
-    // Existing V2 RPC verifies the current revision, grant, identities and state.
-    // If disabled before cutover, it fails closed. Never fall back to V1.
-    const details = await userClient.rpc('fairshare_get_payment_details_v2', {
-      p_bill_id: billId, p_transfer_key: transferKey, p_revision_token: revisionToken,
-    });
+    // Each RPC independently verifies bill access, the exact transfer parties,
+    // and current payment permission. The legacy branch is explicit and only
+    // used for legacy requests.
+    const details = revisionToken
+      ? await userClient.rpc('fairshare_get_payment_details_v2', {
+        p_bill_id: billId, p_transfer_key: transferKey, p_revision_token: revisionToken,
+      })
+      : await userClient.rpc('fairshare_get_payment_details', {
+        p_bill_id: billId, p_transfer_key: transferKey,
+      });
     if (details.error || details.data?.russia_qr_url !== reference) return fail(403);
 
     const admin = createClient(url, service, options);
+
+    // Prevent versioned bills from downgrading to Legacy.
+    // The Legacy RPCs have already checked actor and permission.
+    if (revisionToken === undefined) {
+      const storedBill = await admin.from('bills')
+        .select('data, save_revision_token')
+        .eq('id', billId)
+        .maybeSingle();
+
+      const billData = storedBill.data?.data;
+
+      if (storedBill.error || !storedBill.data ||
+          !billData || typeof billData !== 'object' ||
+          Array.isArray(billData) ||
+          billData.currency !== 'RUB' ||
+          storedBill.data.save_revision_token !== null ||
+          Object.prototype.hasOwnProperty.call(
+            billData, 'calculationVersion'
+          )) return fail(403);
+    }
     const bucket = admin.storage.from(PAYMENT_QR_BUCKET);
     if (privatePaymentQrReference(bucket.getPublicUrl(path).data.publicUrl) !== reference) return fail(403);
     const { data: blob, error } = await bucket.download(path);
